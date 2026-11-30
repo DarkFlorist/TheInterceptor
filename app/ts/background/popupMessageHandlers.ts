@@ -12,7 +12,7 @@ import { parseEvents, parseInputData } from '../simulation/parsing.js'
 import type { ChangeActiveAddress, ModifyMakeMeRich, ChangePage, RemoveTransaction, RequestAccountsFromSigner, TransactionConfirmation, InterceptorAccess, ChangeInterceptorAccess, ChainChangeConfirmation, WatchAssetConfirmation, EnableSimulationMode, ChangeActiveChain, AddOrEditAddressBookEntry, GetAddressBookData, RemoveAddressBookEntry, InterceptorAccessRefresh, InterceptorAccessChangeAddress, Settings, ChangeSettings, UpdateHomePage, SimulateGovernanceContractExecution, ChangeAddOrModifyAddressWindowState, OpenWebPage, SetEnsNameForHash, ForceSetGasLimitForTransaction, ChangePreSimulationBlockTimeManipulation, SetTransactionOrMessageBlockTimeManipulator, FetchSimulationStackRequestConfirmation, ImportSimulationStack, PopupReadyAndListeningPage } from '../types/interceptor-messages.js'
 import { formEthSendTransaction, formSendRawTransaction, prepareUnformedGnosisSafeProposalAgain, beginPendingTransactionResolution, runWithPendingConfirmationLock, updateConfirmTransactionView, setGasLimitForTransaction, toPopupPendingTransactionOrSignableMessage, publishConfirmTransactionDialogPendingTransactions, buildConfirmTransactionDialogState } from './windows/confirmTransaction.js'
 import type { PendingTransactionGnosisSafeFlow, SimulatedPendingTransaction } from '../types/accessRequest.js'
-import { askForSignerAccountsFromSignerIfNotAvailable, getAddressMetadataForAccess, refreshSignerAccountsForTab, refreshSignerAccountsFromApprovedWebsitePorts, requestAddressChange, resolveInterceptorAccess, type SignerAccountRefreshOptions } from './windows/interceptorAccess.js'
+import { askForSignerAccountsFromSignerIfNotAvailable, getAddressMetadataForAccess, isSignerAccountReplyTimeout, refreshSignerAccountsForTab, refreshSignerAccountsFromApprovedWebsitePorts, requestAddressChange, resolveInterceptorAccess, type SignerAccountRefreshOptions } from './windows/interceptorAccess.js'
 import { resolveChainChange } from './windows/changeChain.js'
 import { changeActiveRpc } from './walletSwitch.js'
 import { reconcileCommittedWebsiteAccessOrFailClosed, startWebsiteAccessUiUpdateInBackground } from './accessManagement.js'
@@ -111,14 +111,19 @@ async function getWalletSelectedAddressBookEntry(tabState: TabState, chainId: bi
 
 type GnosisSafeSignerAccountRefresh = Awaited<ReturnType<typeof refreshSignerAccountsForTab>>
 
+// Wallets such as Ambire queue every provider request, eth_accounts included, until the website's tab is visible, and the confirmation popup or tab usually hides it. Waiting longer only delays the click past the next block's re-simulation, so a Gnosis Safe confirmation waits briefly and then uses the accounts the wallet last reported.
+const GNOSIS_SAFE_CONFIRMATION_ACCOUNT_REPLY_TIMEOUT_MS = 1_000
+
+// An unanswered account request is not evidence of a different wallet selection: the wallet's accountsChanged events keep the last reported accounts current. Those accounts only choose the owner the signing request names; the returned owner signature is still verified against that owner before it is stored or forwarded.
 export function getGnosisSafeSignerSelectionFromAccountRefresh(refreshResult: GnosisSafeSignerAccountRefresh) {
-	return {
-		selectedSigner: refreshResult?.error === undefined ? refreshResult?.accounts[0] : undefined,
-		verificationError: refreshResult?.error?.message ?? (refreshResult === undefined ? 'The connected signer wallet is unavailable.' : undefined),
-	}
+	if (refreshResult === undefined) return { selectedSigner: undefined, verificationError: 'The connected signer wallet is unavailable.' }
+	const [walletSelectedAccount] = refreshResult.accounts
+	if (refreshResult.error === undefined) return { selectedSigner: walletSelectedAccount, verificationError: undefined }
+	if (isSignerAccountReplyTimeout(refreshResult.error) && walletSelectedAccount !== undefined) return { selectedSigner: walletSelectedAccount, verificationError: undefined }
+	return { selectedSigner: undefined, verificationError: refreshResult.error.message }
 }
 
-export async function confirmDialog(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, confirmation: TransactionConfirmation) {
+export async function confirmDialog(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, confirmation: TransactionConfirmation, signerAccountRefreshOptions: SignerAccountRefreshOptions = { passiveReplyTimeoutMs: GNOSIS_SAFE_CONFIRMATION_ACCOUNT_REPLY_TIMEOUT_MS }) {
 	// Captured before the pending-request read and the Safe signer refresh below, so a simulation mode switch during either still refuses the signer forward.
 	const resolvePreparedConfirmation = beginPendingTransactionResolution()
 	const pending = confirmation.data.action === 'accept'
@@ -132,6 +137,7 @@ export async function confirmDialog(simulationServicesOwner: SimulationServicesO
 				websiteTabConnections,
 				pending.uniqueRequestIdentifier.requestSocket.tabId,
 				false,
+				signerAccountRefreshOptions,
 			)
 			return getGnosisSafeSignerSelectionFromAccountRefresh(refreshResult)
 		})()
