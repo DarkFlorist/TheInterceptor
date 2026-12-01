@@ -764,6 +764,84 @@ test('refreshes the selected signer and uses services installed during the walle
 	assert.equal(readyAfterAccountChange?.approvalStatus.status, 'WaitingForUser')
 })
 
+test('signs a Gnosis Safe proposal with the last reported owner when the wallet holds account requests while its tab is hidden', async () => {
+	// Ambire queues provider requests, eth_accounts included, until the website's tab is visible again, so the confirm-time account request is never answered while the confirmation hides that tab.
+	await modules.changeSimulationMode({ simulationMode: false })
+	const safeSignerAddress = gnosisSafeTestOwnerAddress
+	fakeGnosisSafeContract.owners = [safeSignerAddress]
+	await modules.updateUserAddressBookEntries(() => [createGnosisSafeAddressBookEntry({
+		safeSignerAddresses: [safeSignerAddress],
+	})])
+	await modules.updateTabState(uniqueRequestIdentifier.requestSocket.tabId, (state) => ({
+		...state,
+		signerName: 'Ambire',
+		signerAccounts: [safeSignerAddress],
+		activeSigningAddress: safeSignerAddress,
+		signerChain: fakeRpcNetwork.chainId,
+	}))
+	const safeTx = createGnosisSafeTx(fakeRpcNetwork.chainId, activeAddress, {
+		to: recipientAddress,
+		value: 0n,
+		input: new Uint8Array(),
+	}, 0n)
+	fakeGnosisSafeContract.transactionHash = BigInt(getGnosisSafeTxHash(safeTx))
+	await modules.updateSafeTransactionStacks(() => [])
+	await modules.updateInterceptorTransactionStack(() => ({ operations: [] }))
+	await modules.browserStorageLocalSet2({
+		pendingTransactionsAndMessages: [{
+			...withSimulatedTransactionResult(pendingTransaction),
+			simulationMode: false,
+			approvalStatus: { status: 'WaitingForUser' },
+			safeFlow: { kind: 'proposal', state: 'created', safeTransaction: {
+				safeAddress: activeAddress,
+				safeSignerAddress,
+				safeVersion: '1.4.1',
+				threshold: 2n,
+				reviewedSafeState: { version: '1.4.1', nonce: 0n, owners: [safeSignerAddress], threshold: 2n },
+				safeTxHash: BigInt(getGnosisSafeTxHash(safeTx)),
+				safeTx,
+			} },
+		}],
+	})
+	const postedMessages: unknown[] = []
+	const socket = uniqueRequestIdentifier.requestSocket
+	const port = createWebsitePort(socket, 0, postedMessages)
+	const websiteTabConnections = new Map([[socket.tabId, {
+		signerStateOwner: {
+			connectionName: socket.connectionName,
+			confirmed: true,
+			generation: 1,
+			providerGeneration: 1,
+		},
+		connections: {
+			[modules.websiteSocketToString(socket)]: {
+				port,
+				socket,
+				websiteOrigin: 'https://example.com',
+				approved: true,
+				wantsToConnect: true,
+			},
+		},
+	}]])
+
+	await modules.confirmDialog(
+		createTestSimulationServicesOwner({ ethereum: simulator.ethereum, tokenPriceService: simulator.tokenPriceService }),
+		websiteTabConnections,
+		await createAcceptConfirmation(),
+		{ passiveReplyTimeoutMs: 10 },
+	)
+
+	assert.equal(postedMessages.some((message) => isRecord(message) && message.method === 'request_signer_to_eth_accounts'), true)
+	const [forwardedProposal] = await modules.getPendingTransactionsAndMessages()
+	assert.equal(forwardedProposal?.approvalStatus.status, 'WaitingForSigner')
+	const signerRequest = postedMessages.find((message) => isRecord(message) && message.type === 'forwardToSigner')
+	if (!isRecord(signerRequest) || !Array.isArray(signerRequest.params)) throw new Error('Missing Gnosis Safe owner signing request')
+	assert.equal(signerRequest.method, 'eth_signTypedData_v4')
+	assert.equal(BigInt(String(signerRequest.params[0])), safeSignerAddress)
+	assert.equal(await getLatestUnexpectedError(), undefined)
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+})
+
 test('rebases a later pending Gnosis Safe proposal after an earlier nonce is rejected', async () => {
 	// Approvals of requests created in signing mode are only forwarded while the Interceptor is still in signing mode.
 	await modules.changeSimulationMode({ simulationMode: false })
