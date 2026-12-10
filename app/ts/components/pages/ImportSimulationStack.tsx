@@ -1,8 +1,10 @@
+import type { ImportedSafeProposalReview } from '../../types/interceptor-reply-messages.js'
+import { ImportedSafeProposalsReview } from './ImportedSafeProposalsReview.js'
 import { useEffect } from 'preact/hooks'
 import { Notice } from '../subcomponents/Error.js'
 import { type ComponentChildren, createRef } from 'preact'
 import { XMarkIcon } from '../subcomponents/icons.js'
-import { type Signal, useComputed } from '@preact/signals'
+import { type Signal, useComputed, useSignal, useSignalEffect } from '@preact/signals'
 import { isJSON } from '../../utils/json.js'
 import { getMissingPopupReplyErrorMessage, sendPopupMessageWithReply } from '../../background/backgroundUtils.js'
 import { InterceptorSimulationExport } from '../../types/visualizer-types.js'
@@ -36,10 +38,20 @@ type ImportSimulationStackParam = {
 
 export function ImportSimulationStack(param: ImportSimulationStackParam) {
 	const { value: importRequestState, waitFor: waitForImport } = useAsyncState<void>()
+	const review = useSignal<{ input: string, data: ImportedSafeProposalReview } | undefined>(undefined)
+	const acknowledgedReview = useSignal(false)
+	const currentReview = useComputed(() => {
+		const pending = review.value
+		return pending?.input === param.simulationInput.value.trim() ? pending.data : undefined
+	})
+	useSignalEffect(() => {
+		const pending = review.value
+		if (pending !== undefined && pending.input !== param.simulationInput.value.trim()) { review.value = undefined; acknowledgedReview.value = false }
+	})
 	const isImporting = useComputed(() => importRequestState.value.state === 'pending')
 	const importError = useComputed(() => importRequestState.value.state === 'rejected' ? importRequestState.value.error.message : undefined)
 
-	const isSubmitButtonDisabled = useComputed(() => errorString.value !== undefined || param.simulationInput.value.trim().length === 0 || isImporting.value)
+	const isSubmitButtonDisabled = useComputed(() => errorString.value !== undefined || param.simulationInput.value.trim().length === 0 || isImporting.value || (currentReview.value !== undefined && !acknowledgedReview.value))
 	const isValid = useComputed(() => errorString.value === undefined)
 
 	const errorString = useComputed(() => {
@@ -60,9 +72,14 @@ export function ImportSimulationStack(param: ImportSimulationStackParam) {
 	const importStack = () => {
 		const trimmed = param.simulationInput.value.trim()
 		waitForImport(async () => {
-			const reply = await sendPopupMessageWithReply({ method: 'popup_importSimulationStack', data: InterceptorSimulationExport.parse(JSON.parse(trimmed)) })
+			const reply = await sendPopupMessageWithReply({ method: 'popup_importSimulationStack', data: InterceptorSimulationExport.parse(JSON.parse(trimmed)), reviewToken: currentReview.value?.token })
 			if (reply === undefined) throw new Error(getMissingPopupReplyErrorMessage('Importing the simulation stack'))
-			if (!reply.ok) throw new Error(reply.message)
+			if (!reply.ok) {
+				acknowledgedReview.value = false
+				review.value = reply.review === undefined ? undefined : { input: trimmed, data: reply.review }
+				if (reply.review !== undefined) return
+				throw new Error(reply.message)
+			}
 			param.close()
 		})
 	}
@@ -98,12 +115,16 @@ export function ImportSimulationStack(param: ImportSimulationStackParam) {
 						</div>
 					</div>
 				</div>
+				{ currentReview.value === undefined ? <></> : <div style = 'padding: 10px'>
+					<ImportedSafeProposalsReview review = { currentReview.value }/>
+					<label><input type = 'checkbox' checked = { acknowledgedReview.value } disabled = { isImporting.value } onChange = { (event) => { acknowledgedReview.value = event.currentTarget.checked } }/> I want to add these proposals to my local stack for optimistic simulation and review.</label>
+				</div> }
 				<div style = 'padding-left: 10px; padding-right: 10px; margin-bottom: 10px; min-height: 80px'>
 					{ errorString.value !== undefined ? <Notice text = { errorString.value } /> : importError.value !== undefined ? <Notice text = { importError.value } /> : <></> }
 				</div>
 			</section>
 			<footer class = 'modal-card-foot window-footer' style = 'border-bottom-left-radius: unset; border-bottom-right-radius: unset; border-top: unset; padding: 10px;'>
-				<AsyncActionButton class = 'button is-success is-primary' state = { importRequestState.value.state } text = 'Import' pendingText = 'Importing...' onClick = { importStack } disabled = { isSubmitButtonDisabled.value } />
+				<AsyncActionButton class = 'button is-success is-primary' state = { importRequestState.value.state } text = { currentReview.value === undefined ? 'Import' : 'Import proposals for review' } pendingText = 'Importing...' onClick = { importStack } disabled = { isSubmitButtonDisabled.value } />
 			</footer>
 		</div>
 	</> )

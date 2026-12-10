@@ -501,7 +501,8 @@ test('whole simulation stack import creates SAFE proposals and signatures on a f
 	const unsigned = { ...data, safeTransactionStacks: data.safeTransactionStacks?.map((stack) => ({ ...stack, transactions: stack.transactions.map((transaction) => ({ ...transaction, signatures: [] })) })) }
 	const unsignedReply = await importSimulationStack(simulator.ethereum, simulator.tokenPriceService, { method: 'popup_importSimulationStack', data: unsigned })
 	assert.equal(unsignedReply.ok, false)
-	assert.match(unsignedReply.message ?? '', /threshold/u)
+	assert.ok(unsignedReply.review)
+	assert.equal(unsignedReply.review.stacks[0]?.transactions[0]?.signatures.length, 0)
 	assert.deepEqual(await modules.getInterceptorTransactionStack(), beforeImport.stack)
 	assert.deepEqual(await modules.getGnosisSafeTransactionStacks(), beforeImport.safes)
 	fakeGnosisSafeContract.threshold = 2n
@@ -509,7 +510,8 @@ test('whole simulation stack import creates SAFE proposals and signatures on a f
 	const partial = { ...data, safeTransactionStacks: data.safeTransactionStacks?.map((stack) => ({ ...stack, threshold: 2n })) }
 	const partialReply = await importSimulationStack(simulator.ethereum, simulator.tokenPriceService, { method: 'popup_importSimulationStack', data: partial })
 	assert.equal(partialReply.ok, false)
-	assert.match(partialReply.message ?? '', /new imported Gnosis Safe proposal requires enough current owner signatures/u)
+	assert.ok(partialReply.review)
+	assert.equal(partialReply.review.stacks[0]?.transactions[0]?.signatures.length, 1)
 	assert.deepEqual(await modules.getInterceptorTransactionStack(), beforeImport.stack)
 	assert.deepEqual(await modules.getGnosisSafeTransactionStacks(), beforeImport.safes)
 	fakeGnosisSafeContract.threshold = 1n
@@ -570,7 +572,7 @@ test('whole stack import retires a recipient SAFE stack whose final nonce is beh
 		safeTransactionStacks: [{ ...createGnosisSafeStackFixture([incoming]), threshold: 1n }],
 		interceptorSimulateStack: { operations: [{ type: 'Transaction', preSimulationTransaction: {
 			...pendingTransaction.transactionToSimulate, signedTransaction: { ...signedTransaction, type: '1559', maxFeePerGas: 0n, maxPriorityFeePerGas: 0n, accessList: [], r: 0n, s: 0n, yParity: 'even' }, safeTransaction: incoming,
-		} }] },
+		} }, { type: 'Transaction', preSimulationTransaction: { ...pendingTransaction.transactionToSimulate, signedTransaction } }] },
 	}))
 	const reply = await importSimulationStack(simulator.ethereum, simulator.tokenPriceService, { method: 'popup_importSimulationStack', data })
 	assert.equal(reply.ok, true, JSON.stringify(reply))
@@ -578,9 +580,95 @@ test('whole stack import retires a recipient SAFE stack whose final nonce is beh
 	assert.equal(stack?.baseNonce, 2n)
 	assert.deepEqual(stack?.transactions.map((transaction) => transaction.safeTxHash), [incoming.safeTxHash])
 	const operations = (await modules.getInterceptorTransactionStack()).operations
-	assert.equal(operations.length, 1)
+	assert.equal(operations.length, 2)
 	const operation = operations[0]
 	if (operation?.type !== 'Transaction') throw new Error('Missing imported SAFE operation')
 	assert.equal(operation.preSimulationTransaction.safeTransaction?.safeTxHash, incoming.safeTxHash)
 	assert.equal(operation.preSimulationTransaction.transactionIdentifier, stack?.transactions[0]?.transactionIdentifier)
+	fakeGnosisSafeContract.nonce = 9n
+	fakeGnosisSafeContract.threshold = 2n
+	fakeGnosisSafeContract.owners = [gnosisSafeTestOwnerAddress, recipientAddress]
+	const alreadyExecuted = await importSimulationStack(simulator.ethereum, simulator.tokenPriceService, { method: 'popup_importSimulationStack', data })
+	assert.equal(alreadyExecuted.ok, true, JSON.stringify(alreadyExecuted))
+	assert.deepEqual(await modules.getGnosisSafeTransactionStacks(), [])
+	const ordinaryOperations = (await modules.getInterceptorTransactionStack()).operations
+	assert.equal(ordinaryOperations.length, 2)
+	assert.ok(ordinaryOperations.every((entry) => entry.type === 'Transaction' && entry.preSimulationTransaction.safeTransaction === undefined))
+
+})
+
+
+for (const includeSignature of [false, true]) test(`a fresh recipient reviews a ${ includeSignature ? 'partially signed' : 'unsigned' } SAFE stack, then co-signs and exports it`, async () => {
+	const { importSimulationStack } = await import('../../app/ts/background/popupMessageHandlers.js')
+	const { InterceptorSimulationExport } = await import('../../app/ts/types/visualizer-types.js')
+	const { privateKeyToAccount } = await import('../../app/ts/utils/ethereumPrimitives.js')
+	const secondOwner = privateKeyToAccount('0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef')
+	fakeGnosisSafeContract.owners = [gnosisSafeTestOwnerAddress, BigInt(secondOwner.address)]
+	const proposal = createGnosisSafeStackTransactionFixture()
+	const signature = await gnosisSafeTestOwnerAccount.signTypedData(EIP712Message.parse(gnosisSafeTxToTypedDataJson(proposal.safeTx)))
+	const partial = { ...proposal, signatures: includeSignature ? [{ signer: gnosisSafeTestOwnerAddress, signature }] : [] }
+	const data = InterceptorSimulationExport.parse(InterceptorSimulationExport.serialize({
+		name: 'Interceptor Simulation Export', version: '1.0.0',
+		eth_simulateV1: { method: 'eth_simulateV1', params: [{ blockStateCalls: [], traceTransfers: true, validation: true }, 'latest'] },
+		safeTransactionStacks: [createGnosisSafeStackFixture([partial])],
+		interceptorSimulateStack: { operations: [{ type: 'Transaction', preSimulationTransaction: {
+			...pendingTransaction.transactionToSimulate, signedTransaction: { ...signedTransaction, type: '1559', maxFeePerGas: 0n, maxPriorityFeePerGas: 0n, accessList: [], r: 0n, s: 0n, yParity: 'even' }, safeTransaction: partial,
+		} }] },
+	}))
+	await modules.updateSafeTransactionStacks(() => [])
+	await modules.updateInterceptorTransactionStack(() => ({ operations: [] }))
+	const initial = { safes: await modules.getGnosisSafeTransactionStacks(), operations: await modules.getInterceptorTransactionStack() }
+	const request = { method: 'popup_importSimulationStack' as const, data }
+	const first = await importSimulationStack(simulator.ethereum, simulator.tokenPriceService, request)
+	assert.equal(first.ok, false)
+	if (first.ok || first.review === undefined) throw new Error('Expected explicit import review')
+	assert.equal(first.review.stacks[0]?.transactions[0]?.safeTxHash, proposal.safeTxHash)
+	assert.equal(first.review.stacks[0]?.transactions[0]?.signatures.length, includeSignature ? 1 : 0)
+	assert.deepEqual(await modules.getGnosisSafeTransactionStacks(), initial.safes)
+	assert.deepEqual(await modules.getInterceptorTransactionStack(), initial.operations)
+	const changed = await importSimulationStack(simulator.ethereum, simulator.tokenPriceService, { ...request, data: { ...data, interceptorSimulateStack: { operations: [...data.interceptorSimulateStack.operations, { type: 'TimeManipulation', blockTimeManipulation: { type: 'AddToTimestamp', deltaToAdd: 1n, deltaUnit: 'Seconds' } }] } }, reviewToken: first.review.token })
+	assert.equal(changed.ok, false)
+	assert.deepEqual(await modules.getInterceptorTransactionStack(), initial.operations)
+	const fake = await importSimulationStack(simulator.ethereum, simulator.tokenPriceService, { ...request, reviewToken: 'unissued-token' })
+	assert.equal(fake.ok, false)
+	const confirmed = await importSimulationStack(simulator.ethereum, simulator.tokenPriceService, { ...request, reviewToken: first.review.token })
+	assert.equal(confirmed.ok, true, JSON.stringify(confirmed))
+	const stored = (await modules.getGnosisSafeTransactionStacks())[0]
+	assert.equal(stored?.transactions[0]?.signatures.length, includeSignature ? 1 : 0)
+	const operation = (await modules.getInterceptorTransactionStack()).operations[0]
+	if (operation?.type !== 'Transaction') throw new Error('Missing reviewed imported proposal')
+	assert.equal(operation.preSimulationTransaction.transactionIdentifier, stored?.transactions[0]?.transactionIdentifier)
+	const replay = await importSimulationStack(simulator.ethereum, simulator.tokenPriceService, { ...request, reviewToken: first.review.token })
+	assert.equal(replay.ok, false)
+	assert.equal((await modules.getInterceptorTransactionStack()).operations.length, 1)
+	const secondSignature = await secondOwner.signTypedData(EIP712Message.parse(gnosisSafeTxToTypedDataJson(proposal.safeTx)))
+	const merged = await modules.importGnosisSafeStack(simulator.ethereum, simulator.tokenPriceService, { data: { name: 'Interceptor Safe Stack', version: '1.0.0', stacks: [createGnosisSafeStackFixture([{ ...proposal, signatures: [{ signer: gnosisSafeTestOwnerAddress, signature }, { signer: BigInt(secondOwner.address), signature: secondSignature }] }])] } })
+	assert.equal(merged.ok, true)
+	assert.equal((await modules.getGnosisSafeTransactionStacks())[0]?.transactions[0]?.signatures.length, 2)
+	const mirrored = (await modules.getInterceptorTransactionStack()).operations[0]
+	if (mirrored?.type !== 'Transaction') throw new Error('Missing co-signed proposal')
+	assert.equal(mirrored.preSimulationTransaction.safeTransaction?.signatures.length, 2)
+	const exported = await modules.requestGnosisSafeStackExport(simulator.ethereum)
+	assert.equal(exported.ok, true)
+	if (!exported.ok) throw new Error(exported.message)
+	assert.equal(GnosisSafeStackExport.parse(JSON.parse(exported.safeStackJson)).stacks[0]?.transactions[0]?.signatures.length, 2)
+})
+
+
+test('SAFE import rejects oversized envelopes before any contract lookup', async () => {
+	const { validateImportedSafeProposals } = await import('../../app/ts/background/importedSafeProposals.js')
+	const { SAFE_IMPORT_LIMITS } = await import('../../app/ts/background/gnosisSafeStackImport.js')
+	let queriedContract = false
+	fakeGnosisSafeContract.beforeVersionResponse = async () => { queriedContract = true }
+	const codeReads = fakeGnosisSafeContract.requestedCodeAddresses.length
+	const proposal = createGnosisSafeStackTransactionFixture()
+	const stack = createGnosisSafeStackFixture([proposal])
+	try {
+		await assert.rejects(validateImportedSafeProposals(simulator.ethereum, Array.from({ length: SAFE_IMPORT_LIMITS.stacks + 1 }, (_, index) => ({ ...stack, safeAddress: stack.safeAddress + BigInt(index), transactions: [] })), []), /limit/u)
+		await assert.rejects(validateImportedSafeProposals(simulator.ethereum, [{ ...stack, transactions: Array.from({ length: SAFE_IMPORT_LIMITS.transactions + 1 }, () => proposal) }], []), /limit/u)
+		await assert.rejects(validateImportedSafeProposals(simulator.ethereum, [{ ...stack, transactions: [{ ...proposal, signatures: Array.from({ length: SAFE_IMPORT_LIMITS.signaturesPerTransaction + 1 }, () => ({ signer: gnosisSafeTestOwnerAddress, signature: '0x00' })) }] }], []), /limit/u)
+		await assert.rejects(validateImportedSafeProposals(simulator.ethereum, [{ ...stack, transactions: [{ ...proposal, safeTx: { ...proposal.safeTx, message: { ...proposal.safeTx.message, data: new Uint8Array(SAFE_IMPORT_LIMITS.calldataBytes + 1) } } }] }], []), /limit/u)
+		assert.equal(queriedContract, false)
+		assert.equal(fakeGnosisSafeContract.requestedCodeAddresses.length, codeReads)
+	} finally { fakeGnosisSafeContract.beforeVersionResponse = undefined }
 })

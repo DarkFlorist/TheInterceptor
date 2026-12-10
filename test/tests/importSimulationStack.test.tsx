@@ -1,3 +1,5 @@
+import { ImportSimulationStack } from '../../app/ts/types/interceptor-messages.js'
+import { ImportSimulationStackReply } from '../../app/ts/types/interceptor-reply-messages.js'
 import { GnosisSafeStackTransaction } from '../../app/ts/types/gnosisSafeTypes.js'
 import { identifyAddressWith } from '../../app/ts/background/metadataUtils.js'
 import * as assert from 'assert'
@@ -332,7 +334,7 @@ describe('import simulation stack', () => {
 
 		assert.equal(reply.type, 'ImportSimulationStackReply')
 		assert.equal(reply.ok, false)
-		assert.match(reply.message, /Use Import Gnosis Safe/u)
+		assert.match(reply.message, /Paste the full simulation stack export/u)
 		assert.equal('interceptorTransactionStack' in storageState, false)
 		assert.equal('safeTransactionStacks' in storageState, false)
 	})
@@ -453,6 +455,62 @@ describe('import simulation stack', () => {
 		assert.equal(authorization.yParity, 'even')
 		assert.equal(authorization.r, 6n)
 		assert.equal(authorization.s, 7n)
+	})
+
+	test('requires explicit acknowledgment of the validated SAFE import review and resets it when the input changes', async () => {
+		const modules = await modulesPromise
+		resetEnvironment()
+		const dom = installDomMock()
+		const payload = createGnosisSafeSimulationExportPayload()
+		const proposal = payload.interceptorSimulateStack.operations[0]?.preSimulationTransaction.safeTransaction
+		if (proposal === undefined) throw new Error('Missing review fixture')
+		const input = signal(JSON.stringify(InterceptorSimulationExport.serialize(payload)))
+		const requests: ImportSimulationStack[] = []
+		let closed = 0
+		runtimeSendMessage = async (message) => {
+			const parsed = ImportSimulationStack.safeParse(message)
+			if (!parsed.success) return undefined
+			requests.push(parsed.value)
+			if (parsed.value.reviewToken !== undefined) return { type: 'ImportSimulationStackReply', ok: true }
+			return ImportSimulationStackReply.serialize({ type: 'ImportSimulationStackReply', ok: false, message: 'Review required', review: { token: 'background-review-token', stacks: [{ chainId: 1n, safeAddress: proposal.safeTx.domain.verifyingContract, safeVersion: '1.4.1', baseNonce: 0n, threshold: 2n, transactions: [proposal] }] } })
+		}
+		try {
+			await act(() => { render(h(modules.ImportSimulationStack, { close: () => { closed += 1 }, simulationInput: input }), dom.document.body) })
+			const importButton = collectElements(dom.document.body, 'button').find((button) => button.textContent === 'Import')
+			assert.ok(importButton)
+			await act(async () => { await clickElement(importButton); await settleAsyncUpdates() })
+			assert.equal(closed, 0)
+			assert.equal(requests.length, 1)
+			assert.equal(requests[0]?.reviewToken, undefined)
+			assert.match(dom.document.body.textContent, /does not sign, execute, or approve them on-chain/u)
+			assert.match(dom.document.body.textContent, /Valid owner signatures: 0 \/ 2/u)
+			const confirm = collectElements(dom.document.body, 'button').find((button) => button.textContent === 'Import proposals for review')
+			assert.ok(confirm)
+			assert.equal(isDisabled(confirm), true)
+			const checkbox = collectElements(dom.document.body, 'input')[0]
+			const change = Object.entries(checkbox?.l ?? {}).find(([key]) => key.startsWith('Change'))?.[1]
+			if (change === undefined) throw new Error('Missing review acknowledgment')
+			await act(async () => { await change({ currentTarget: { checked: true } }) })
+			assert.equal(isDisabled(confirm), false)
+			await act(() => { input.value = exportString })
+			assert.equal(dom.document.body.textContent.includes('Import proposals for review'), false)
+			// Editing the stack discards consent, including when returning to the original input.
+			await act(() => { input.value = JSON.stringify(InterceptorSimulationExport.serialize(payload)) })
+			const importAgain = collectElements(dom.document.body, 'button').find((button) => button.textContent === 'Import')
+			assert.ok(importAgain)
+			await act(async () => { await clickElement(importAgain); await settleAsyncUpdates() })
+			const confirmed = collectElements(dom.document.body, 'button').find((button) => button.textContent === 'Import proposals for review')
+			assert.ok(confirmed)
+			assert.equal(isDisabled(confirmed), true)
+			const renewedCheckbox = collectElements(dom.document.body, 'input')[0]
+			const renewChange = Object.entries(renewedCheckbox?.l ?? {}).find(([key]) => key.startsWith('Change'))?.[1]
+			if (renewChange === undefined) throw new Error('Missing renewed acknowledgment')
+			await act(async () => { await renewChange({ currentTarget: { checked: true } }) })
+			await act(async () => { await clickElement(confirmed); await settleAsyncUpdates() })
+			assert.equal(requests[1]?.reviewToken, undefined)
+			assert.equal(requests[2]?.reviewToken, 'background-review-token')
+			assert.equal(closed, 1)
+		} finally { dom.restore() }
 	})
 
 	test('keeps the modal open and shows the returned import error', async () => {

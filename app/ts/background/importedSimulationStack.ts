@@ -1,4 +1,6 @@
-import type { validateImportedSafeProposals } from './importedSafeProposals.js'
+import type { EthereumClientService } from '../simulation/services/EthereumClientService.js'
+import type { InterceptorSimulationExport } from '../types/visualizer-types.js'
+import { validateImportedSafeProposals } from './importedSafeProposals.js'
 import type { InterceptorStackOperation } from '../types/visualizer-types.js'
 import { modifyObject } from '../utils/typescript.js'
 
@@ -24,11 +26,19 @@ const withoutImportedMessageRequestOrigins = (operations: readonly InterceptorSt
 })
 
 // Every rule deciding which operations of an imported simulation stack may enter the simulation stack, and in what form.
-export function admitImportedSimulationStackOperations(operations: readonly InterceptorStackOperation[], validatedSafeProposals: Awaited<ReturnType<typeof validateImportedSafeProposals>> = []): ImportedSimulationStackAdmission {
+export function admitImportedSimulationStackOperations(operations: readonly InterceptorStackOperation[], validatedSafeProposals: Awaited<ReturnType<typeof validateImportedSafeProposals>>): ImportedSimulationStackAdmission {
 	// SAFE proposals require a validated companion stack so their signatures and operation metadata stay synchronized.
 	const validatedHashes = new Set(validatedSafeProposals.flatMap(({ exportedTransactionHashes }) => exportedTransactionHashes))
 	if (operations.some((operation) => operation.type === 'Transaction' && operation.preSimulationTransaction.safeTransaction !== undefined && !validatedHashes.has(operation.preSimulationTransaction.safeTransaction.safeTxHash))) {
-		return { admitted: false, rejection: 'Gnosis Safe transactions cannot be imported through simulation stack import. Use Import Gnosis Safe so Gnosis Safe proposals and signatures remain synchronized.' }
+		return { admitted: false, rejection: 'SAFE proposals require validated companion stacks. Paste the full simulation stack export using Import; use Merge signatures only for proposals already created locally.' }
 	}
 	return { admitted: true, operations: withoutImportedMessageRequestOrigins(withoutImportedGnosisSafeExecutions(operations)) }
+}
+
+
+// The public import boundary owns validation and admission together; callers cannot accidentally skip companion validation or silently pass an empty default.
+export async function admitImportedSimulationStack(ethereum: EthereumClientService, data: InterceptorSimulationExport) {
+	const validatedSafeProposals = data.safeTransactionStacks === undefined ? [] : await validateImportedSafeProposals(ethereum, data.safeTransactionStacks, data.interceptorSimulateStack.operations)
+	const admission = admitImportedSimulationStackOperations(data.interceptorSimulateStack.operations, validatedSafeProposals)
+	return admission.admitted ? { ...admission, validatedSafeProposals } : admission
 }

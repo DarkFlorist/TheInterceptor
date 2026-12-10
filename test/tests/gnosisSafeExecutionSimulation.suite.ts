@@ -1122,7 +1122,7 @@ for (const shape of ['access-list transaction', 'contract creation', 'EOA sender
 	const [decodedOperation] = decoded.operations
 	if (decodedOperation?.type !== 'Transaction') throw new Error('Expected a decoded transaction')
 	const decodedTransaction = decodedOperation.preSimulationTransaction.signedTransaction
-	const admission = admitImportedSimulationStackOperations(decoded.operations)
+	const admission = admitImportedSimulationStackOperations(decoded.operations, [])
 	if (!admission.admitted) throw new Error(admission.rejection)
 	const [operation] = admission.operations
 	if (operation?.type !== 'Transaction') throw new Error('Expected an admitted ordinary transaction')

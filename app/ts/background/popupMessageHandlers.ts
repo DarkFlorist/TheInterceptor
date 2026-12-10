@@ -1,3 +1,5 @@
+import { assertGnosisSafeStackImportLimits } from './gnosisSafeStackImport.js'
+import { consumeImportedSafeProposalReview, createRequiredImportedSafeProposalReview } from './importedSafeProposalReview.js'
 import { isSamePendingRequestInstance } from '../utils/pendingRequestIdentity.js'
 import { backgroundTaskSupervisor } from './backgroundTasks.js'
 import { startPopupSimulationRefreshInBackground } from './popupSimulationRefreshQueue.js'
@@ -58,9 +60,9 @@ import { serializeSimulateExecutionReply } from '../types/simulateExecutionReply
 import { createGnosisSafeContractValidationFailure, getGnosisSafeContractSnapshot, validateGnosisSafeOwnerIsEoa } from '../gnosisSafe/gnosisSafeCore.js'
 import { normalizeConsecutiveTimeManipulations } from '../utils/transactionStack.js'
 import { getCreatedGnosisSafeProposal, getPendingTransactionGasPayment, getPendingTransactionRefresh, getGnosisSafePendingFlow } from '../gnosisSafe/gnosisSafePendingFlow.js'
-import { admitImportedSimulationStackOperations } from './importedSimulationStack.js'
+import { admitImportedSimulationStack } from './importedSimulationStack.js'
 import { getOperationsForStackExport } from '../utils/activeStackContext.js'
-import { validateImportedSafeProposals, mergeImportedSafeProposals } from './importedSafeProposals.js'
+import { mergeImportedSafeProposals } from './importedSafeProposals.js'
 import { type ActiveAddressSelection, assertActiveAddressSelectionAllowed, getActiveAddressSelection, getWalletSelectedAccount } from '../utils/activeAddressSelection.js'
 export { importGnosisSafeStack, requestGnosisSafeStackExport, validateGnosisSafeTransactionStackForCurrentContract } from './gnosisSafeStackHandlers.js'
 export { getLastKnownCurrentTabId } from './currentTab.js'
@@ -1238,6 +1240,7 @@ export async function requestInterceptorSimulationInput(ethereumClientService: E
 	const stack = await getInterceptorTransactionStack()
 
 	const safeTransactionStacks = (await getGnosisSafeTransactionStacks()).filter((safeStack) => safeStack.chainId === ethereumClientService.getChainId())
+	assertGnosisSafeStackImportLimits(safeTransactionStacks)
 	const safeHashes = new Set(safeTransactionStacks.flatMap((safeStack) => safeStack.transactions.map((transaction) => transaction.safeTxHash)))
 	const simulationStack = modifyObject(stack, { operations: getOperationsForStackExport(stack, safeHashes) })
 	const simulationInput = await prepareGnosisSafeExecutionsForRpc(await getCurrentSimulationInput(), ethereumClientService)
@@ -1268,14 +1271,14 @@ export async function requestInterceptorSimulationInput(ethereumClientService: E
 export async function importSimulationStack(ethereum: EthereumClientService, tokenPriceService: TokenPriceService, parsedRequest: ImportSimulationStack): Promise<ImportSimulationStackReply> {
 	if (parsedRequest.data.version !== '1.0.0') return importSimulationStackFailure('Only simulation stack export version 1.0.0 is supported.')
 	if (parsedRequest.data.interceptorSimulateStack.operations.length === 0 && (parsedRequest.data.safeTransactionStacks?.length ?? 0) === 0) return importSimulationStackSuccess()
-	let validatedSafeProposals: Awaited<ReturnType<typeof validateImportedSafeProposals>> = []
+	let admission: Awaited<ReturnType<typeof admitImportedSimulationStack>>
 	try {
-		if (parsedRequest.data.safeTransactionStacks !== undefined) validatedSafeProposals = await validateImportedSafeProposals(ethereum, parsedRequest.data.safeTransactionStacks, parsedRequest.data.interceptorSimulateStack.operations)
+		admission = await admitImportedSimulationStack(ethereum, parsedRequest.data)
 	} catch (error) {
 		return importSimulationStackFailure(`Invalid Gnosis Safe proposals: ${ formatCaughtErrorMessage(error) }`)
 	}
-	const admission = admitImportedSimulationStackOperations(parsedRequest.data.interceptorSimulateStack.operations, validatedSafeProposals)
 	if (!admission.admitted) return importSimulationStackFailure(admission.rejection)
+	const validatedSafeProposals = admission.validatedSafeProposals
 
 	const importedStackBytes = estimateSerializedStateBytes(InterceptorTransactionStack, parsedRequest.data.interceptorSimulateStack)
 	console.info(`[simulation-stack import] received ${ parsedRequest.data.interceptorSimulateStack.operations.length } operations (${ formatEstimatedBytes(importedStackBytes) }).`)
@@ -1288,6 +1291,7 @@ export async function importSimulationStack(ethereum: EthereumClientService, tok
 
 	let updatedStack: InterceptorTransactionStack
 	try {
+		const reviewApproval = consumeImportedSafeProposalReview(parsedRequest.data, parsedRequest.reviewToken)
 		const prepareOperations = (operations: InterceptorTransactionStack['operations']) => {
 			// Generate fresh identifiers for incoming operations; keep existing stack identifiers stable.
 			return { operations: normalizeConsecutiveTimeManipulations(operations.map((operation) => {
@@ -1304,12 +1308,14 @@ export async function importSimulationStack(ethereum: EthereumClientService, tok
 		} else {
 			const importedOperations = prepareOperations(admission.operations).operations
 			const state = await updateTransactionState((previous) => {
-				const merged = mergeImportedSafeProposals(previous, validatedSafeProposals, importedOperations)
+				const merged = mergeImportedSafeProposals(previous, validatedSafeProposals, importedOperations, reviewApproval)
 				return { ...merged, interceptorTransactionStack: { operations: normalizeConsecutiveTimeManipulations(merged.interceptorTransactionStack.operations) } }
 			})
 			updatedStack = state.interceptorTransactionStack
 		}
 	} catch (error) {
+		const review = createRequiredImportedSafeProposalReview(error, parsedRequest.data)
+		if (review !== undefined) return { type: 'ImportSimulationStackReply', ok: false, message: 'Review these partially signed SAFE proposals before importing them.', review }
 		return importSimulationStackFailure(`Failed to store the imported simulation stack (${ formatEstimatedBytes(importedStackBytes) }): ${ formatCaughtErrorMessage(error) }`)
 	}
 

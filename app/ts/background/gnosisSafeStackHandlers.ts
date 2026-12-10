@@ -1,7 +1,8 @@
+import { assertGnosisSafeStackImportLimits, mergeValidatedGnosisSafeStacks, reconcileImportedGnosisSafeTransactionStack } from './gnosisSafeStackImport.js'
 import type { EthereumClientService } from '../simulation/services/EthereumClientService.js'
 import type { TokenPriceService } from '../simulation/services/priceEstimator.js'
 import { assertInterceptorGnosisSafeTransactionPolicy, assertUniqueGnosisSafeTransactionStacks, createGnosisSafeOwnerValidator, getGnosisSafeContractSnapshot } from '../gnosisSafe/gnosisSafeCore.js'
-import { getGnosisSafeTransactionStackInvariantViolation, mapGnosisSafeTransactionMetadata, mergeGnosisSafeOwnerSignatures, reconcileGnosisSafeTransactionStack, reconcileGnosisSafeTransactionState, recoverGnosisSafeTransactionStackFromLocalOperations } from '../gnosisSafe/gnosisSafeStack.js'
+import { getGnosisSafeTransactionStackInvariantViolation } from '../gnosisSafe/gnosisSafeStack.js'
 import { GnosisSafeStackExport, type GnosisSafeTransactionStack } from '../types/gnosisSafeTypes.js'
 import { checksummedAddress } from '../utils/bigint.js'
 import { getErrorMessage } from '../utils/errors.js'
@@ -9,8 +10,14 @@ import { startPopupSimulationRefreshInBackground } from './popupSimulationRefres
 import { getGnosisSafeTransactionStacks, updateTransactionState } from './storageVariables.js'
 
 export async function validateGnosisSafeTransactionStackForCurrentContract(ethereum: EthereumClientService, stack: GnosisSafeTransactionStack) {
+	assertGnosisSafeStackImportLimits([stack])
+	const invariantViolation = getGnosisSafeTransactionStackInvariantViolation(stack)
+	if (invariantViolation !== undefined) throw new Error(invariantViolation)
 	if (stack.chainId !== ethereum.getChainId()) throw new Error(`Switch Interceptor to chain ${ stack.chainId.toString() } before validating this Gnosis Safe stack.`)
 	const { blockNumber, state: safeState } = await getGnosisSafeContractSnapshot(ethereum, stack.safeAddress)
+	const reconciledStack = reconcileImportedGnosisSafeTransactionStack(stack, safeState.nonce)
+	// Obsolete proposals carry no remaining approval or execution semantics, including after an owner/threshold change.
+	if (reconciledStack.transactions.length === 0) return { safeState, reconciledStack: { ...reconciledStack, safeVersion: safeState.version, threshold: safeState.threshold } }
 	const ownerValidator = createGnosisSafeOwnerValidator(ethereum, stack.safeAddress, { blockNumber, state: safeState })
 	if (safeState.version !== stack.safeVersion) {
 		throw new Error(`Gnosis Safe ${ checksummedAddress(stack.safeAddress) } is now version ${ safeState.version }, but this stack records ${ stack.safeVersion }.`)
@@ -18,19 +25,15 @@ export async function validateGnosisSafeTransactionStackForCurrentContract(ether
 	if (safeState.threshold !== stack.threshold) {
 		throw new Error(`Gnosis Safe ${ checksummedAddress(stack.safeAddress) } now has threshold ${ safeState.threshold.toString() }, but this stack records ${ stack.threshold.toString() }.`)
 	}
-	const reconciledStack = reconcileGnosisSafeTransactionStack(stack, safeState.nonce)
-	const invariantViolation = getGnosisSafeTransactionStackInvariantViolation(reconciledStack)
-	if (invariantViolation !== undefined) throw new Error(invariantViolation)
-	const normalizedTransactions = await Promise.all(reconciledStack.transactions.map(async (transaction) => {
+	const normalizedTransactions: GnosisSafeTransactionStack['transactions'][number][] = []
+	// Sequential validation bounds in-flight RPC work across proposals and owners.
+	for (const transaction of reconciledStack.transactions) {
 		assertInterceptorGnosisSafeTransactionPolicy(transaction.safeTx)
-		if (new Set(transaction.signatures.map((signature) => signature.signer)).size !== transaction.signatures.length) {
-			throw new Error('A Gnosis Safe transaction contains duplicate owner signatures.')
-		}
-		const signatures = await Promise.all(transaction.signatures.map(async (signature) =>
-			await ownerValidator.validateSignature(transaction.safeTxHash, signature.signature, signature.signer)
-		))
-		return { ...transaction, signatures }
-	}))
+		if (new Set(transaction.signatures.map((signature) => signature.signer)).size !== transaction.signatures.length) throw new Error('A Gnosis Safe transaction contains duplicate owner signatures.')
+		const signatures: GnosisSafeTransactionStack['transactions'][number]['signatures'][number][] = []
+		for (const signature of transaction.signatures) signatures.push(await ownerValidator.validateSignature(transaction.safeTxHash, signature.signature, signature.signer))
+		normalizedTransactions.push({ ...transaction, signatures })
+	}
 	return { safeState, reconciledStack: { ...reconciledStack, transactions: normalizedTransactions } }
 }
 
@@ -41,6 +44,7 @@ export async function requestGnosisSafeStackExport(ethereum: EthereumClientServi
 		)
 		if (stacks.length === 0) throw new Error('There are no Gnosis Safe proposals to export on the selected chain.')
 		assertUniqueGnosisSafeTransactionStacks(stacks)
+		assertGnosisSafeStackImportLimits(stacks)
 		const exportPayload: GnosisSafeStackExport = {
 			name: 'Interceptor Safe Stack',
 			version: '1.0.0',
@@ -66,61 +70,11 @@ export async function importGnosisSafeStack(
 	request: { readonly data: GnosisSafeStackExport },
 ) {
 	try {
+		assertGnosisSafeStackImportLimits(request.data.stacks)
 		assertUniqueGnosisSafeTransactionStacks(request.data.stacks)
-		const validatedImports = await Promise.all(request.data.stacks.map(async (importedStack) => {
-			const validated = await validateGnosisSafeTransactionStackForCurrentContract(ethereum, importedStack)
-			return { importedStack: validated.reconciledStack, safeState: validated.safeState }
-		}))
-		await updateTransactionState((previousState) => {
-			let reconciledState = previousState
-			for (const { importedStack, safeState } of validatedImports) {
-				reconciledState = reconcileGnosisSafeTransactionState(reconciledState, importedStack.chainId, importedStack.safeAddress, safeState.nonce)
-			}
-			const mergedStacks: GnosisSafeTransactionStack[] = [...reconciledState.safeTransactionStacks]
-			for (const { importedStack, safeState } of validatedImports) {
-				if (importedStack.transactions.length === 0) continue
-				let existingIndex = mergedStacks.findIndex((stack) =>
-					stack.chainId === importedStack.chainId && stack.safeAddress === importedStack.safeAddress
-				)
-				let storedExistingStack = existingIndex === -1 ? undefined : mergedStacks[existingIndex]
-				if (storedExistingStack === undefined) {
-					storedExistingStack = recoverGnosisSafeTransactionStackFromLocalOperations(importedStack, reconciledState.interceptorTransactionStack)
-					if (storedExistingStack !== undefined) {
-						existingIndex = mergedStacks.length
-						mergedStacks.push(storedExistingStack)
-					}
-				}
-				if (storedExistingStack === undefined) throw new Error('The imported Gnosis Safe stack does not match a locally created Interceptor Gnosis Safe stack.')
-				const existingStack = reconcileGnosisSafeTransactionStack(storedExistingStack, safeState.nonce)
-				if (
-					importedStack.transactions.length > existingStack.transactions.length
-					|| importedStack.transactions.some((transaction, index) => transaction.safeTxHash !== existingStack.transactions[index]?.safeTxHash)
-				) {
-					throw new Error('The imported Gnosis Safe transaction list was changed. Only signatures for locally created transactions may be merged.')
-				}
-
-				const mergedTransactions = existingStack.transactions.map((existingTransaction, index) => {
-					const importedTransaction = importedStack.transactions[index]
-					if (importedTransaction === undefined) return existingTransaction
-					return { ...existingTransaction, signatures: mergeGnosisSafeOwnerSignatures(existingTransaction.signatures, importedTransaction.signatures) }
-				})
-				mergedStacks[existingIndex] = {
-					...existingStack,
-					safeVersion: safeState.version,
-					threshold: safeState.threshold,
-					transactions: mergedTransactions,
-				}
-			}
-			const transactionMetadata = new Map(mergedStacks.flatMap((stack) =>
-				stack.transactions.map((transaction) => [transaction.safeTxHash, transaction] as const)
-			))
-			return {
-				safeTransactionStacks: mergedStacks,
-				interceptorTransactionStack: mapGnosisSafeTransactionMetadata(reconciledState.interceptorTransactionStack, (safeTransaction) =>
-					transactionMetadata.get(safeTransaction.safeTxHash) ?? safeTransaction
-				),
-			}
-		})
+		const validatedImports: Awaited<ReturnType<typeof validateGnosisSafeTransactionStackForCurrentContract>>[] = []
+		for (const stack of request.data.stacks) validatedImports.push(await validateGnosisSafeTransactionStackForCurrentContract(ethereum, stack))
+		await updateTransactionState((previousState) => mergeValidatedGnosisSafeStacks(previousState, validatedImports, { kind: 'signatures-only' }))
 		await startPopupSimulationRefreshInBackground({ ethereum, tokenPriceService, invalidateOldState: true })
 		return { type: 'ImportSafeStackReply' as const, ok: true as const }
 	} catch(error) {

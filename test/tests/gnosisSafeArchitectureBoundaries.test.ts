@@ -112,7 +112,8 @@ test('every decision whether the node runs a transaction as an executed call goe
 })
 
 test('simulation stack import applies every imported-stack admission rule from one module', () => {
-	assert.match(popupMessageHandlersSource, /const admission = admitImportedSimulationStackOperations\(parsedRequest\.data\.interceptorSimulateStack\.operations, validatedSafeProposals\)/u)
+	assert.match(popupMessageHandlersSource, /admission = await admitImportedSimulationStack\(ethereum, parsedRequest\.data\)/u)
+	assert.doesNotMatch(popupMessageHandlersSource, /validateImportedSafeProposals/u)
 	assert.match(popupMessageHandlersSource, /\.\.\.prevStack\.operations, \.\.\.prepareOperations\(admission\.operations\)\.operations\]/u)
 	assert.doesNotMatch(popupMessageHandlersSource, /preSimulationTransaction\.safeTransaction !== undefined|executeThroughSafe/u)
 	assert.doesNotMatch(safeTransactionConfirmationSource, /withoutImportedGnosisSafeExecutions/u)

@@ -9,7 +9,7 @@ import { PopupPendingTransactionOrSignableMessage } from './accessRequest.js'
 import { RpcConnectionStatus } from './user-interface-types.js'
 import { SimulateExecutionReply as PopupSimulateExecutionReply } from './simulateExecutionReply.js'
 import { SimulateGnosisSafeTransaction as RequestSimulateGnosisSafeTransaction, SimulateGovernanceContractExecution as RequestSimulateGovernanceContractExecution } from './simulateExecutionRequests.js'
-import { GnosisSafeStackExport } from './gnosisSafeTypes.js'
+import { GnosisSafeTransactionStacks, GnosisSafeStackExport } from './gnosisSafeTypes.js'
 
 export type UnexpectedErrorOccured = funtypes.Static<typeof UnexpectedErrorOccured>
 export const UnexpectedErrorOccured = funtypes.ReadonlyObject({
@@ -69,6 +69,9 @@ const RequestInterceptorSimulationInputReply = funtypes.Union(
 	}),
 )
 
+export type ImportedSafeProposalReview = funtypes.Static<typeof ImportedSafeProposalReview>
+export const ImportedSafeProposalReview = funtypes.ReadonlyObject({ token: funtypes.String, stacks: GnosisSafeTransactionStacks })
+
 export type ImportSimulationStackReply = funtypes.Static<typeof ImportSimulationStackReply>
 export const ImportSimulationStackReply = funtypes.Union(
 	funtypes.ReadonlyObject({
@@ -79,7 +82,7 @@ export const ImportSimulationStackReply = funtypes.Union(
 		type: funtypes.Literal('ImportSimulationStackReply'),
 		ok: funtypes.Literal(false),
 		message: funtypes.String,
-	}),
+	}).And(funtypes.ReadonlyPartial({ review: ImportedSafeProposalReview })),
 )
 
 export type AddOrModifyAddressBookEntryReply = funtypes.Static<typeof AddOrModifyAddressBookEntryReply>
@@ -359,7 +362,7 @@ export const PopupMessageReplyRequests = funtypes.Union(
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_requestSimulationMode') }),
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_requestLatestUnexpectedError') }),
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_requestInterceptorSimulationInput') }),
-	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_importSimulationStack'), data: InterceptorSimulationExport }),
+	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_importSimulationStack'), data: InterceptorSimulationExport }).And(funtypes.ReadonlyPartial({ reviewToken: funtypes.String })),
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_addOrModifyAddressBookEntry'), data: AddressBookEntry }),
 	ChangeActiveAddress,
 	EnableSimulationMode,

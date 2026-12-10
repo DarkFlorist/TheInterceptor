@@ -979,7 +979,7 @@ export type ImportSimulationStack = funtypes.Static<typeof ImportSimulationStack
 export const ImportSimulationStack = funtypes.ReadonlyObject({
 	method: funtypes.Literal('popup_importSimulationStack'),
 	data: InterceptorSimulationExport,
-})
+}).And(funtypes.ReadonlyPartial({ reviewToken: funtypes.String }))
 
 const PopupInitiateExportSettings = funtypes.ReadonlyObject({
 	method: funtypes.Literal('popup_initiate_export_settings'),

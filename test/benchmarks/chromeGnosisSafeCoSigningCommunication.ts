@@ -5,7 +5,7 @@ import * as path from 'node:path'
 import { GNOSIS_SAFE_ABI, createGnosisSafeTx, gnosisSafeTxToTypedDataJson } from '../../app/ts/gnosisSafe/gnosisSafeCore.js'
 import { EIP712Message } from '../../app/ts/types/eip721.js'
 import { GnosisSafeStackExport, GnosisSafeTransactionStacks } from '../../app/ts/types/gnosisSafeTypes.js'
-import { InterceptorTransactionStack } from '../../app/ts/types/visualizer-types.js'
+import { InterceptorSimulationExport, InterceptorTransactionStack } from '../../app/ts/types/visualizer-types.js'
 import { serialize } from '../../app/ts/types/wire-types.js'
 import { encodeFunctionCall, encodeFunctionReturn } from '../../app/ts/utils/abiRuntime.js'
 import { addressString, bytes32String, dataStringWith0xStart } from '../../app/ts/utils/bigint.js'
@@ -83,6 +83,19 @@ const SIGNED_MESSAGE_STACK = {
 		},
 	}],
 }
+const SHARED_STACK_JSON = JSON.stringify(InterceptorSimulationExport.serialize({
+	name: 'Interceptor Simulation Export', version: '1.0.0',
+	eth_simulateV1: { method: 'eth_simulateV1', params: [{ blockStateCalls: [], traceTransfers: true, validation: true }, 'latest'] },
+	safeTransactionStacks: [UNSIGNED_STACK],
+	interceptorSimulateStack: { operations: [...SIGNED_MESSAGE_STACK.operations, {
+		type: 'Transaction', preSimulationTransaction: {
+			website: { websiteOrigin: 'http://safe-cosigning.test' }, created: new Date('2026-07-28T00:00:00.000Z'), transactionIdentifier: 1n,
+			originalRequestParameters: { method: 'eth_sendTransaction', params: [{ from: GNOSIS_SAFE_ADDRESS, to: DESTINATION_ADDRESS, value: 0n, input: new Uint8Array() }] },
+			safeTransaction: UNSIGNED_STACK.transactions[0],
+			signedTransaction: { type: '1559', from: GNOSIS_SAFE_ADDRESS, to: DESTINATION_ADDRESS, chainId: 1n, nonce: 0n, gas: 100_000n, maxFeePerGas: 0n, maxPriorityFeePerGas: 0n, value: 0n, input: new Uint8Array(), accessList: [], r: 0n, s: 0n, yParity: 'even', hash: GNOSIS_SAFE_TX_HASH },
+		},
+	}] },
+}))
 const STORAGE_READER_CALL = dataStringWith0xStart(encodeStorageReaderCall(0n))
 
 function sleep(ms: number) {
@@ -533,7 +546,7 @@ async function main() {
 			const stackSeedConnection = await connectTarget(chrome.browserDebugPort, workerTarget.id)
 			try {
 				await stackSeedConnection.evaluate(`browser.storage.local.set({
-					safeTransactionStacks: ${ JSON.stringify(serialize(GnosisSafeTransactionStacks, [UNSIGNED_STACK])) },
+					safeTransactionStacks: [],
 					interceptorTransactionStack: ${ JSON.stringify(serialize(InterceptorTransactionStack, SIGNED_MESSAGE_STACK)) },
 				})`)
 			} finally {
@@ -588,6 +601,63 @@ async function main() {
 			// SIGNED_MESSAGE_STACK belongs to simulation mode; Safe signing inspection must not replay that unrelated overlay.
 			const liveStorageLookup = sealwortInspectionRpcRequests.some((request) => request.method === 'eth_getStorageAt' && request.params?.[0] === addressString(GNOSIS_SAFE_ADDRESS) && request.params?.[1] === '0x0')
 			if (!liveStorageLookup || simulatedStorageLookup) throw new Error('Gnosis Safe signing inspection did not isolate the simulation-mode message stack')
+			// Check message-overlay isolation above, then start the sharing workflow with both recipient stores empty.
+			const emptyRecipientConnection = await connectTarget(chrome.browserDebugPort, workerTarget.id)
+			try {
+				await emptyRecipientConnection.evaluate(`(async () => {
+					// Earlier reads migrated the legacy seed; reset the authoritative IndexedDB records too.
+					await new Promise((resolve, reject) => {
+						const request = indexedDB.open('interceptorLargeState', 1)
+						request.onerror = () => reject(request.error)
+						request.onsuccess = () => {
+							const db = request.result
+							const transaction = db.transaction('largeState', 'readwrite')
+							transaction.objectStore('largeState').put([], 'safeTransactionStacks')
+							transaction.objectStore('largeState').put({ operations: [] }, 'interceptorTransactionStack')
+							transaction.oncomplete = () => { db.close(); resolve(true) }
+							transaction.onabort = () => { db.close(); reject(transaction.error) }
+						}
+					})
+					await browser.storage.local.set({ safeTransactionStacks: [], interceptorTransactionStack: { operations: [] } })
+				})()`)
+
+			} finally { emptyRecipientConnection.close() }
+
+			const sharedStackTargetId = await createTargetPage(chrome.browserConnection, `chrome-extension://${ extensionId }/html3/simulationStackV3.html`)
+			const sharedStackConnection = await connectTarget(chrome.browserDebugPort, sharedStackTargetId)
+			try {
+				await waitForText(sharedStackConnection, 'Gnosis Safe Stack')
+				await clickButton(sharedStackConnection, 'button[aria-label="Import simulation stack"]')
+				await waitForText(sharedStackConnection, 'Import Interceptor Simulation Stack')
+				await sharedStackConnection.evaluate(`(() => {
+					const input = document.querySelector('.simulation-stack-import-input')
+					if (!(input instanceof HTMLTextAreaElement)) throw new Error('Whole-stack import textarea was not found')
+					input.value = ${ JSON.stringify(SHARED_STACK_JSON) }
+					input.dispatchEvent(new InputEvent('input', { bubbles: true, data: input.value }))
+				})()`)
+				await waitForButtonEnabled(sharedStackConnection, '.modal-card-foot button', 10_000)
+				await clickButton(sharedStackConnection, '.modal-card-foot button')
+				await waitForText(sharedStackConnection, 'Review partially signed SAFE proposals')
+				await waitForText(sharedStackConnection, bytes32String(GNOSIS_SAFE_TX_HASH))
+				const reviewStateConnection = await connectTarget(chrome.browserDebugPort, workerTarget.id)
+				try {
+					const beforeConsent = GnosisSafeTransactionStacks.parse(await readExtensionLargeStateValue<unknown>(reviewStateConnection, 'safeTransactionStacks'))
+					const beforeConsentOperations = InterceptorTransactionStack.parse(await readExtensionLargeStateValue<unknown>(reviewStateConnection, 'interceptorTransactionStack'))
+					if (beforeConsent.length !== 0 || beforeConsentOperations.operations.length !== 0) throw new Error('Whole-stack import stored proposals before review consent')
+				} finally { reviewStateConnection.close() }
+				await sharedStackConnection.evaluate(`(() => {
+					const consent = document.querySelector('.modal-card-body input[type="checkbox"]')
+					if (!(consent instanceof HTMLInputElement)) throw new Error('SAFE import review acknowledgment was not found')
+					consent.click()
+				})()`)
+				await waitForButtonEnabled(sharedStackConnection, '.modal-card-foot button', 10_000)
+				await clickButton(sharedStackConnection, '.modal-card-foot button')
+				await waitForCondition(async () => await sharedStackConnection.evaluate<boolean>(`document.body.textContent?.includes('Import Interceptor Simulation Stack') === false`).catch(() => false), 30_000, 'reviewed whole-stack import to finish')
+			} finally {
+				sharedStackConnection.close()
+				await closeTarget(chrome.browserConnection, sharedStackTargetId)
+			}
+
 			const sealwortSignerStateConnection = await connectTarget(chrome.browserDebugPort, workerTarget.id)
 			try {
 				await sealwortSignerStateConnection.evaluate(`(async () => {
@@ -686,7 +756,7 @@ async function main() {
 			const simulationStackConnection = await connectTarget(chrome.browserDebugPort, simulationStackTargetId)
 			try {
 				await waitForText(simulationStackConnection, 'Gnosis Safe Stack')
-				await clickButton(simulationStackConnection, 'button[aria-label="Import Gnosis Safe stack"]')
+				await clickButton(simulationStackConnection, 'button[aria-label="Merge Gnosis Safe signatures"]')
 				await waitForText(simulationStackConnection, 'Import Interceptor Gnosis Safe Stack')
 				await simulationStackConnection.evaluate(`(() => {
 					const input = document.querySelector('.simulation-stack-import-input')
@@ -713,7 +783,7 @@ async function main() {
 			if (importedSignature?.signer !== OWNER_ADDRESS || importedSignature.signature !== GNOSIS_SAFE_SIGNATURE) {
 				throw new Error('Interceptor did not merge the downloaded Sealwort owner signature')
 			}
-			console.warn('Interceptor Chrome Gnosis Safe co-signing and Sealwort handoff test passed.')
+			console.warn('Interceptor Chrome reviewed whole-stack import, Gnosis Safe co-signing and Sealwort handoff test passed.')
 		} finally {
 			pageConnection.close()
 		}
