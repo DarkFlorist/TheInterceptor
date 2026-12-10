@@ -59,6 +59,7 @@ import { createGnosisSafeContractValidationFailure, getGnosisSafeContractSnapsho
 import { normalizeConsecutiveTimeManipulations } from '../utils/transactionStack.js'
 import { getCreatedGnosisSafeProposal, getPendingTransactionGasPayment, getPendingTransactionRefresh, getGnosisSafePendingFlow } from '../gnosisSafe/gnosisSafePendingFlow.js'
 import { admitImportedSimulationStackOperations } from './importedSimulationStack.js'
+import { getOperationsForStackExport } from '../utils/activeStackContext.js'
 import { validateImportedSafeProposals, mergeImportedSafeProposals } from './importedSafeProposals.js'
 import { type ActiveAddressSelection, assertActiveAddressSelectionAllowed, getActiveAddressSelection, getWalletSelectedAccount } from '../utils/activeAddressSelection.js'
 export { importGnosisSafeStack, requestGnosisSafeStackExport, validateGnosisSafeTransactionStackForCurrentContract } from './gnosisSafeStackHandlers.js'
@@ -1238,7 +1239,7 @@ export async function requestInterceptorSimulationInput(ethereumClientService: E
 
 	const safeTransactionStacks = (await getGnosisSafeTransactionStacks()).filter((safeStack) => safeStack.chainId === ethereumClientService.getChainId())
 	const safeHashes = new Set(safeTransactionStacks.flatMap((safeStack) => safeStack.transactions.map((transaction) => transaction.safeTxHash)))
-	const simulationStack = modifyObject(stack, { operations: stack.operations.filter((operation) => operation.type !== 'Transaction' || operation.preSimulationTransaction.safeTransaction === undefined || safeHashes.has(operation.preSimulationTransaction.safeTransaction.safeTxHash)) })
+	const simulationStack = modifyObject(stack, { operations: getOperationsForStackExport(stack, safeHashes) })
 	const simulationInput = await prepareGnosisSafeExecutionsForRpc(await getCurrentSimulationInput(), ethereumClientService)
 	const currentBlockNumberPromise = silenceChromeUnCaughtPromise(ethereumClientService.getBlockNumber(undefined))
 	const eth_simulateV1 = await ethereumClientService.ethSimulateV1Input(toSimulationStateInputMinimalData(simulationInput), await currentBlockNumberPromise, undefined)
@@ -1273,7 +1274,7 @@ export async function importSimulationStack(ethereum: EthereumClientService, tok
 	} catch (error) {
 		return importSimulationStackFailure(`Invalid Gnosis Safe proposals: ${ formatCaughtErrorMessage(error) }`)
 	}
-	const admission = admitImportedSimulationStackOperations(parsedRequest.data.interceptorSimulateStack.operations, parsedRequest.data.safeTransactionStacks !== undefined)
+	const admission = admitImportedSimulationStackOperations(parsedRequest.data.interceptorSimulateStack.operations, validatedSafeProposals)
 	if (!admission.admitted) return importSimulationStackFailure(admission.rejection)
 
 	const importedStackBytes = estimateSerializedStateBytes(InterceptorTransactionStack, parsedRequest.data.interceptorSimulateStack)

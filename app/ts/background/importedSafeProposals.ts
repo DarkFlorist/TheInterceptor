@@ -20,7 +20,7 @@ export async function validateImportedSafeProposals(ethereum: EthereumClientServ
 		const orderedProposals = proposals.filter((proposal) => hashes.has(proposal.safeTxHash))
 		if (stack.transactions.some((transaction, index) => transaction.safeTxHash !== orderedProposals[index]?.safeTxHash)) throw new Error('The Gnosis Safe proposals do not match the exported operation order.')
 	}
-	return await Promise.all(stacks.map(async (stack) => await validateGnosisSafeTransactionStackForCurrentContract(ethereum, stack)))
+	return await Promise.all(stacks.map(async (stack) => ({ ...await validateGnosisSafeTransactionStackForCurrentContract(ethereum, stack), exportedTransactionHashes: stack.transactions.map((transaction) => transaction.safeTxHash) })))
 }
 
 export function mergeImportedSafeProposals(
@@ -47,6 +47,8 @@ export function mergeImportedSafeProposals(
 			const duplicate = transactions[index]
 			if (duplicate !== undefined) transactions[index] = { ...duplicate, signatures: mergeGnosisSafeOwnerSignatures(duplicate.signatures, imported.signatures) }
 			else {
+				// Only locally reviewed proposals may be simulated optimistically without threshold signatures. An imported file cannot grant that approval.
+				if (BigInt(imported.signatures.length) < reconciledStack.threshold) throw new Error('A new imported Gnosis Safe proposal requires enough current owner signatures to meet the Safe threshold. Create and review the matching proposal locally before merging partial signatures.')
 				const expectedNonce = (existing?.baseNonce ?? reconciledStack.baseNonce) + BigInt(transactions.length)
 				if (imported.safeTx.message.nonce !== expectedNonce) throw new Error('The imported Gnosis Safe proposals conflict with the local proposal stack.')
 				transactions.push({ ...imported, transactionIdentifier: generate256BitRandomBigInt() })

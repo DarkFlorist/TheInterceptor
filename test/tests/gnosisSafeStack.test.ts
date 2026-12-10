@@ -6,7 +6,7 @@ import { reconcileGnosisSafeTransactionStack } from '../../app/ts/gnosisSafe/gno
 import { mockSignTransaction } from '../../app/ts/simulation/services/simulationTransactionSigning.js'
 import type { InterceptorTransactionStack, PreSimulationTransaction } from '../../app/ts/types/visualizer-types.js'
 import { getGnosisSafeTxHash } from '../../app/ts/utils/eip712.js'
-import { getOperationsForActiveStackContext, getGnosisSafeStackContext, SIMULATION_STACK_CONTEXT } from '../../app/ts/utils/activeStackContext.js'
+import { getOperationsForActiveStackContext, getOperationsForStackExport, getGnosisSafeStackContext, SIMULATION_STACK_CONTEXT } from '../../app/ts/utils/activeStackContext.js'
 
 const chainId = 1n
 const safeAddress = 0x1111111111111111111111111111111111111111n
@@ -92,6 +92,9 @@ describe('Gnosis Safe stack reconciliation', () => {
 			getOperationsForActiveStackContext(interceptorStack, getGnosisSafeStackContext(undefined, chainId)),
 			[],
 		)
+		const includedHashes = new Set([activeSafeTransaction.safeTransaction?.safeTxHash, otherSafeTransaction.safeTransaction?.safeTxHash].filter((hash): hash is bigint => hash !== undefined))
+		assert.deepEqual(getOperationsForStackExport(interceptorStack, includedHashes), interceptorStack.operations.slice(0, 4))
+		assert.deepEqual(getOperationsForStackExport(interceptorStack, new Set()), getOperationsForActiveStackContext(interceptorStack, SIMULATION_STACK_CONTEXT))
 	})
 
 	test('drops only the prefix whose nonces already executed', () => {
