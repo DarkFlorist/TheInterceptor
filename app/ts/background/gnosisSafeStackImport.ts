@@ -6,8 +6,8 @@ import { generate256BitRandomBigInt } from '../utils/bigint.js'
 export const SAFE_IMPORT_LIMITS = { stacks: 32, transactions: 256, signatures: 512, signaturesPerTransaction: 64, calldataBytes: 4 * 1024 * 1024, signatureCharacters: 1024 * 1024 } as const
 
 // Apply aggregate limits before hashing or contacting the RPC, including empty-stack envelopes.
-export function assertGnosisSafeStackImportLimits(stacks: GnosisSafeTransactionStacks) {
-	if (stacks.length > SAFE_IMPORT_LIMITS.stacks) throw new Error(`SAFE import exceeds the limit of ${ SAFE_IMPORT_LIMITS.stacks } SAFE stacks.`)
+export function getGnosisSafeStackImportLimitViolation(stacks: GnosisSafeTransactionStacks): string | undefined {
+	if (stacks.length > SAFE_IMPORT_LIMITS.stacks) return `SAFE stack sharing exceeds the limit of ${ SAFE_IMPORT_LIMITS.stacks } SAFE stacks.`
 	let transactions = 0
 	let signatures = 0
 	let calldataBytes = 0
@@ -16,10 +16,16 @@ export function assertGnosisSafeStackImportLimits(stacks: GnosisSafeTransactionS
 		transactions += 1
 		signatures += transaction.signatures.length
 		calldataBytes += transaction.safeTx.message.data.length
-		if (transactions > SAFE_IMPORT_LIMITS.transactions || signatures > SAFE_IMPORT_LIMITS.signatures || transaction.signatures.length > SAFE_IMPORT_LIMITS.signaturesPerTransaction) throw new Error(`SAFE import exceeds count limits (${ SAFE_IMPORT_LIMITS.transactions } proposals, ${ SAFE_IMPORT_LIMITS.signatures } signatures total, ${ SAFE_IMPORT_LIMITS.signaturesPerTransaction } signatures per proposal).`)
+		if (transactions > SAFE_IMPORT_LIMITS.transactions || signatures > SAFE_IMPORT_LIMITS.signatures || transaction.signatures.length > SAFE_IMPORT_LIMITS.signaturesPerTransaction) return `SAFE stack sharing exceeds count limits (${ SAFE_IMPORT_LIMITS.transactions } proposals, ${ SAFE_IMPORT_LIMITS.signatures } signatures total, ${ SAFE_IMPORT_LIMITS.signaturesPerTransaction } signatures per proposal).`
 		for (const signature of transaction.signatures) signatureCharacters += signature.signature.length
-		if (calldataBytes > SAFE_IMPORT_LIMITS.calldataBytes || signatureCharacters > SAFE_IMPORT_LIMITS.signatureCharacters) throw new Error(`SAFE import exceeds data limits (${ SAFE_IMPORT_LIMITS.calldataBytes / 1024 / 1024 } MiB calldata, ${ SAFE_IMPORT_LIMITS.signatureCharacters / 1024 / 1024 } MiB signature text).`)
+		if (calldataBytes > SAFE_IMPORT_LIMITS.calldataBytes || signatureCharacters > SAFE_IMPORT_LIMITS.signatureCharacters) return `SAFE stack sharing exceeds data limits (${ SAFE_IMPORT_LIMITS.calldataBytes / 1024 / 1024 } MiB calldata, ${ SAFE_IMPORT_LIMITS.signatureCharacters / 1024 / 1024 } MiB signature text).`
 	}
+	return undefined
+}
+
+export function assertGnosisSafeStackImportLimits(stacks: GnosisSafeTransactionStacks) {
+	const violation = getGnosisSafeStackImportLimitViolation(stacks)
+	if (violation !== undefined) throw new Error(violation)
 }
 
 // A portable proposal already executed on-chain is obsolete, even if execution advanced beyond everything the sender recorded. Keep the strict reconciliation helper for active proposal creation.

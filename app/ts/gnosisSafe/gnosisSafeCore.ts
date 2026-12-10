@@ -269,9 +269,14 @@ export async function validateGnosisSafeOwnerIsEoa(
 	return await validateGnosisSafeOwnerIsEoaAtBlock(ethereum, safeAddress, owner, await ethereum.getBlockNumber(undefined))
 }
 
-export function assertUniqueGnosisSafeTransactionStacks(stacks: readonly GnosisSafeTransactionStack[]) {
+export function getGnosisSafeTransactionStacksUniquenessViolation(stacks: readonly GnosisSafeTransactionStack[]) {
 	const stackKeys = stacks.map((stack) => `${ stack.chainId.toString() }:${ addressString(stack.safeAddress) }`)
-	if (new Set(stackKeys).size !== stackKeys.length) throw new Error('The Gnosis Safe stack export contains duplicate entries for the same Gnosis Safe and chain.')
+	return new Set(stackKeys).size !== stackKeys.length ? 'The Gnosis Safe stack export contains duplicate entries for the same Gnosis Safe and chain.' : undefined
+}
+
+export function assertUniqueGnosisSafeTransactionStacks(stacks: readonly GnosisSafeTransactionStack[]) {
+	const violation = getGnosisSafeTransactionStacksUniquenessViolation(stacks)
+	if (violation !== undefined) throw new Error(violation)
 }
 
 export function assertInterceptorGnosisSafeTransactionPolicy(safeTx: GnosisSafeTx) {

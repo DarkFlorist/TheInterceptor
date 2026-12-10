@@ -231,3 +231,10 @@ test('Gnosis Safe message approval encoding and review matching have domain owne
 	assert.match(delegates, /decodeGnosisSafeMessageApproval\(/u)
 	for (const source of [policy, safeTransactionConfirmationSource, details]) assert.doesNotMatch(source, /GNOSIS_SAFE_SIGN_MESSAGE_ABI|getGnosisSafeMessageDigest/u)
 })
+
+
+test('whole-stack export delegates SAFE selection and rejection policy to the SAFE export layer', () => {
+	const exportHandler = popupMessageHandlersSource.slice(popupMessageHandlersSource.indexOf('export async function requestInterceptorSimulationInput'), popupMessageHandlersSource.indexOf('export async function importSimulationStack'))
+	assert.match(exportHandler, /await selectGnosisSafeStacksForExport\(ethereumClientService\)/u)
+	assert.doesNotMatch(exportHandler, /getGnosisSafeTransactionStacks|assertGnosisSafeStackImportLimits|assertUniqueGnosisSafeTransactionStacks/u)
+})

@@ -1,4 +1,4 @@
-import { assertGnosisSafeStackImportLimits } from './gnosisSafeStackImport.js'
+import { selectGnosisSafeStacksForExport } from './gnosisSafeStackHandlers.js'
 import { consumeImportedSafeProposalReview, createRequiredImportedSafeProposalReview } from './importedSafeProposalReview.js'
 import { isSamePendingRequestInstance } from '../utils/pendingRequestIdentity.js'
 import { backgroundTaskSupervisor } from './backgroundTasks.js'
@@ -1239,8 +1239,9 @@ export async function reportUnexpectedErrorInWindow(parsedRequest: UnexpectedErr
 export async function requestInterceptorSimulationInput(ethereumClientService: EthereumClientService) {
 	const stack = await getInterceptorTransactionStack()
 
-	const safeTransactionStacks = (await getGnosisSafeTransactionStacks()).filter((safeStack) => safeStack.chainId === ethereumClientService.getChainId())
-	assertGnosisSafeStackImportLimits(safeTransactionStacks)
+	const selection = await selectGnosisSafeStacksForExport(ethereumClientService)
+	if (!selection.ok) return { method: 'popup_requestInterceptorSimulationInput' as const, ...selection }
+	const safeTransactionStacks = selection.stacks
 	const safeHashes = new Set(safeTransactionStacks.flatMap((safeStack) => safeStack.transactions.map((transaction) => transaction.safeTxHash)))
 	const simulationStack = modifyObject(stack, { operations: getOperationsForStackExport(stack, safeHashes) })
 	const simulationInput = await prepareGnosisSafeExecutionsForRpc(await getCurrentSimulationInput(), ethereumClientService)

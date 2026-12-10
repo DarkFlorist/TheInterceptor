@@ -1,6 +1,6 @@
 import { ImportSimulationStack } from '../../app/ts/types/interceptor-messages.js'
 import { ImportSimulationStackReply } from '../../app/ts/types/interceptor-reply-messages.js'
-import { GnosisSafeStackTransaction } from '../../app/ts/types/gnosisSafeTypes.js'
+import { GnosisSafeStackTransaction, GnosisSafeStackExport, GnosisSafeTransactionStacks } from '../../app/ts/types/gnosisSafeTypes.js'
 import { identifyAddressWith } from '../../app/ts/background/metadataUtils.js'
 import * as assert from 'assert'
 import { afterEach, describe, test } from 'bun:test'
@@ -348,6 +348,14 @@ describe('import simulation stack', () => {
 		const proposal = safeExport.interceptorSimulateStack.operations[0]?.preSimulationTransaction.safeTransaction
 		if (proposal === undefined) throw new Error('Missing SAFE fixture')
 		storageState.safeTransactionStacks = [{ chainId: '0x1', safeAddress: '0x5555555555555555555555555555555555555555', safeVersion: '1.3.0', baseNonce: '0x0', threshold: '0x1', transactions: [GnosisSafeStackTransaction.serialize(proposal)] }]
+		const selected = GnosisSafeTransactionStacks.parse(storageState.safeTransactionStacks)[0]
+		if (selected === undefined) throw new Error('Missing selected SAFE fixture')
+		const otherChainTx = createGnosisSafeTx(2n, selected.safeAddress, { to: 2n, value: 0n, input: new Uint8Array() }, 0n)
+		storageState.safeTransactionStacks = GnosisSafeTransactionStacks.serialize([
+			selected,
+			{ ...selected, transactions: [] },
+			{ ...selected, chainId: 2n, transactions: [{ ...proposal, safeTx: otherChainTx, safeTxHash: BigInt(getGnosisSafeTxHash(otherChainTx)) }] },
+		])
 		let exportedSimulationInput: unknown
 		const ethereum = {
 			getChainId() { return 1n },
@@ -366,6 +374,38 @@ describe('import simulation stack', () => {
 		assert.equal(exported.interceptorSimulateStack.operations.length, 1)
 		assert.equal(exported.safeTransactionStacks?.[0]?.transactions[0]?.safeTxHash, proposal.safeTxHash)
 		assert.deepEqual(exportedSimulationInput, [])
+		const safeOnly = await modules.requestGnosisSafeStackExport(ethereum as never)
+		assert.equal(safeOnly.ok, true)
+		if (!safeOnly.ok) throw new Error(safeOnly.message)
+		assert.deepEqual(GnosisSafeStackExport.parse(JSON.parse(safeOnly.safeStackJson)).stacks, exported.safeTransactionStacks)
+		assert.equal(exported.safeTransactionStacks?.length, 1)
+	})
+
+	test('both export formats return structured selection errors without RPC work', async () => {
+		const modules = await modulesPromise
+		const payload = createGnosisSafeSimulationExportPayload()
+		const proposal = payload.interceptorSimulateStack.operations[0]?.preSimulationTransaction.safeTransaction
+		if (proposal === undefined) throw new Error('Missing SAFE fixture')
+		const selected = { chainId: 1n, safeAddress: proposal.safeTx.domain.verifyingContract, safeVersion: '1.3.0', baseNonce: 0n, threshold: 1n, transactions: [proposal] }
+		const oversized = { ...selected, transactions: Array.from({ length: 257 }, (_, index) => {
+			const safeTx = createGnosisSafeTx(1n, selected.safeAddress, { to: 2n, value: 0n, input: new Uint8Array() }, BigInt(index))
+			return { ...proposal, safeTx, safeTxHash: BigInt(getGnosisSafeTxHash(safeTx)), transactionIdentifier: BigInt(index + 1) }
+		}) }
+		for (const { stacks, expected } of [{ stacks: [selected, selected], expected: /duplicate entries/u }, { stacks: [oversized], expected: /sharing exceeds count limits.*256 proposals/u }]) {
+			resetEnvironment()
+			storageState.safeTransactionStacks = GnosisSafeTransactionStacks.serialize(stacks)
+			let rpcCalled = false
+			const ethereum = { getChainId() { return 1n }, async getBlockNumber() { rpcCalled = true; throw new Error('Export rejection must precede RPC work') } }
+			const whole = await modules.requestInterceptorSimulationInput(ethereum as never)
+			const safeOnly = await modules.requestGnosisSafeStackExport(ethereum as never)
+			assert.equal(whole.ok, false)
+			assert.equal(safeOnly.ok, false)
+			if (whole.ok || safeOnly.ok) throw new Error('Expected structured export rejections')
+			assert.match(whole.message, expected)
+			assert.equal(safeOnly.message, whole.message)
+			assert.equal(whole.method, 'popup_requestInterceptorSimulationInput')
+			assert.equal(rpcCalled, false)
+		}
 	})
 
 	test('drops the request origin an imported message claims, so an imported sign-in message is still quarantined', async () => {
