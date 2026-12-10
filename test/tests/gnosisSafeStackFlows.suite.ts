@@ -516,13 +516,11 @@ test('whole simulation stack import creates SAFE proposals and signatures on a f
 	assert.deepEqual(await modules.getGnosisSafeTransactionStacks(), beforeImport.safes)
 	fakeGnosisSafeContract.threshold = 1n
 	fakeGnosisSafeContract.owners = [gnosisSafeTestOwnerAddress]
-	const { validateImportedSafeProposals } = await import('../../app/ts/background/importedSafeProposals.js')
-	const { admitImportedSimulationStackOperations } = await import('../../app/ts/background/importedSimulationStack.js')
-	const validated = await validateImportedSafeProposals(simulator.ethereum, data.safeTransactionStacks ?? [], data.interceptorSimulateStack.operations)
-	assert.equal(admitImportedSimulationStackOperations(data.interceptorSimulateStack.operations, new Set()).admitted, false)
-	assert.equal(admitImportedSimulationStackOperations(data.interceptorSimulateStack.operations, new Set(validated.flatMap((entry) => entry.exportedTransactionHashes))).admitted, true)
+	const { admitImportedSimulationStack } = await import('../../app/ts/background/importedSimulationStack.js')
+	assert.equal((await admitImportedSimulationStack(simulator.ethereum, { ...data, safeTransactionStacks: undefined })).admitted, false)
+	assert.equal((await admitImportedSimulationStack(simulator.ethereum, data)).admitted, true)
 	const unrelatedOperations = data.interceptorSimulateStack.operations.map((operation) => operation.type !== 'Transaction' || operation.preSimulationTransaction.safeTransaction === undefined ? operation : { ...operation, preSimulationTransaction: { ...operation.preSimulationTransaction, safeTransaction: { ...operation.preSimulationTransaction.safeTransaction, safeTxHash: 1n } } })
-	assert.equal(admitImportedSimulationStackOperations(unrelatedOperations, new Set(validated.flatMap((entry) => entry.exportedTransactionHashes))).admitted, false)
+	assert.equal((await admitImportedSimulationStack(simulator.ethereum, { ...data, interceptorSimulateStack: { operations: unrelatedOperations } })).admitted, false)
 	const reviewReply = await importSimulationStack(simulator.ethereum, simulator.tokenPriceService, { method: 'popup_importSimulationStack', data }, 'test-stack-page')
 	assert.equal(reviewReply.ok, false)
 	if (reviewReply.ok || reviewReply.review === undefined) throw new Error('Expected review for every new SAFE proposal')

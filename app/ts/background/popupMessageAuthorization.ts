@@ -1,6 +1,7 @@
+import { hasOwnKey } from '../utils/typescript.js'
 import type { PopupReplyOption } from '../types/interceptor-reply-messages.js'
 import { getHtmlFile } from './backgroundUtils.js'
-import { getPopupMessageSenderRequirement } from '../types/popupMessageProtocol.js'
+import { getPopupMessageSenderRequirement, type RestrictedPopupMessageMethod } from '../types/popupMessageProtocol.js'
 import type { PopupMessage } from '../types/interceptor-messages.js'
 
 // Authenticate a top-level packaged page using browser-managed sender metadata. JSON and provider messages cannot supply this identity.
@@ -21,10 +22,12 @@ export function authorizePopupMessage(method: PopupMessage['method'], sender: br
 	return callerIdentity === undefined ? { authorized: false as const, reply: createAuthorizationRejection(method) } : { authorized: true as const, callerIdentity }
 }
 
-// Reply construction belongs to authorization, rather than protocol/page metadata or generic routing.
+// The mapped contract makes a new restricted method fail typecheck until authorization supplies its reply.
+const authorizationRejections = {
+	popup_importSimulationStack: () => ({ type: 'ImportSimulationStackReply', ok: false, message: 'Import stacks from the extension stack page.' } as const),
+} satisfies Record<RestrictedPopupMessageMethod, () => PopupReplyOption>
+
 function createAuthorizationRejection(method: PopupMessage['method']): PopupReplyOption {
-	switch (method) {
-		case 'popup_importSimulationStack': return { type: 'ImportSimulationStackReply', ok: false, message: 'Import stacks from the extension stack page.' }
-		default: throw new Error(`Missing authorization rejection for ${ method }`)
-	}
+	if (hasOwnKey(authorizationRejections, method)) return authorizationRejections[method]()
+	throw new Error(`Authorization rejection requested for unrestricted method ${ method }`)
 }

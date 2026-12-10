@@ -1239,6 +1239,7 @@ export async function reportUnexpectedErrorInWindow(parsedRequest: UnexpectedErr
 export async function requestInterceptorSimulationInput(ethereumClientService: EthereumClientService) {
 	const { interceptorTransactionStack: stack, safeTransactionStacks: storedSafeStacks } = await getTransactionStateSnapshot()
 	const selection = selectGnosisSafeStacksForExport(ethereumClientService, storedSafeStacks)
+	// Whole-stack sharing fails atomically: silently omitting SAFE proposals/signatures would produce an incomplete backup. Remove the reported SAFE conflict or reduce the stack before retrying.
 	if (!selection.ok) return { method: 'popup_requestInterceptorSimulationInput' as const, ...selection }
 	const safeTransactionStacks = selection.stacks
 	const safeHashes = new Set(safeTransactionStacks.flatMap((safeStack) => safeStack.transactions.map((transaction) => transaction.safeTxHash)))
@@ -1271,12 +1272,7 @@ export async function requestInterceptorSimulationInput(ethereumClientService: E
 export async function importSimulationStack(ethereum: EthereumClientService, tokenPriceService: TokenPriceService, parsedRequest: ImportSimulationStack, reviewOwner?: string): Promise<ImportSimulationStackReply> {
 	if (parsedRequest.data.version !== '1.0.0') return importSimulationStackFailure('Only simulation stack export version 1.0.0 is supported.')
 	if (parsedRequest.data.interceptorSimulateStack.operations.length === 0 && (parsedRequest.data.safeTransactionStacks?.length ?? 0) === 0) return importSimulationStackSuccess()
-	let admission: Awaited<ReturnType<typeof admitImportedSimulationStack>>
-	try {
-		admission = await admitImportedSimulationStack(ethereum, parsedRequest.data)
-	} catch (error) {
-		return importSimulationStackFailure(`Invalid Gnosis Safe proposals: ${ formatCaughtErrorMessage(error) }`)
-	}
+	const admission = await admitImportedSimulationStack(ethereum, parsedRequest.data)
 	if (!admission.admitted) return importSimulationStackFailure(admission.rejection)
 	const validatedSafeProposals = admission.validatedSafeProposals
 

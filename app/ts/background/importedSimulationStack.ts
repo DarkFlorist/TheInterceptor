@@ -1,3 +1,4 @@
+import { getErrorMessage } from '../utils/errors.js'
 import type { EthereumClientService } from '../simulation/services/EthereumClientService.js'
 import type { InterceptorSimulationExport } from '../types/visualizer-types.js'
 import { validateImportedSafeProposals } from './importedSafeProposals.js'
@@ -26,7 +27,7 @@ const withoutImportedMessageRequestOrigins = (operations: readonly InterceptorSt
 })
 
 // File admission validates content only. New SAFE proposals are committed separately only after explicit consent from the packaged extension stack page; provider/content-script callers cannot use that privileged channel.
-export function admitImportedSimulationStackOperations(operations: readonly InterceptorStackOperation[], validatedHashes: ReadonlySet<bigint>): ImportedSimulationStackAdmission {
+function admitImportedSimulationStackOperations(operations: readonly InterceptorStackOperation[], validatedHashes: ReadonlySet<bigint>): ImportedSimulationStackAdmission {
 	// SAFE proposals require a validated companion stack so their signatures and operation metadata stay synchronized.
 	if (operations.some((operation) => operation.type === 'Transaction' && operation.preSimulationTransaction.safeTransaction !== undefined && !validatedHashes.has(operation.preSimulationTransaction.safeTransaction.safeTxHash))) {
 		return { admitted: false, rejection: 'SAFE proposals require validated companion stacks. Paste the full simulation stack export using Import; use Merge signatures only for proposals already created locally.' }
@@ -37,7 +38,12 @@ export function admitImportedSimulationStackOperations(operations: readonly Inte
 
 // The public import boundary owns validation and admission together; callers cannot accidentally skip companion validation or silently pass an empty default.
 export async function admitImportedSimulationStack(ethereum: EthereumClientService, data: InterceptorSimulationExport) {
-	const validatedSafeProposals = data.safeTransactionStacks === undefined ? [] : await validateImportedSafeProposals(ethereum, data.safeTransactionStacks, data.interceptorSimulateStack.operations)
+	let validatedSafeProposals: Awaited<ReturnType<typeof validateImportedSafeProposals>>
+	try {
+		validatedSafeProposals = data.safeTransactionStacks === undefined ? [] : await validateImportedSafeProposals(ethereum, data.safeTransactionStacks, data.interceptorSimulateStack.operations)
+	} catch (error) {
+		return { admitted: false as const, rejection: `Invalid Gnosis Safe proposals: ${ getErrorMessage(error) ?? 'Unknown error' }` }
+	}
 	const admission = admitImportedSimulationStackOperations(data.interceptorSimulateStack.operations, new Set(validatedSafeProposals.flatMap(({ exportedTransactionHashes }) => exportedTransactionHashes)))
 	return admission.admitted ? { ...admission, validatedSafeProposals } : admission
 }

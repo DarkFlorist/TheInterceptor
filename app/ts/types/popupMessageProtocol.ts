@@ -91,3 +91,6 @@ export function getPopupMessageSenderRequirement(method: PopupMessage['method'])
 	const entry: PopupMessageProtocolEntry = popupMessageProtocol[method]
 	return entry.senderRequirement
 }
+
+// Authorization must provide a rejection factory for every method carrying a page restriction.
+export type RestrictedPopupMessageMethod = { [Method in keyof typeof popupMessageProtocol]: typeof popupMessageProtocol[Method] extends { senderRequirement: unknown } ? Method : never }[keyof typeof popupMessageProtocol]
