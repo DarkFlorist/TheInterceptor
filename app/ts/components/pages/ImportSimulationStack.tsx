@@ -74,10 +74,14 @@ export function ImportSimulationStack(param: ImportSimulationStackParam) {
 		waitForImport(async () => {
 			const reply = await sendPopupMessageWithReply({ method: 'popup_importSimulationStack', data: InterceptorSimulationExport.parse(JSON.parse(trimmed)), reviewToken: currentReview.value?.token })
 			if (reply === undefined) throw new Error(getMissingPopupReplyErrorMessage('Importing the simulation stack'))
-			if (!reply.ok) {
+			if (reply.state === 'review-required') {
 				acknowledgedReview.value = false
-				review.value = reply.review === undefined ? undefined : { input: trimmed, data: reply.review }
-				if (reply.review !== undefined) return
+				review.value = { input: trimmed, data: reply.review }
+				return
+			}
+			if (reply.state === 'error') {
+				acknowledgedReview.value = false
+				review.value = undefined
 				throw new Error(reply.message)
 			}
 			param.close()

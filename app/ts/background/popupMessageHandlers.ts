@@ -84,8 +84,8 @@ const getSimulationConductedTimestamp = (popupVisualisation: TimestampedPopupVis
 
 const formatCaughtErrorMessage = (error: unknown) => getErrorMessage(error) ?? 'Unknown error'
 
-const importSimulationStackSuccess = (): ImportSimulationStackReply => ({ type: 'ImportSimulationStackReply', ok: true })
-const importSimulationStackFailure = (message: string): ImportSimulationStackReply => ({ type: 'ImportSimulationStackReply', ok: false, message })
+const importSimulationStackSuccess = (): ImportSimulationStackReply => ({ type: 'ImportSimulationStackReply', state: 'committed', ok: true })
+const importSimulationStackFailure = (message: string): ImportSimulationStackReply => ({ type: 'ImportSimulationStackReply', state: 'error', ok: false, message })
 
 function isInterceptorDisabledForWebsite(settings: Settings, websiteOrigin: string | undefined) {
 	if (websiteOrigin === undefined) return false
@@ -1332,7 +1332,7 @@ export async function importSimulationStack(ethereum: EthereumClientService, tok
 		if (outcome.kind === 'rejected') return importSimulationStackFailure(`Cannot merge imported SAFE proposals: ${ outcome.message }`)
 		if (outcome.kind === 'review-required') {
 			try {
-				return { type: 'ImportSimulationStackReply', ok: false, message: 'Review these imported SAFE proposals before adding them to your stack.', review: createImportedSafeProposalReview(parsedRequest.data, outcome.stacks, reviewOwner) }
+				return { type: 'ImportSimulationStackReply', state: 'review-required', message: 'Review these imported SAFE proposals before adding them to your stack.', review: createImportedSafeProposalReview(parsedRequest.data, outcome.stacks, reviewOwner) }
 			} catch (error) {
 				return importSimulationStackFailure(`Cannot start SAFE import review: ${ formatCaughtErrorMessage(error) }`)
 			}

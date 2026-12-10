@@ -24,7 +24,7 @@ export function authorizePopupMessage(method: PopupMessage['method'], sender: br
 
 // The mapped contract makes a new restricted method fail typecheck until authorization supplies its reply.
 const authorizationRejections = {
-	popup_importSimulationStack: () => ({ type: 'ImportSimulationStackReply', ok: false, message: 'Import stacks from the extension stack page.' } as const),
+	popup_importSimulationStack: () => ({ type: 'ImportSimulationStackReply', state: 'error', ok: false, message: 'Import stacks from the extension stack page.' } as const),
 } satisfies Record<RestrictedPopupMessageMethod, () => PopupReplyOption>
 
 function createAuthorizationRejection(method: PopupMessage['method']): PopupReplyOption {

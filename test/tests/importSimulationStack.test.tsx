@@ -308,6 +308,14 @@ async function settleAsyncUpdates() {
 }
 
 describe('import simulation stack', () => {
+	test('import replies distinguish pending consent from terminal success and failure', () => {
+		const pending = ImportSimulationStackReply.parse({ type: 'ImportSimulationStackReply', state: 'review-required', message: 'Review required', review: { token: 'test-review', stacks: [] } })
+		assert.equal(pending.state, 'review-required')
+		assert.equal('ok' in pending, false)
+		assert.equal(ImportSimulationStackReply.safeParse({ type: 'ImportSimulationStackReply', ok: false, message: 'Ambiguous old response' }).success, false)
+		assert.equal(ImportSimulationStackReply.safeParse({ type: 'ImportSimulationStackReply', state: 'review-required', message: 'Missing review data' }).success, false)
+	})
+
 	test('public message protocols share one import request schema and retain review tokens', () => {
 		assert.equal(ImportSimulationStack, SharedImportSimulationStack)
 		for (const reviewToken of [undefined, 'review-confirmation']) {
@@ -539,8 +547,8 @@ describe('import simulation stack', () => {
 			const parsed = ImportSimulationStack.safeParse(message)
 			if (!parsed.success) return undefined
 			requests.push(parsed.value)
-			if (parsed.value.reviewToken !== undefined) return { type: 'ImportSimulationStackReply', ok: true }
-			return ImportSimulationStackReply.serialize({ type: 'ImportSimulationStackReply', ok: false, message: 'Review required', review: { token: 'background-review-token', stacks: [{ chainId: 1n, safeAddress: proposal.safeTx.domain.verifyingContract, safeVersion: '1.4.1', baseNonce: 0n, threshold: 2n, transactions: [proposal] }] } })
+			if (parsed.value.reviewToken !== undefined) return { type: 'ImportSimulationStackReply', state: 'committed', ok: true }
+			return ImportSimulationStackReply.serialize({ type: 'ImportSimulationStackReply', state: 'review-required', message: 'Review required', review: { token: 'background-review-token', stacks: [{ chainId: 1n, safeAddress: proposal.safeTx.domain.verifyingContract, safeVersion: '1.4.1', baseNonce: 0n, threshold: 2n, transactions: [proposal] }] } })
 		}
 		try {
 			await act(() => { render(h(modules.ImportSimulationStack, { close: () => { closed += 1 }, simulationInput: input }), dom.document.body) })
@@ -586,7 +594,7 @@ describe('import simulation stack', () => {
 		resetEnvironment()
 		const dom = installDomMock()
 		let closeCount = 0
-		runtimeSendMessage = async () => ({ type: 'ImportSimulationStackReply', ok: false, message: 'Quota exceeded while saving the imported stack.' })
+		runtimeSendMessage = async () => ({ type: 'ImportSimulationStackReply', state: 'error', ok: false, message: 'Quota exceeded while saving the imported stack.' })
 
 		await act(() => {
 			render(h(modules.ImportSimulationStack, {
@@ -645,7 +653,7 @@ describe('import simulation stack', () => {
 		assert.equal(closeCount, 0)
 
 		await act(async () => {
-			deferredReply.resolve({ type: 'ImportSimulationStackReply', ok: true })
+			deferredReply.resolve({ type: 'ImportSimulationStackReply', state: 'committed', ok: true })
 			await deferredReply.promise
 			await settleAsyncUpdates()
 		})
@@ -685,7 +693,7 @@ describe('import simulation stack', () => {
 		resetEnvironment()
 		const dom = installDomMock()
 		let closeCount = 0
-		runtimeSendMessage = async () => ({ type: 'ImportSimulationStackReply', ok: true })
+		runtimeSendMessage = async () => ({ type: 'ImportSimulationStackReply', state: 'committed', ok: true })
 
 		await act(() => {
 			render(h(modules.ImportSimulationStack, {

@@ -75,15 +75,9 @@ export const ImportedSafeProposalReview = funtypes.ReadonlyObject({ token: funty
 
 export type ImportSimulationStackReply = funtypes.Static<typeof ImportSimulationStackReply>
 export const ImportSimulationStackReply = funtypes.Union(
-	funtypes.ReadonlyObject({
-		type: funtypes.Literal('ImportSimulationStackReply'),
-		ok: funtypes.Literal(true),
-	}),
-	funtypes.ReadonlyObject({
-		type: funtypes.Literal('ImportSimulationStackReply'),
-		ok: funtypes.Literal(false),
-		message: funtypes.String,
-	}).And(funtypes.ReadonlyPartial({ review: ImportedSafeProposalReview })),
+	funtypes.ReadonlyObject({ type: funtypes.Literal('ImportSimulationStackReply'), state: funtypes.Literal('committed'), ok: funtypes.Literal(true) }),
+	funtypes.ReadonlyObject({ type: funtypes.Literal('ImportSimulationStackReply'), state: funtypes.Literal('error'), ok: funtypes.Literal(false), message: funtypes.String }),
+	funtypes.ReadonlyObject({ type: funtypes.Literal('ImportSimulationStackReply'), state: funtypes.Literal('review-required'), message: funtypes.String, review: ImportedSafeProposalReview }),
 )
 
 export type AddOrModifyAddressBookEntryReply = funtypes.Static<typeof AddOrModifyAddressBookEntryReply>
