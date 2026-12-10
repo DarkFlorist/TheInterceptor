@@ -26,9 +26,8 @@ const withoutImportedMessageRequestOrigins = (operations: readonly InterceptorSt
 })
 
 // File admission validates content only. New SAFE proposals are committed separately only after explicit consent from the packaged extension stack page; provider/content-script callers cannot use that privileged channel.
-export function admitImportedSimulationStackOperations(operations: readonly InterceptorStackOperation[], validatedSafeProposals: Awaited<ReturnType<typeof validateImportedSafeProposals>>): ImportedSimulationStackAdmission {
+export function admitImportedSimulationStackOperations(operations: readonly InterceptorStackOperation[], validatedHashes: ReadonlySet<bigint>): ImportedSimulationStackAdmission {
 	// SAFE proposals require a validated companion stack so their signatures and operation metadata stay synchronized.
-	const validatedHashes = new Set(validatedSafeProposals.flatMap(({ exportedTransactionHashes }) => exportedTransactionHashes))
 	if (operations.some((operation) => operation.type === 'Transaction' && operation.preSimulationTransaction.safeTransaction !== undefined && !validatedHashes.has(operation.preSimulationTransaction.safeTransaction.safeTxHash))) {
 		return { admitted: false, rejection: 'SAFE proposals require validated companion stacks. Paste the full simulation stack export using Import; use Merge signatures only for proposals already created locally.' }
 	}
@@ -39,6 +38,6 @@ export function admitImportedSimulationStackOperations(operations: readonly Inte
 // The public import boundary owns validation and admission together; callers cannot accidentally skip companion validation or silently pass an empty default.
 export async function admitImportedSimulationStack(ethereum: EthereumClientService, data: InterceptorSimulationExport) {
 	const validatedSafeProposals = data.safeTransactionStacks === undefined ? [] : await validateImportedSafeProposals(ethereum, data.safeTransactionStacks, data.interceptorSimulateStack.operations)
-	const admission = admitImportedSimulationStackOperations(data.interceptorSimulateStack.operations, validatedSafeProposals)
+	const admission = admitImportedSimulationStackOperations(data.interceptorSimulateStack.operations, new Set(validatedSafeProposals.flatMap(({ exportedTransactionHashes }) => exportedTransactionHashes)))
 	return admission.admitted ? { ...admission, validatedSafeProposals } : admission
 }

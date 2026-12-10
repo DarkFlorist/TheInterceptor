@@ -10,7 +10,7 @@ export type ImportedSafeProposalReviewApproval = { readonly [reviewApproval]: tr
 
 
 type PendingReview = { readonly owner: string, readonly payloadHash: string, readonly expiresAt: number, readonly proposalHashes: ReadonlySet<bigint> }
-// Independent, bounded records prevent one open stack page from overwriting another's consent. Worker restart safely requires a fresh review.
+// This module is the single ephemeral SAFE-import consent owner; tokens intentionally never persist or travel with proposal storage. Unlike durable terminal replies, losing a review on worker restart must fail closed and require fresh consent. Independent bounded records prevent open pages from overwriting each other; reset/contract changes are revalidated against the current draft on confirmation.
 const pendingReviews = new Map<string, PendingReview>()
 const payloadHash = (data: InterceptorSimulationExport) => keccak256(new TextEncoder().encode(JSON.stringify(InterceptorSimulationExport.serialize(data))))
 function pruneExpiredReviews() {

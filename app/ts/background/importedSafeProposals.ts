@@ -7,7 +7,7 @@ import { assertUniqueGnosisSafeTransactionStacks } from '../gnosisSafe/gnosisSaf
 import { getGnosisSafeTransactionStackInvariantViolation } from '../gnosisSafe/gnosisSafeStack.js'
 import { createGnosisSafeExecutionPreSimulationTransaction } from '../gnosisSafe/gnosisSafeSimulation.js'
 import { assertGnosisSafeStackImportLimits, mergeValidatedGnosisSafeStacks } from './gnosisSafeStackImport.js'
-import { validateGnosisSafeTransactionStackForCurrentContract } from './gnosisSafeStackHandlers.js'
+import { validateGnosisSafeTransactionStackForCurrentContract } from '../gnosisSafe/gnosisSafeStackValidation.js'
 
 // Validate the envelope before any storage mutation. Rebuild the displayed call from the validated proposal rather than trusting it independently of the signed SafeTx.
 export async function validateImportedSafeProposals(ethereum: EthereumClientService, stacks: readonly GnosisSafeTransactionStack[], operations: readonly InterceptorStackOperation[]) {
@@ -34,7 +34,7 @@ export function mergeImportedSafeProposals(
 	operations: readonly InterceptorStackOperation[],
 	reviewApproval?: ImportedSafeProposalReviewApproval,
 ) {
-	const prepared = validated.map((entry) => ({ ...entry, reconciledStack: { ...entry.reconciledStack, transactions: entry.reconciledStack.transactions.map((transaction) => ({ ...transaction, transactionIdentifier: generate256BitRandomBigInt() })) } }))
+	const prepared = validated.map((entry) => ({ ...entry, reconciledStack: { ...entry.reconciledStack, transactions: entry.reconciledStack.transactions.map((transaction) => ({ ...transaction, websiteOrigin: 'Imported SAFE proposal', transactionIdentifier: generate256BitRandomBigInt() })) } }))
 	const draft = mergeValidatedGnosisSafeStacks(previous, prepared, { kind: 'whole-stack' })
 	// Every newly introduced proposal requires local review, even if it already has enough owner signatures. Files cannot grant consent.
 	const needsReview = draft.newProposals.some((stack) => stack.transactions.some((transaction) => !reviewApproval?.proposalHashes.has(transaction.safeTxHash)))
@@ -54,12 +54,12 @@ export function mergeImportedSafeProposals(
 		if (imported === undefined || representedHashes.has(imported.transaction.safeTxHash)) return []
 		const transaction = metadata.get(imported.transaction.safeTxHash)
 		if (transaction === undefined) throw new Error('Missing imported Gnosis Safe proposal metadata.')
-		const canonical = createGnosisSafeExecutionPreSimulationTransaction({ ...source, success: true, transaction: source.signedTransaction, signedTransaction: { ...source.signedTransaction, chainId: imported.stack.chainId } }, {
+		const canonical = createGnosisSafeExecutionPreSimulationTransaction({ ...source, website: { websiteOrigin: 'Imported SAFE proposal', title: undefined, icon: undefined }, originalRequestParameters: { method: 'eth_sendTransaction', params: [{ from: imported.stack.safeAddress, to: transaction.safeTx.message.to, value: transaction.safeTx.message.value, data: transaction.safeTx.message.data }] }, success: true, transaction: source.signedTransaction, signedTransaction: { ...source.signedTransaction, chainId: imported.stack.chainId } }, {
 			safeAddress: imported.stack.safeAddress, safeVersion: imported.stack.safeVersion, threshold: imported.stack.threshold,
 			safeTx: transaction.safeTx, safeTxHash: transaction.safeTxHash,
 		})
 		representedHashes.add(transaction.safeTxHash)
-		return [{ type: 'Transaction', preSimulationTransaction: { ...canonical, transactionIdentifier: transaction.transactionIdentifier, safeTransaction: transaction } }]
+		return [{ type: 'Transaction', preSimulationTransaction: { ...canonical, transactionIdentifier: transaction.transactionIdentifier, safeTransaction: { ...transaction, websiteOrigin: canonical.website.websiteOrigin } } }]
 	})
 	return { kind: 'ready' as const, state: { ...state, interceptorTransactionStack: { operations: [...state.interceptorTransactionStack.operations, ...additions] } } }
 }
