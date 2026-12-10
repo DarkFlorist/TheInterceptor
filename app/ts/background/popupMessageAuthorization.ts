@@ -1,10 +1,21 @@
-// Only packaged stack pages can use the import channel. JSON files and provider/content-script messages are data, never privileged UI commands or human-consent evidence.
-export function getImportedSafeReviewOwner(sender: browser.runtime.MessageSender | undefined, extensionId: string, expectedStackPageUrl: string) {
+import { getHtmlFile } from './backgroundUtils.js'
+import { getPopupMessageSenderRequirement } from '../types/popupMessageProtocol.js'
+import type { PopupMessage } from '../types/interceptor-messages.js'
+
+// Authenticate a top-level packaged page using browser-managed sender metadata. JSON and provider messages cannot supply this identity.
+export function getPackagedPageOwner(sender: browser.runtime.MessageSender | undefined, extensionId: string, expectedPageUrl: string) {
 	if (sender?.id !== extensionId || sender.url === undefined || (sender.frameId !== undefined && sender.frameId !== 0)) return undefined
 	const pageUrl = sender.url.split(/[?#]/u, 1)[0]
-	if (pageUrl !== expectedStackPageUrl) return undefined
+	if (pageUrl !== expectedPageUrl) return undefined
 	const documentId = 'documentId' in sender && typeof sender.documentId === 'string' ? sender.documentId : undefined
 	// Firefox may omit document/tab identity for extension pages; the unguessable review token still owns each independent request.
 	return documentId === undefined ? `${ sender.tab?.id ?? 'extension-page' }:${ sender.frameId ?? 0 }:${ sender.url }` : `document:${ documentId }`
 }
 
+// The protocol owns per-method policy; routing applies this same gate without knowing individual methods.
+export function authorizePopupMessage(method: PopupMessage['method'], sender: browser.runtime.MessageSender | undefined) {
+	const requirement = getPopupMessageSenderRequirement(method)
+	if (requirement === undefined) return { authorized: true as const, callerIdentity: undefined }
+	const callerIdentity = getPackagedPageOwner(sender, browser.runtime.id, browser.runtime.getURL(getHtmlFile(requirement.page)))
+	return callerIdentity === undefined ? { authorized: false as const, reply: requirement.rejection } : { authorized: true as const, callerIdentity }
+}

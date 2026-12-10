@@ -91,7 +91,7 @@ const popupMessageHandlers = {
 	}),
 	popup_importSimulationStack: popupSnapshotMessageHandler('popup_importSimulationStack', async (context, request) => {
 		const { ethereum, tokenPriceService } = context.services
-		return await importSimulationStack(ethereum, tokenPriceService, request, context.importReviewOwner)
+		return await importSimulationStack(ethereum, tokenPriceService, request, context.callerIdentity)
 	}),
 	popup_requestSafeStackExport: popupSnapshotMessageHandler('popup_requestSafeStackExport', async (context) => {
 		const { ethereum } = context.services

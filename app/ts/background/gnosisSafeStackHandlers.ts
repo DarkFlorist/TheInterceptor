@@ -3,7 +3,7 @@ import type { EthereumClientService } from '../simulation/services/EthereumClien
 import type { TokenPriceService } from '../simulation/services/priceEstimator.js'
 import { assertInterceptorGnosisSafeTransactionPolicy, assertUniqueGnosisSafeTransactionStacks, getGnosisSafeTransactionStacksUniquenessViolation, createGnosisSafeOwnerValidator, getGnosisSafeContractSnapshot } from '../gnosisSafe/gnosisSafeCore.js'
 import { getGnosisSafeTransactionStackInvariantViolation } from '../gnosisSafe/gnosisSafeStack.js'
-import { GnosisSafeStackExport, type GnosisSafeTransactionStack } from '../types/gnosisSafeTypes.js'
+import { GnosisSafeStackExport, type GnosisSafeTransactionStack, type GnosisSafeTransactionStacks } from '../types/gnosisSafeTypes.js'
 import { checksummedAddress } from '../utils/bigint.js'
 import { getErrorMessage } from '../utils/errors.js'
 import { startPopupSimulationRefreshInBackground } from './popupSimulationRefreshQueue.js'
@@ -38,15 +38,15 @@ export async function validateGnosisSafeTransactionStackForCurrentContract(ether
 }
 
 // Both export formats select the same nonempty, unique, importable SAFE stacks. Storage failures remain unexpected; normal selection rejections are structured data.
-export async function selectGnosisSafeStacksForExport(ethereum: Pick<EthereumClientService, 'getChainId'>) {
-	const stacks = (await getGnosisSafeTransactionStacks()).filter((stack) => stack.chainId === ethereum.getChainId() && stack.transactions.length > 0)
+export function selectGnosisSafeStacksForExport(ethereum: Pick<EthereumClientService, 'getChainId'>, storedStacks: GnosisSafeTransactionStacks) {
+	const stacks = storedStacks.filter((stack) => stack.chainId === ethereum.getChainId() && stack.transactions.length > 0)
 	const message = getGnosisSafeTransactionStacksUniquenessViolation(stacks) ?? getGnosisSafeStackImportLimitViolation(stacks)
 	return message === undefined ? { ok: true as const, stacks } : { ok: false as const, message }
 }
 
 export async function requestGnosisSafeStackExport(ethereum: EthereumClientService) {
 	try {
-		const selection = await selectGnosisSafeStacksForExport(ethereum)
+		const selection = selectGnosisSafeStacksForExport(ethereum, await getGnosisSafeTransactionStacks())
 		if (!selection.ok) return { method: 'popup_requestSafeStackExport' as const, ...selection }
 		const stacks = selection.stacks
 		if (stacks.length === 0) return { method: 'popup_requestSafeStackExport' as const, ok: false as const, message: 'There are no Gnosis Safe proposals to export on the selected chain.' }

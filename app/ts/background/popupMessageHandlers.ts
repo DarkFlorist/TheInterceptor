@@ -9,7 +9,7 @@ import { type ConfirmTransactionSimulationRefresh, reserveConfirmTransactionSimu
 import { activateAddressSelection, changeActiveAddressAndChain } from './activeSettings.js'
 import { captureSimulationSnapshot, getUpdatedSimulationStackSnapshot, getUpdatedSimulationState, withFailedTransactionPreviewUnlessCancelled } from './simulationUpdating.js'
 import { getSettings, setUseTabsInsteadOfPopup, setPage, getMakeCurrentAddressRich, setGnosisSafeAppsCompatibilityMode, getPage, setPreSimulationBlockTimeManipulation, getPreSimulationBlockTimeManipulation, getFixedAddressRichList, getWebsiteAccess, updateMakeCurrentAddressRich, updateFixedMakeMeRichList } from './settings.js'
-import { getPendingTransactionsAndMessages, getTabState, getRpcList, getPrimaryRpcForChain, getRpcConnectionStatus, updateUserAddressBookEntries, getPopupVisualisationState, setIdsOfOpenedTabs, getIdsOfOpenedTabs, updatePendingTransactionOrMessageInstance, addEnsLabelHash, addEnsNodeHash, updateInterceptorTransactionStack, getLatestUnexpectedError, getInterceptorTransactionStack, getChainChangeConfirmationPromise, getFetchSimulationStackRequestPromise, getPendingAccessRequests, updateTransactionState, getUserAddressBookEntries, getUserAddressBookEntriesForChainIdMorePreciseFirst, getGnosisSafeTransactionStacks, updateTransactionStateWithResult } from './storageVariables.js'
+import { getPendingTransactionsAndMessages, getTabState, getRpcList, getPrimaryRpcForChain, getRpcConnectionStatus, updateUserAddressBookEntries, getPopupVisualisationState, setIdsOfOpenedTabs, getIdsOfOpenedTabs, updatePendingTransactionOrMessageInstance, addEnsLabelHash, addEnsNodeHash, updateInterceptorTransactionStack, getLatestUnexpectedError, getInterceptorTransactionStack, getChainChangeConfirmationPromise, getFetchSimulationStackRequestPromise, getPendingAccessRequests, updateTransactionState, getUserAddressBookEntries, getUserAddressBookEntriesForChainIdMorePreciseFirst, getGnosisSafeTransactionStacks, getTransactionStateSnapshot, updateTransactionStateWithResult } from './storageVariables.js'
 import { parseEvents, parseInputData } from '../simulation/parsing.js'
 import type { ChangeActiveAddress, ModifyMakeMeRich, ChangePage, RemoveTransaction, RequestAccountsFromSigner, TransactionConfirmation, InterceptorAccess, ChangeInterceptorAccess, ChainChangeConfirmation, WatchAssetConfirmation, EnableSimulationMode, ChangeActiveChain, AddOrEditAddressBookEntry, GetAddressBookData, RemoveAddressBookEntry, InterceptorAccessRefresh, InterceptorAccessChangeAddress, Settings, ChangeSettings, UpdateHomePage, SimulateGovernanceContractExecution, ChangeAddOrModifyAddressWindowState, OpenWebPage, SetEnsNameForHash, ForceSetGasLimitForTransaction, ChangePreSimulationBlockTimeManipulation, SetTransactionOrMessageBlockTimeManipulator, FetchSimulationStackRequestConfirmation, ImportSimulationStack, PopupReadyAndListeningPage } from '../types/interceptor-messages.js'
 import { formEthSendTransaction, formSendRawTransaction, prepareUnformedGnosisSafeProposalAgain, beginPendingTransactionResolution, runWithPendingConfirmationLock, updateConfirmTransactionView, setGasLimitForTransaction, toPopupPendingTransactionOrSignableMessage, publishConfirmTransactionDialogPendingTransactions, buildConfirmTransactionDialogState } from './windows/confirmTransaction.js'
@@ -1237,9 +1237,8 @@ export async function reportUnexpectedErrorInWindow(parsedRequest: UnexpectedErr
 }
 
 export async function requestInterceptorSimulationInput(ethereumClientService: EthereumClientService) {
-	const stack = await getInterceptorTransactionStack()
-
-	const selection = await selectGnosisSafeStacksForExport(ethereumClientService)
+	const { interceptorTransactionStack: stack, safeTransactionStacks: storedSafeStacks } = await getTransactionStateSnapshot()
+	const selection = selectGnosisSafeStacksForExport(ethereumClientService, storedSafeStacks)
 	if (!selection.ok) return { method: 'popup_requestInterceptorSimulationInput' as const, ...selection }
 	const safeTransactionStacks = selection.stacks
 	const safeHashes = new Set(safeTransactionStacks.flatMap((safeStack) => safeStack.transactions.map((transaction) => transaction.safeTxHash)))
@@ -1290,35 +1289,59 @@ export async function importSimulationStack(ethereum: EthereumClientService, tok
 		return websiteData ?? website
 	}
 
-	let updatedStack: InterceptorTransactionStack
+	let reviewApproval: ReturnType<typeof consumeImportedSafeProposalReview>
 	try {
-		const reviewApproval = consumeImportedSafeProposalReview(parsedRequest.data, parsedRequest.reviewToken, reviewOwner)
-		const prepareOperations = (operations: InterceptorTransactionStack['operations']) => {
-			// Generate fresh identifiers for incoming operations; keep existing stack identifiers stable.
-			return { operations: normalizeConsecutiveTimeManipulations(operations.map((operation) => {
-				switch(operation.type) {
-					case 'Message': return modifyObject(operation, { signedMessageTransaction: modifyObject(operation.signedMessageTransaction, { messageIdentifier: generate256BitRandomBigInt(), website: updateWebsiteDetails(operation.signedMessageTransaction.website) }) })
-					case 'TimeManipulation': return operation
-					case 'Transaction': return modifyObject(operation, { preSimulationTransaction: modifyObject(operation.preSimulationTransaction, { transactionIdentifier: generate256BitRandomBigInt(), website: updateWebsiteDetails(operation.preSimulationTransaction.website) }) })
-					default: return assertNever(operation)
-				}
-			})) }
+		reviewApproval = consumeImportedSafeProposalReview(parsedRequest.data, parsedRequest.reviewToken, reviewOwner)
+	} catch (error) {
+		return importSimulationStackFailure(`Cannot confirm SAFE import review: ${ formatCaughtErrorMessage(error) }`)
+	}
+	const prepareOperations = (operations: InterceptorTransactionStack['operations']) => {
+		// Generate fresh identifiers for incoming operations; keep existing stack identifiers stable.
+		return { operations: normalizeConsecutiveTimeManipulations(operations.map((operation) => {
+			switch(operation.type) {
+				case 'Message': return modifyObject(operation, { signedMessageTransaction: modifyObject(operation.signedMessageTransaction, { messageIdentifier: generate256BitRandomBigInt(), website: updateWebsiteDetails(operation.signedMessageTransaction.website) }) })
+				case 'TimeManipulation': return operation
+				case 'Transaction': return modifyObject(operation, { preSimulationTransaction: modifyObject(operation.preSimulationTransaction, { transactionIdentifier: generate256BitRandomBigInt(), website: updateWebsiteDetails(operation.preSimulationTransaction.website) }) })
+				default: return assertNever(operation)
+			}
+		})) }
+	}
+	const importedOperations = prepareOperations(admission.operations).operations
+	let updatedStack: InterceptorTransactionStack
+	if (parsedRequest.data.safeTransactionStacks === undefined) {
+		try {
+			updatedStack = await updateInterceptorTransactionStack((prevStack) => ({ operations: normalizeConsecutiveTimeManipulations([...prevStack.operations, ...importedOperations]) }))
+		} catch (error) {
+			return importSimulationStackFailure(`Failed to store the imported simulation stack (${ formatEstimatedBytes(importedStackBytes) }): ${ formatCaughtErrorMessage(error) }`)
 		}
-		if (parsedRequest.data.safeTransactionStacks === undefined) {
-			updatedStack = await updateInterceptorTransactionStack((prevStack) => ({ operations: normalizeConsecutiveTimeManipulations([...prevStack.operations, ...prepareOperations(admission.operations).operations]) }))
-		} else {
-			const importedOperations = prepareOperations(admission.operations).operations
-			const outcome = await updateTransactionStateWithResult<ReturnType<typeof mergeImportedSafeProposals>>((previous) => {
-				const merged = mergeImportedSafeProposals(previous, validatedSafeProposals, importedOperations, reviewApproval)
+	} else {
+		type MergeOutcome = ReturnType<typeof mergeImportedSafeProposals> | { readonly kind: 'rejected', readonly message: string }
+		let outcome: MergeOutcome
+		try {
+			outcome = await updateTransactionStateWithResult<MergeOutcome>((previous) => {
+				// Draft errors are not storage failures. Return them without committing while holding the same state lock.
+				let merged: ReturnType<typeof mergeImportedSafeProposals>
+				try {
+					merged = mergeImportedSafeProposals(previous, validatedSafeProposals, importedOperations, reviewApproval)
+				} catch (error) {
+					return { commit: false, result: { kind: 'rejected', message: formatCaughtErrorMessage(error) } }
+				}
 				if (merged.kind === 'review-required') return { commit: false, result: merged }
 				const state = { ...merged.state, interceptorTransactionStack: { operations: normalizeConsecutiveTimeManipulations(merged.state.interceptorTransactionStack.operations) } }
 				return { commit: true, state, result: { kind: 'ready', state } }
 			})
-			if (outcome.kind === 'review-required') return { type: 'ImportSimulationStackReply', ok: false, message: 'Review these imported SAFE proposals before adding them to your stack.', review: createImportedSafeProposalReview(parsedRequest.data, outcome.stacks, reviewOwner) }
-			updatedStack = outcome.state.interceptorTransactionStack
+		} catch (error) {
+			return importSimulationStackFailure(`Failed to store the imported simulation stack (${ formatEstimatedBytes(importedStackBytes) }): ${ formatCaughtErrorMessage(error) }`)
 		}
-	} catch (error) {
-		return importSimulationStackFailure(`Failed to store the imported simulation stack (${ formatEstimatedBytes(importedStackBytes) }): ${ formatCaughtErrorMessage(error) }`)
+		if (outcome.kind === 'rejected') return importSimulationStackFailure(`Cannot merge imported SAFE proposals: ${ outcome.message }`)
+		if (outcome.kind === 'review-required') {
+			try {
+				return { type: 'ImportSimulationStackReply', ok: false, message: 'Review these imported SAFE proposals before adding them to your stack.', review: createImportedSafeProposalReview(parsedRequest.data, outcome.stacks, reviewOwner) }
+			} catch (error) {
+				return importSimulationStackFailure(`Cannot start SAFE import review: ${ formatCaughtErrorMessage(error) }`)
+			}
+		}
+		updatedStack = outcome.state.interceptorTransactionStack
 	}
 
 	const updatedStackBytes = estimateSerializedStateBytes(InterceptorTransactionStack, updatedStack)
