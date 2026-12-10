@@ -1,5 +1,6 @@
-import { ImportSimulationStack } from '../../app/ts/types/interceptor-messages.js'
-import { ImportSimulationStackReply } from '../../app/ts/types/interceptor-reply-messages.js'
+import { ImportSimulationStack as SharedImportSimulationStack } from '../../app/ts/types/simulationStackRequests.js'
+import { ImportSimulationStack, PopupMessage } from '../../app/ts/types/interceptor-messages.js'
+import { ImportSimulationStackReply, PopupMessageReplyRequests } from '../../app/ts/types/interceptor-reply-messages.js'
 import { GnosisSafeStackTransaction, GnosisSafeStackExport, GnosisSafeTransactionStacks } from '../../app/ts/types/gnosisSafeTypes.js'
 import { identifyAddressWith } from '../../app/ts/background/metadataUtils.js'
 import * as assert from 'assert'
@@ -307,6 +308,18 @@ async function settleAsyncUpdates() {
 }
 
 describe('import simulation stack', () => {
+	test('public message protocols share one import request schema and retain review tokens', () => {
+		assert.equal(ImportSimulationStack, SharedImportSimulationStack)
+		for (const reviewToken of [undefined, 'review-confirmation']) {
+			const request = ImportSimulationStack.serialize({ method: 'popup_importSimulationStack', data: exportPayload, reviewToken })
+			for (const schema of [PopupMessage, PopupMessageReplyRequests]) {
+				const parsed = schema.parse(request)
+				if (parsed.method !== 'popup_importSimulationStack') throw new Error('Unexpected import request method')
+				assert.equal(parsed.reviewToken, reviewToken)
+			}
+		}
+	})
+
 	test('review-required state outcomes do not write transaction storage', async () => {
 		resetEnvironment()
 		const { updateTransactionStateWithResult } = await import('../../app/ts/background/storageVariables.js')

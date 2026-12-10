@@ -1,6 +1,8 @@
+import { getImportedSafeReviewOwner } from '../../app/ts/background/popupMessageAuthorization.js'
+import { getExtensionPagePath } from '../../app/ts/utils/extensionPages.js'
 import * as assert from 'assert'
 import { test } from 'bun:test'
-import { consumeImportedSafeProposalReview, createImportedSafeProposalReview, getImportedSafeReviewOwner } from '../../app/ts/background/importedSafeProposalReview.js'
+import { consumeImportedSafeProposalReview, createImportedSafeProposalReview } from '../../app/ts/background/importedSafeProposalReview.js'
 import type { InterceptorSimulationExport } from '../../app/ts/types/visualizer-types.js'
 import { createGnosisSafeTx } from '../../app/ts/gnosisSafe/gnosisSafeCore.js'
 import { getGnosisSafeTxHash } from '../../app/ts/utils/eip712.js'
@@ -59,10 +61,12 @@ test('review capacity rejects new requests without evicting an existing page rev
 
 test('only packaged extension stack documents own privileged import reviews', () => {
 	const root = 'chrome-extension://extension/'
-	const sender = { id: 'extension', url: `${ root }html3/simulationStackV3.html`, frameId: 0 }
+	const expected = new URL(getExtensionPagePath('simulationStack', 3), root).href
+	const sender = { id: 'extension', url: expected, frameId: 0 }
 	const chromeDocument = { ...sender, documentId: 'document-a' }
-	assert.equal(getImportedSafeReviewOwner(chromeDocument, 'extension', root), 'document:document-a')
-	assert.ok(getImportedSafeReviewOwner(sender, 'extension', root))
-	assert.ok(getImportedSafeReviewOwner({ id: 'extension', url: 'moz-extension://extension/html/simulationStack.html' }, 'extension', 'moz-extension://extension/'))
-	for (const untrusted of [undefined, { ...sender, id: 'another-extension' }, { ...sender, url: 'https://example.com/html3/simulationStackV3.html' }, { ...sender, url: `${ root }inpage/js/inpage.js` }, { ...sender, frameId: 1 }, { ...sender, url: 'invalid' }]) assert.equal(getImportedSafeReviewOwner(untrusted, 'extension', root), undefined)
+	assert.equal(getImportedSafeReviewOwner(chromeDocument, 'extension', expected), 'document:document-a')
+	assert.ok(getImportedSafeReviewOwner(sender, 'extension', expected))
+	const firefoxPage = new URL(getExtensionPagePath('simulationStack', 2), 'moz-extension://extension/').href
+	assert.ok(getImportedSafeReviewOwner({ id: 'extension', url: firefoxPage }, 'extension', firefoxPage))
+	for (const untrusted of [undefined, { ...sender, id: 'another-extension' }, { ...sender, url: 'https://example.com/html3/simulationStackV3.html' }, { ...sender, url: `${ root }inpage/js/inpage.js` }, { ...sender, frameId: 1 }, { ...sender, url: 'invalid' }]) assert.equal(getImportedSafeReviewOwner(untrusted, 'extension', expected), undefined)
 })

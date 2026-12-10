@@ -1,4 +1,5 @@
-import { getImportedSafeReviewOwner } from './importedSafeProposalReview.js'
+import { getHtmlFile } from './backgroundUtils.js'
+import { getImportedSafeReviewOwner } from './popupMessageAuthorization.js'
 import { PopupMessage, type Settings } from '../types/interceptor-messages.js'
 import { PopupReplyOption } from '../types/interceptor-reply-messages.js'
 import type { WebsiteTabConnections } from '../types/user-interface-types.js'
@@ -31,7 +32,7 @@ export async function popupMessageHandler(
 			}
 		}
 	}
-	const importReviewOwner = maybeParsedRequest.value.method === 'popup_importSimulationStack' ? getImportedSafeReviewOwner(sender, browser.runtime.id, browser.runtime.getURL('')) : undefined
+	const importReviewOwner = maybeParsedRequest.value.method === 'popup_importSimulationStack' ? getImportedSafeReviewOwner(sender, browser.runtime.id, browser.runtime.getURL(getHtmlFile('simulationStack'))) : undefined
 	if (maybeParsedRequest.value.method === 'popup_importSimulationStack' && importReviewOwner === undefined) return PopupReplyOption.serialize({ type: 'ImportSimulationStackReply', ok: false, message: 'Import stacks from the extension stack page.' })
 	try {
 		const requestReply = await dispatchPopupMessage({

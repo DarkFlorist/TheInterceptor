@@ -979,7 +979,9 @@ describe('simulation visualizer open replies', () => {
 			await act(() => {
 				render(h(SimulationStackPage, {}), dom.document.body)
 			})
-			const simulationUpdate = createSimulationStackHomePageUpdate(26, 1, 'Simulation stack tab')
+			const baseUpdate = createSimulationStackHomePageUpdate(26, 1, 'Simulation stack tab')
+			const safeUpdate = createStackHomePageUpdate(26, 1, 'SAFE stack tab')
+			const simulationUpdate = { ...baseUpdate, data: { ...baseUpdate.data, activeAddresses: [...baseUpdate.data.activeAddresses, ...safeUpdate.data.activeAddresses], settings: { ...baseUpdate.data.settings, activeSigningSafeAddress: safeUpdate.data.settings.activeSigningSafeAddress } } }
 			await act(() => {
 				listener({ role: 'all', ...serialize(UpdateHomePage, simulationUpdate) }, {}, () => undefined)
 			})
@@ -999,6 +1001,17 @@ describe('simulation visualizer open replies', () => {
 				await Promise.resolve()
 			})
 			assert.equal(dom.document.body.textContent?.includes(exportError), false)
+			assert.equal(dom.document.body.textContent?.includes('Gnosis Safe Stack'), true)
+			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Merge Gnosis Safe signatures'), true)
+			// Whole-stack export remains available in SAFE mode and must show failures from that new context.
+			await act(async () => { await clickElement(getButtonByText(dom.document.body, 'Export')); await new Promise((resolve) => setTimeout(resolve, 0)) })
+			assert.equal(dom.document.body.textContent?.includes(exportError), true)
+			await act(async () => {
+				listener(serialize(MessageToPopup, { role: 'all', method: 'popup_settingsUpdated', popupRefreshGeneration: 3, data: simulationUpdate.data.settings }), {}, () => undefined)
+				await Promise.resolve()
+			})
+			assert.equal(dom.document.body.textContent?.includes(exportError), false)
+
 		} finally {
 			dom.restore()
 		}

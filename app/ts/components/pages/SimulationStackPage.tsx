@@ -59,7 +59,6 @@ function SimulationStackToolbar({ openImportSimulation, openImportSafe, resetSim
 	openImportSafe: () => void
 	resetSimulation: () => Promise<void>
 	disableReset: Signal<boolean>
-	simulationMode: boolean
 	showSafeSigningActions: boolean
 	hasSafeTransactionsToExport: boolean
 }) {
@@ -412,11 +411,11 @@ export function SimulationStackPage() {
 				<CenterToPageTextSpinner/>
 			</> : <>
 				{ stackModeActive.value ? <SimulationStackToolbar
+					key = { simulationMode.value ? `simulation:${ rpcNetwork.value?.chainId }` : `safe:${ rpcNetwork.value?.chainId }:${ activeSigningSafeAddress.value }` }
 					openImportSimulation = { () => { modalState.value = { page: 'importSimulation', state: new Signal('') } } }
 					openImportSafe = { () => { modalState.value = { page: 'importSafe', state: new Signal('') } } }
 					resetSimulation = { resetSimulation }
 					disableReset = { disableReset }
-					simulationMode = { simulationMode.value }
 					showSafeSigningActions = { safeStackMode.value }
 					hasSafeTransactionsToExport = { hasSafeTransactionsToExport.value }
 				/> : <></> }
