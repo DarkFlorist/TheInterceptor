@@ -686,7 +686,7 @@ for (const includeSignature of [false, true]) test(`a fresh recipient reviews a 
 
 test('SAFE import rejects oversized envelopes before any contract lookup', async () => {
 	const { validateImportedSafeProposals } = await import('../../app/ts/background/importedSafeProposals.js')
-	const { SAFE_IMPORT_LIMITS } = await import('../../app/ts/background/gnosisSafeStackImport.js')
+	const { SAFE_IMPORT_LIMITS } = await import('../../app/ts/gnosisSafe/gnosisSafeStackImport.js')
 	let queriedContract = false
 	fakeGnosisSafeContract.beforeVersionResponse = async () => { queriedContract = true }
 	const codeReads = fakeGnosisSafeContract.requestedCodeAddresses.length

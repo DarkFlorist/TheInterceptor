@@ -1,6 +1,6 @@
 import { validateGnosisSafeTransactionStackForCurrentContract } from '../gnosisSafe/gnosisSafeStackValidation.js'
 export { validateGnosisSafeTransactionStackForCurrentContract } from '../gnosisSafe/gnosisSafeStackValidation.js'
-import { assertGnosisSafeStackImportLimits, getGnosisSafeStackImportLimitViolation, mergeValidatedGnosisSafeStacks } from './gnosisSafeStackImport.js'
+import { assertGnosisSafeStackImportLimits, getGnosisSafeStackImportLimitViolation, mergeValidatedGnosisSafeStacks } from '../gnosisSafe/gnosisSafeStackImport.js'
 import type { EthereumClientService } from '../simulation/services/EthereumClientService.js'
 import type { TokenPriceService } from '../simulation/services/priceEstimator.js'
 import { assertUniqueGnosisSafeTransactionStacks, getGnosisSafeTransactionStacksUniquenessViolation } from '../gnosisSafe/gnosisSafeCore.js'

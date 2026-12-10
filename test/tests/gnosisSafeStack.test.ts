@@ -1,4 +1,4 @@
-import { mergeValidatedGnosisSafeStacks } from '../../app/ts/background/gnosisSafeStackImport.js'
+import { mergeValidatedGnosisSafeStacks } from '../../app/ts/gnosisSafe/gnosisSafeStackImport.js'
 import * as assert from 'assert'
 import { describe, test } from 'bun:test'
 import { DEFAULT_BLOCK_MANIPULATION } from '../../app/ts/config/defaults.js'

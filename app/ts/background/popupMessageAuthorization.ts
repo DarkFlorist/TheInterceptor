@@ -1,3 +1,4 @@
+import type { PopupReplyOption } from '../types/interceptor-reply-messages.js'
 import { getHtmlFile } from './backgroundUtils.js'
 import { getPopupMessageSenderRequirement } from '../types/popupMessageProtocol.js'
 import type { PopupMessage } from '../types/interceptor-messages.js'
@@ -17,5 +18,13 @@ export function authorizePopupMessage(method: PopupMessage['method'], sender: br
 	const requirement = getPopupMessageSenderRequirement(method)
 	if (requirement === undefined) return { authorized: true as const, callerIdentity: undefined }
 	const callerIdentity = getPackagedPageOwner(sender, browser.runtime.id, browser.runtime.getURL(getHtmlFile(requirement.page)))
-	return callerIdentity === undefined ? { authorized: false as const, reply: requirement.rejection } : { authorized: true as const, callerIdentity }
+	return callerIdentity === undefined ? { authorized: false as const, reply: createAuthorizationRejection(method) } : { authorized: true as const, callerIdentity }
+}
+
+// Reply construction belongs to authorization, rather than protocol/page metadata or generic routing.
+function createAuthorizationRejection(method: PopupMessage['method']): PopupReplyOption {
+	switch (method) {
+		case 'popup_importSimulationStack': return { type: 'ImportSimulationStackReply', ok: false, message: 'Import stacks from the extension stack page.' }
+		default: throw new Error(`Missing authorization rejection for ${ method }`)
+	}
 }

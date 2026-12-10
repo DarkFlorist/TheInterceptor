@@ -6,7 +6,7 @@ import type { InterceptorStackOperation, InterceptorTransactionStack } from '../
 import { assertUniqueGnosisSafeTransactionStacks } from '../gnosisSafe/gnosisSafeCore.js'
 import { getGnosisSafeTransactionStackInvariantViolation } from '../gnosisSafe/gnosisSafeStack.js'
 import { createGnosisSafeExecutionPreSimulationTransaction } from '../gnosisSafe/gnosisSafeSimulation.js'
-import { assertGnosisSafeStackImportLimits, mergeValidatedGnosisSafeStacks } from './gnosisSafeStackImport.js'
+import { assertGnosisSafeStackImportLimits, mergeValidatedGnosisSafeStacks } from '../gnosisSafe/gnosisSafeStackImport.js'
 import { validateGnosisSafeTransactionStackForCurrentContract } from '../gnosisSafe/gnosisSafeStackValidation.js'
 
 // Validate the envelope before any storage mutation. Rebuild the displayed call from the validated proposal rather than trusting it independently of the signed SafeTx.

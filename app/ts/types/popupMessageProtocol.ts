@@ -1,4 +1,3 @@
-import type { PopupReplyOption } from './interceptor-reply-messages.js'
 import type { HTMLFile } from '../utils/extensionPages.js'
 import type { PopupMessage } from './interceptor-messages.js'
 import { hasOwnKey } from '../utils/typescript.js'
@@ -8,7 +7,7 @@ export type PopupMessageDomain = 'address-book' | 'confirmation' | 'diagnostics'
 type PopupMessageProtocolEntry = {
 	readonly domain: PopupMessageDomain
 	readonly legacyWireName?: true
-	readonly senderRequirement?: { readonly page: HTMLFile, readonly rejection: PopupReplyOption }
+	readonly senderRequirement?: { readonly page: HTMLFile }
 }
 
 // Wire names cannot be normalized without coordinating already-open extension pages. Mark historical spellings explicitly so new handlers do not copy those conventions.
@@ -73,7 +72,7 @@ export const popupMessageProtocol = {
 	popup_readyAndListening: { domain: 'confirmation' },
 	popup_UnexpectedErrorOccured: { domain: 'diagnostics', legacyWireName: true },
 	popup_requestInterceptorSimulationInput: { domain: 'simulation' },
-	popup_importSimulationStack: { domain: 'simulation', senderRequirement: { page: 'simulationStack', rejection: { type: 'ImportSimulationStackReply', ok: false, message: 'Import stacks from the extension stack page.' } } },
+	popup_importSimulationStack: { domain: 'simulation', senderRequirement: { page: 'simulationStack' } },
 	popup_requestSafeStackExport: { domain: 'safe' },
 	popup_importSafeStack: { domain: 'safe' },
 	popup_requestCompleteVisualizedSimulation: { domain: 'simulation' },
