@@ -5,8 +5,8 @@ import { GnosisSafeProposalDetails } from './GnosisSafeProposalDetails.js'
 
 export function ImportedSafeProposalsReview({ review }: { review: ImportedSafeProposalReview }) {
 	return <section aria-label = 'Review imported SAFE proposals'>
-		<h2>Review partially signed SAFE proposals</h2>
-		<p>These proposals do not yet have enough owner signatures. Importing them adds them to your local stack for optimistic simulation, assuming they execute in nonce order. It does not sign, execute, or approve them on-chain.</p>
+		<h2>Review imported SAFE proposals</h2>
+		<p>These proposals were created elsewhere and may already carry enough owner signatures to execute. Importing them adds them to your local stack for optimistic simulation, assuming they execute in nonce order. It does not sign, execute, or approve them on-chain.</p>
 		<p>Inspect the proposals below, then review their simulation results in the SAFE stack before co-signing with your signer wallet.</p>
 		{ review.stacks.map((stack) => <div key = { `${ stack.chainId }:${ stack.safeAddress }` }>
 			<p>SAFE: { addressString(stack.safeAddress) } · Chain: { stack.chainId.toString() } · Version: { stack.safeVersion }</p>

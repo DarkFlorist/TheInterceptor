@@ -97,7 +97,7 @@ function SimulationStackToolbar({ openImportSimulation, openImportSafe, resetSim
 		<div class = 'simulation-stack-page-heading'>
 			<div class = 'simulation-stack-page-title'>
 				<h1>{ showSafeSigningActions ? 'Gnosis Safe Stack' : 'Simulation Stack' }</h1>
-				<p>{ showSafeSigningActions ? 'Import, export, and review Gnosis Safe proposals.' : 'Import, export, and adjust the simulation stack.' }</p>
+				<p>{ showSafeSigningActions ? 'Import, export, and review Gnosis Safe proposals.' : 'Share simulation operations and SAFE proposals with their owner signatures.' }</p>
 			</div>
 			<nav class = 'simulation-stack-page-controls' aria-label = { `${ stackName } actions` }>
 				<>

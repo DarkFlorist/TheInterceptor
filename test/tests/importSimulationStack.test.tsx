@@ -307,6 +307,21 @@ async function settleAsyncUpdates() {
 }
 
 describe('import simulation stack', () => {
+	test('review-required state outcomes do not write transaction storage', async () => {
+		resetEnvironment()
+		const { updateTransactionStateWithResult } = await import('../../app/ts/background/storageVariables.js')
+		let transactionWrites = 0
+		localSetBehavior = async (items: Record<string, unknown>) => {
+			if ('interceptorTransactionStack' in items || 'safeTransactionStacks' in items) transactionWrites += 1
+			Object.assign(storageState, items)
+		}
+		const result = await updateTransactionStateWithResult(() => ({ commit: false, result: 'review-required' }))
+		assert.equal(result, 'review-required')
+		assert.equal(transactionWrites, 0)
+		assert.equal('interceptorTransactionStack' in storageState, false)
+		assert.equal('safeTransactionStacks' in storageState, false)
+	})
+
 	test('returns a typed failure reply when stack persistence fails', async () => {
 		const modules = await modulesPromise
 		resetEnvironment()

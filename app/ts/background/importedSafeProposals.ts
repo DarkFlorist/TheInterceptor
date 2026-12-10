@@ -1,4 +1,5 @@
-import { requireImportedSafeProposalReview, type ImportedSafeProposalReviewApproval } from './importedSafeProposalReview.js'
+import { generate256BitRandomBigInt } from '../utils/bigint.js'
+import type { ImportedSafeProposalReviewApproval } from './importedSafeProposalReview.js'
 import type { EthereumClientService } from '../simulation/services/EthereumClientService.js'
 import type { GnosisSafeTransactionStack } from '../types/gnosisSafeTypes.js'
 import type { InterceptorStackOperation, InterceptorTransactionStack } from '../types/visualizer-types.js'
@@ -33,10 +34,13 @@ export function mergeImportedSafeProposals(
 	operations: readonly InterceptorStackOperation[],
 	reviewApproval?: ImportedSafeProposalReviewApproval,
 ) {
-	const state = mergeValidatedGnosisSafeStacks(previous, validated, { kind: 'whole-stack', authorizeNewProposals: (stacks) => {
-		const needsReview = stacks.map((stack) => ({ ...stack, transactions: stack.transactions.filter((transaction) => BigInt(transaction.signatures.length) < stack.threshold && !reviewApproval?.proposalHashes.has(transaction.safeTxHash)) })).filter((stack) => stack.transactions.length > 0)
-		if (needsReview.length > 0) requireImportedSafeProposalReview(needsReview)
-	} })
+	const prepared = validated.map((entry) => ({ ...entry, reconciledStack: { ...entry.reconciledStack, transactions: entry.reconciledStack.transactions.map((transaction) => ({ ...transaction, transactionIdentifier: generate256BitRandomBigInt() })) } }))
+	const draft = mergeValidatedGnosisSafeStacks(previous, prepared, { kind: 'whole-stack' })
+	// Every newly introduced proposal requires local review, even if it already has enough owner signatures. Files cannot grant consent.
+	const needsReview = draft.newProposals.some((stack) => stack.transactions.some((transaction) => !reviewApproval?.proposalHashes.has(transaction.safeTxHash)))
+	// A renewed challenge must cover the complete current draft: no part of a prior attempt was committed, and another page may have removed locally known proposals.
+	if (needsReview) return { kind: 'review-required' as const, stacks: draft.newProposals }
+	const state = draft.state
 	const importedByHash = new Map(validated.flatMap(({ reconciledStack }) => reconciledStack.transactions.map((transaction) => [transaction.safeTxHash, { stack: reconciledStack, transaction }] as const)))
 	const metadata = new Map(state.safeTransactionStacks.flatMap((stack) => stack.transactions.map((transaction) => [transaction.safeTxHash, transaction] as const)))
 	const representedHashes = new Set(state.interceptorTransactionStack.operations.flatMap((operation) => operation.type === 'Transaction' && operation.preSimulationTransaction.safeTransaction !== undefined ? [operation.preSimulationTransaction.safeTransaction.safeTxHash] : []))
@@ -57,5 +61,5 @@ export function mergeImportedSafeProposals(
 		representedHashes.add(transaction.safeTxHash)
 		return [{ type: 'Transaction', preSimulationTransaction: { ...canonical, transactionIdentifier: transaction.transactionIdentifier, safeTransaction: transaction } }]
 	})
-	return { ...state, interceptorTransactionStack: { operations: [...state.interceptorTransactionStack.operations, ...additions] } }
+	return { kind: 'ready' as const, state: { ...state, interceptorTransactionStack: { operations: [...state.interceptorTransactionStack.operations, ...additions] } } }
 }

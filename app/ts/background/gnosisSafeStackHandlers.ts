@@ -79,7 +79,7 @@ export async function importGnosisSafeStack(
 		assertUniqueGnosisSafeTransactionStacks(request.data.stacks)
 		const validatedImports: Awaited<ReturnType<typeof validateGnosisSafeTransactionStackForCurrentContract>>[] = []
 		for (const stack of request.data.stacks) validatedImports.push(await validateGnosisSafeTransactionStackForCurrentContract(ethereum, stack))
-		await updateTransactionState((previousState) => mergeValidatedGnosisSafeStacks(previousState, validatedImports, { kind: 'signatures-only' }))
+		await updateTransactionState((previousState) => mergeValidatedGnosisSafeStacks(previousState, validatedImports, { kind: 'signatures-only' }).state)
 		await startPopupSimulationRefreshInBackground({ ethereum, tokenPriceService, invalidateOldState: true })
 		return { type: 'ImportSafeStackReply' as const, ok: true as const }
 	} catch(error) {

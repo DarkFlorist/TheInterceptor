@@ -119,19 +119,17 @@ describe('Gnosis Safe stack reconciliation', () => {
 })
 
 
-test('a conflicting SAFE import fails before requesting review, including when a later stack conflicts', () => {
+test('a conflicting SAFE import produces no draft or review result, including when a later stack conflicts', () => {
 	const conflictingTx = createGnosisSafeTx(chainId, safeAddress, { to: destination, value: 999n, input: new Uint8Array() }, stack.baseNonce)
 	const conflict = { ...stack, transactions: [{ ...transaction(stack.baseNonce), safeTx: conflictingTx, safeTxHash: BigInt(getGnosisSafeTxHash(conflictingTx)) }] }
 	const newTx = createGnosisSafeTx(chainId, safeAddress + 1n, { to: destination, value: 1n, input: new Uint8Array() }, 0n)
 	const addition = { ...stack, safeAddress: safeAddress + 1n, baseNonce: 0n, transactions: [{ ...transaction(0n), safeTx: newTx, safeTxHash: BigInt(getGnosisSafeTxHash(newTx)) }] }
 	const state = { safeTransactionStacks: [stack], interceptorTransactionStack: { operations: [] } }
 	const before = structuredClone(state)
-	let requestedReview = 0
-	const policy = { kind: 'whole-stack' as const, authorizeNewProposals: () => { requestedReview += 1 } }
+	const policy = { kind: 'whole-stack' as const }
 	const importedConflict = { reconciledStack: conflict, safeState: { nonce: stack.baseNonce } }
 	for (const validated of [[importedConflict], [{ reconciledStack: addition, safeState: { nonce: 0n } }, importedConflict]]) {
 		assert.throws(() => mergeValidatedGnosisSafeStacks(state, validated, policy), /conflict with the local proposal stack/u)
-		assert.equal(requestedReview, 0)
 		assert.deepEqual(state, before)
 	}
 })

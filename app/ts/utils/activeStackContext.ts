@@ -43,7 +43,7 @@ export function getOperationsForActiveStackContext(stack: InterceptorTransaction
 	return stack.operations.filter((operation) => operationBelongsToActiveStackContext(operation, context))
 }
 
-// A portable stack includes ordinary simulation operations and only the SAFE proposals included in its companion export, in their original order.
+// Whole-stack sharing intentionally transports SAFE proposals and owner signatures as well as simulations. Exported data grants no import consent: the recipient must review each new proposal in the packaged stack page.
 export function getOperationsForStackExport(stack: InterceptorTransactionStack, safeTransactionHashes: ReadonlySet<bigint>) {
 	return stack.operations.filter((operation) => operationBelongsToActiveStackContext(operation, SIMULATION_STACK_CONTEXT)
 		|| (operation.type === 'Transaction' && operation.preSimulationTransaction.safeTransaction !== undefined && safeTransactionHashes.has(operation.preSimulationTransaction.safeTransaction.safeTxHash)))

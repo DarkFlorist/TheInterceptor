@@ -6,6 +6,7 @@ import { createMethodHandlerFor } from '../utils/methodHandlers.js'
 import type { PublishRpcConnectionStatus } from './rpcSlowRequestTracking.js'
 
 export type PopupMessageDispatcherContext = {
+	readonly importReviewOwner?: string
 	websiteTabConnections: WebsiteTabConnections
 	simulationServicesOwner: SimulationServicesOwner
 	settings: Settings

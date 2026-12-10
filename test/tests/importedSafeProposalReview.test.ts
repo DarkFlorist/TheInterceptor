@@ -1,7 +1,6 @@
-import { ErrorWithData } from '../../app/ts/utils/errors.js'
 import * as assert from 'assert'
 import { test } from 'bun:test'
-import { consumeImportedSafeProposalReview, createRequiredImportedSafeProposalReview, requireImportedSafeProposalReview } from '../../app/ts/background/importedSafeProposalReview.js'
+import { consumeImportedSafeProposalReview, createImportedSafeProposalReview, getImportedSafeReviewOwner } from '../../app/ts/background/importedSafeProposalReview.js'
 import type { InterceptorSimulationExport } from '../../app/ts/types/visualizer-types.js'
 import { createGnosisSafeTx } from '../../app/ts/gnosisSafe/gnosisSafeCore.js'
 import { getGnosisSafeTxHash } from '../../app/ts/utils/eip712.js'
@@ -14,43 +13,56 @@ const data: InterceptorSimulationExport = {
 const safeTx = createGnosisSafeTx(1n, 1n, { to: 2n, value: 0n, input: new Uint8Array() }, 0n)
 const stacks = [{ chainId: 1n, safeAddress: 1n, safeVersion: '1.4.1', baseNonce: 0n, threshold: 2n, transactions: [{ safeTx, safeTxHash: BigInt(getGnosisSafeTxHash(safeTx)), created: new Date('2026-07-28T00:00:00.000Z'), websiteOrigin: 'https://example.com', transactionIdentifier: 1n, signatures: [] }] }]
 
-function prepareReview() {
-	try {
-		requireImportedSafeProposalReview(stacks)
-	} catch (error) {
-		const review = createRequiredImportedSafeProposalReview(error, data)
-		if (review === undefined) throw new Error('Missing review challenge')
-		return review
+test('concurrent import pages and requests retain independent, owner-bound, single-use reviews', () => {
+	const first = createImportedSafeProposalReview(data, stacks, 'page-a')
+	const second = createImportedSafeProposalReview(data, stacks, 'page-b')
+	const third = createImportedSafeProposalReview(data, stacks, 'page-a')
+	assert.throws(() => consumeImportedSafeProposalReview(data, first.token, 'page-b'), /another page/u)
+	for (const [review, owner] of [[first, 'page-a'], [second, 'page-b'], [third, 'page-a']] as const) {
+		assert.ok(consumeImportedSafeProposalReview(data, review.token, owner)?.proposalHashes.has(BigInt(getGnosisSafeTxHash(safeTx))))
+		assert.throws(() => consumeImportedSafeProposalReview(data, review.token, owner), /expired/u)
 	}
-}
+})
 
-test('review approvals expire, are superseded, and cannot be synthesized from an unrelated error', () => {
-	assert.equal(createRequiredImportedSafeProposalReview(new Error('unrelated'), data), undefined)
-	const first = prepareReview()
-	const replacement = prepareReview()
-	assert.throws(() => consumeImportedSafeProposalReview(data, first.token), /expired or the stack changed/u)
+test('review approval requires an authenticated page, exact payload and unexpired confirmation', () => {
+	assert.throws(() => createImportedSafeProposalReview(data, stacks, undefined), /extension stack page/u)
+	const current = createImportedSafeProposalReview(data, stacks, 'page')
+	assert.throws(() => consumeImportedSafeProposalReview({ ...data, interceptorSimulateStack: { operations: [{ type: 'TimeManipulation', blockTimeManipulation: { type: 'AddToTimestamp', deltaToAdd: 1n, deltaUnit: 'Seconds' } }] } }, current.token, 'page'), /stack changed/u)
+	assert.ok(consumeImportedSafeProposalReview(data, current.token, 'page'))
+	const expired = createImportedSafeProposalReview(data, stacks, 'page')
 	const originalNow = Date.now
 	try {
 		Date.now = () => originalNow() + 6 * 60 * 1000
-		assert.throws(() => consumeImportedSafeProposalReview(data, replacement.token), /expired or the stack changed/u)
-	} finally {
-		Date.now = originalNow
-	}
-	const current = prepareReview()
-	assert.ok(consumeImportedSafeProposalReview(data, current.token)?.proposalHashes.has(BigInt(getGnosisSafeTxHash(safeTx))))
-	assert.throws(() => consumeImportedSafeProposalReview(data, current.token), /expired or the stack changed/u)
+		assert.throws(() => consumeImportedSafeProposalReview(data, expired.token, 'page'), /expired/u)
+	} finally { Date.now = originalNow }
+	assert.throws(() => consumeImportedSafeProposalReview(data, expired.token, 'page'), /expired/u)
 })
 
-
-test('review-required errors carry checked proposal data across error wrappers and serialization', () => {
+test('review capacity rejects new requests without evicting an existing page review', () => {
+	const cleanupNow = Date.now
 	try {
-		requireImportedSafeProposalReview(stacks)
-	} catch (error) {
-		assert.ok(error instanceof ErrorWithData)
-		const wrapped = new ErrorWithData('Storage update could not finish', JSON.parse(JSON.stringify(error.data)))
-		const review = createRequiredImportedSafeProposalReview(wrapped, data)
-		assert.deepEqual(review?.stacks, stacks)
-		assert.equal(createRequiredImportedSafeProposalReview(new ErrorWithData('Unrelated failure', { kind: 'other', stacks: [] }), data), undefined)
-		assert.equal(createRequiredImportedSafeProposalReview(new ErrorWithData('Malformed review', { kind: 'imported-safe-proposal-review-required', stacks: 'invalid' }), data), undefined)
-	}
+		Date.now = () => cleanupNow() + 6 * 60 * 1000
+		assert.throws(() => consumeImportedSafeProposalReview(data, 'prune-previous-tests', 'page'), /expired/u)
+	} finally { Date.now = cleanupNow }
+	const reviews = Array.from({ length: 64 }, () => createImportedSafeProposalReview(data, stacks, 'page'))
+	assert.throws(() => createImportedSafeProposalReview(data, stacks, 'other-page'), /Too many pending/u)
+	const first = reviews[0]
+	if (first === undefined) throw new Error('Missing review fixture')
+	assert.ok(consumeImportedSafeProposalReview(data, first.token, 'page'))
+	assert.ok(createImportedSafeProposalReview(data, stacks, 'other-page'))
+	const originalNow = Date.now
+	try {
+		Date.now = () => originalNow() + 6 * 60 * 1000
+		assert.throws(() => consumeImportedSafeProposalReview(data, 'prune-expired', 'page'), /expired/u)
+	} finally { Date.now = originalNow }
+})
+
+test('only packaged extension stack documents own privileged import reviews', () => {
+	const root = 'chrome-extension://extension/'
+	const sender = { id: 'extension', url: `${ root }html3/simulationStackV3.html`, frameId: 0 }
+	const chromeDocument = { ...sender, documentId: 'document-a' }
+	assert.equal(getImportedSafeReviewOwner(chromeDocument, 'extension', root), 'document:document-a')
+	assert.ok(getImportedSafeReviewOwner(sender, 'extension', root))
+	assert.ok(getImportedSafeReviewOwner({ id: 'extension', url: 'moz-extension://extension/html/simulationStack.html' }, 'extension', 'moz-extension://extension/'))
+	for (const untrusted of [undefined, { ...sender, id: 'another-extension' }, { ...sender, url: 'https://example.com/html3/simulationStackV3.html' }, { ...sender, url: `${ root }inpage/js/inpage.js` }, { ...sender, frameId: 1 }, { ...sender, url: 'invalid' }]) assert.equal(getImportedSafeReviewOwner(untrusted, 'extension', root), undefined)
 })

@@ -623,6 +623,17 @@ async function main() {
 
 			} finally { emptyRecipientConnection.close() }
 
+			// Even another packaged page cannot import or mint review tokens; the caller must be the stack document, not a file/provider/content script.
+			const untrustedImportTargetId = await createTargetPage(chrome.browserConnection, `chrome-extension://${ extensionId }/html3/settingsViewV3.html`)
+			const untrustedImportConnection = await connectTarget(chrome.browserDebugPort, untrustedImportTargetId)
+			try {
+				const rejected = await untrustedImportConnection.evaluate<{ ok: boolean, message?: string, review?: unknown }>(`browser.runtime.sendMessage({ method: 'popup_importSimulationStack', data: JSON.parse(${ JSON.stringify(SHARED_STACK_JSON) }) })`)
+				if (rejected.ok || rejected.review !== undefined || rejected.message !== 'Import stacks from the extension stack page.') throw new Error('A non-stack document was allowed to import or start a SAFE review')
+			} finally {
+				untrustedImportConnection.close()
+				await closeTarget(chrome.browserConnection, untrustedImportTargetId)
+			}
+
 			const sharedStackTargetId = await createTargetPage(chrome.browserConnection, `chrome-extension://${ extensionId }/html3/simulationStackV3.html`)
 			const sharedStackConnection = await connectTarget(chrome.browserDebugPort, sharedStackTargetId)
 			try {
@@ -637,7 +648,7 @@ async function main() {
 				})()`)
 				await waitForButtonEnabled(sharedStackConnection, '.modal-card-foot button', 10_000)
 				await clickButton(sharedStackConnection, '.modal-card-foot button')
-				await waitForText(sharedStackConnection, 'Review partially signed SAFE proposals')
+				await waitForText(sharedStackConnection, 'Review imported SAFE proposals')
 				await waitForText(sharedStackConnection, bytes32String(GNOSIS_SAFE_TX_HASH))
 				const reviewStateConnection = await connectTarget(chrome.browserDebugPort, workerTarget.id)
 				try {

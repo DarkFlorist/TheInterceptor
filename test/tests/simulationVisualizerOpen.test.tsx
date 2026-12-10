@@ -723,7 +723,7 @@ describe('simulation visualizer open replies', () => {
 			})
 
 			assert.equal(dom.document.body.textContent?.includes('Pending transaction'), true)
-			assert.equal(dom.document.body.textContent?.includes('Import, export, and adjust the simulation stack.'), true)
+			assert.equal(dom.document.body.textContent?.includes('Share simulation operations and SAFE proposals with their owner signatures.'), true)
 			assert.equal(dom.document.body.textContent?.includes('Loading...'), false)
 			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Import simulation stack'), true)
 			assert.equal(hasButtonWithText(dom.document.body, 'Export'), true)

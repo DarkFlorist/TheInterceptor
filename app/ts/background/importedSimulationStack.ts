@@ -25,7 +25,7 @@ const withoutImportedMessageRequestOrigins = (operations: readonly InterceptorSt
 	return modifyObject(operation, { signedMessageTransaction })
 })
 
-// Every rule deciding which operations of an imported simulation stack may enter the simulation stack, and in what form.
+// File admission validates content only. New SAFE proposals are committed separately only after explicit consent from the packaged extension stack page; provider/content-script callers cannot use that privileged channel.
 export function admitImportedSimulationStackOperations(operations: readonly InterceptorStackOperation[], validatedSafeProposals: Awaited<ReturnType<typeof validateImportedSafeProposals>>): ImportedSimulationStackAdmission {
 	// SAFE proposals require a validated companion stack so their signatures and operation metadata stay synchronized.
 	const validatedHashes = new Set(validatedSafeProposals.flatMap(({ exportedTransactionHashes }) => exportedTransactionHashes))

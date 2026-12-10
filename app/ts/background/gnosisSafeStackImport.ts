@@ -1,7 +1,6 @@
 import type { GnosisSafeTransactionStack, GnosisSafeTransactionStacks } from '../types/gnosisSafeTypes.js'
 import type { InterceptorTransactionStack } from '../types/visualizer-types.js'
 import { mapGnosisSafeTransactionMetadata, mergeGnosisSafeOwnerSignatures, reconcileGnosisSafeTransactionStack, reconcileGnosisSafeTransactionState, recoverGnosisSafeTransactionStackFromLocalOperations } from '../gnosisSafe/gnosisSafeStack.js'
-import { generate256BitRandomBigInt } from '../utils/bigint.js'
 
 export const SAFE_IMPORT_LIMITS = { stacks: 32, transactions: 256, signatures: 512, signaturesPerTransaction: 64, calldataBytes: 4 * 1024 * 1024, signatureCharacters: 1024 * 1024 } as const
 
@@ -37,10 +36,10 @@ export function reconcileImportedGnosisSafeTransactionStack(stack: GnosisSafeTra
 
 type TransactionState = { readonly safeTransactionStacks: GnosisSafeTransactionStacks, readonly interceptorTransactionStack: InterceptorTransactionStack }
 type StackImport = { readonly reconciledStack: GnosisSafeTransactionStack, readonly safeState: { readonly nonce: bigint } }
-type ImportPolicy = { readonly kind: 'signatures-only' } | { readonly kind: 'whole-stack', readonly authorizeNewProposals: (stacks: GnosisSafeTransactionStacks) => void }
+type ImportPolicy = { readonly kind: 'signatures-only' | 'whole-stack' }
 
-// Both import surfaces share nonce cleanup, mirror recovery, signature merging and metadata synchronization. Only whole-stack imports can authorize new proposals.
-export function mergeValidatedGnosisSafeStacks(previous: TransactionState, validated: readonly StackImport[], policy: ImportPolicy): TransactionState {
+// Pure draft construction: callers provide fresh identifiers for new proposals. Both surfaces share conflict checks and metadata merging; the result explicitly identifies proposals requiring local import review.
+export function mergeValidatedGnosisSafeStacks(previous: TransactionState, validated: readonly StackImport[], policy: ImportPolicy) {
 	let state = previous
 	for (const { reconciledStack, safeState } of validated) {
 		const local = state.safeTransactionStacks.find((stack) => stack.chainId === reconciledStack.chainId && stack.safeAddress === reconciledStack.safeAddress)
@@ -70,15 +69,14 @@ export function mergeValidatedGnosisSafeStacks(previous: TransactionState, valid
 			else {
 				const expectedNonce = (existing?.baseNonce ?? reconciledStack.baseNonce) + BigInt(transactions.length)
 				if (imported.safeTx.message.nonce !== expectedNonce) throw new Error('The imported Gnosis Safe proposals conflict with the local proposal stack.')
-				transactions.push({ ...imported, transactionIdentifier: generate256BitRandomBigInt() })
+				transactions.push({ ...imported, transactionIdentifier: imported.transactionIdentifier })
 			}
 		}
 		const merged = { ...reconciledStack, baseNonce: existing?.baseNonce ?? reconciledStack.baseNonce, transactions }
 		if (existingIndex === -1) stacks.push(merged)
 		else stacks[existingIndex] = merged
 	}
-	// Validate the complete draft before requesting consent: a nonce conflict must never issue an unusable review challenge.
-	if (policy.kind === 'whole-stack') policy.authorizeNewProposals(validated.map(({ reconciledStack }) => ({ ...reconciledStack, transactions: reconciledStack.transactions.filter((transaction) => !existingHashes.has(transaction.safeTxHash)) })).filter((stack) => stack.transactions.length > 0))
+	const newProposals = validated.map(({ reconciledStack }) => ({ ...reconciledStack, transactions: reconciledStack.transactions.filter((transaction) => !existingHashes.has(transaction.safeTxHash)) })).filter((stack) => stack.transactions.length > 0)
 	const metadata = new Map(stacks.flatMap((stack) => stack.transactions.map((transaction) => [transaction.safeTxHash, transaction] as const)))
-	return { safeTransactionStacks: stacks, interceptorTransactionStack: mapGnosisSafeTransactionMetadata(state.interceptorTransactionStack, (transaction) => metadata.get(transaction.safeTxHash) ?? transaction) }
+	return { newProposals, state: { safeTransactionStacks: stacks, interceptorTransactionStack: mapGnosisSafeTransactionMetadata(state.interceptorTransactionStack, (transaction) => metadata.get(transaction.safeTxHash) ?? transaction) } }
 }
