@@ -48,7 +48,6 @@ export function mergeValidatedGnosisSafeStacks(previous: TransactionState, valid
 		if (recovered !== undefined) stacks.push(recovered)
 	}
 	const existingHashes = new Set(stacks.flatMap((stack) => stack.transactions.map((transaction) => transaction.safeTxHash)))
-	if (policy.kind === 'whole-stack') policy.authorizeNewProposals(validated.map(({ reconciledStack }) => ({ ...reconciledStack, transactions: reconciledStack.transactions.filter((transaction) => !existingHashes.has(transaction.safeTxHash)) })).filter((stack) => stack.transactions.length > 0))
 	for (const { reconciledStack } of validated) {
 		if (reconciledStack.transactions.length === 0) continue
 		const existingIndex = stacks.findIndex((stack) => stack.chainId === reconciledStack.chainId && stack.safeAddress === reconciledStack.safeAddress)
@@ -72,6 +71,8 @@ export function mergeValidatedGnosisSafeStacks(previous: TransactionState, valid
 		if (existingIndex === -1) stacks.push(merged)
 		else stacks[existingIndex] = merged
 	}
+	// Validate the complete draft before requesting consent: a nonce conflict must never issue an unusable review challenge.
+	if (policy.kind === 'whole-stack') policy.authorizeNewProposals(validated.map(({ reconciledStack }) => ({ ...reconciledStack, transactions: reconciledStack.transactions.filter((transaction) => !existingHashes.has(transaction.safeTxHash)) })).filter((stack) => stack.transactions.length > 0))
 	const metadata = new Map(stacks.flatMap((stack) => stack.transactions.map((transaction) => [transaction.safeTxHash, transaction] as const)))
 	return { safeTransactionStacks: stacks, interceptorTransactionStack: mapGnosisSafeTransactionMetadata(state.interceptorTransactionStack, (transaction) => metadata.get(transaction.safeTxHash) ?? transaction) }
 }
