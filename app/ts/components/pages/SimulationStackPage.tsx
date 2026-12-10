@@ -54,7 +54,7 @@ function getMadeRichAddressBookEntries(
 	return [...entries, getActiveAddressEntry(activeAddress, activeAddresses, activeChainId)]
 }
 
-function SimulationStackToolbar({ openImportSimulation, openImportSafe, resetSimulation, disableReset, simulationMode, showSafeSigningActions, hasSafeTransactionsToExport }: {
+function SimulationStackToolbar({ openImportSimulation, openImportSafe, resetSimulation, disableReset, showSafeSigningActions, hasSafeTransactionsToExport }: {
 	openImportSimulation: () => void
 	openImportSafe: () => void
 	resetSimulation: () => Promise<void>
@@ -70,7 +70,7 @@ function SimulationStackToolbar({ openImportSimulation, openImportSafe, resetSim
 	const { coolingDown: simulationExportCoolingDown, tooltip: simulationExportTooltip, showCopied: showSimulationExportCopied } = useCopyFeedback()
 	const exportError = latestExportType.value === 'safe'
 		? showSafeSigningActions ? safeCopyError.value : undefined
-		: latestExportType.value === 'simulation' && simulationMode && exportSimulationStackState.value.state === 'rejected'
+		: latestExportType.value === 'simulation' && exportSimulationStackState.value.state === 'rejected'
 			? exportSimulationStackState.value.error.message
 			: undefined
 
@@ -100,7 +100,7 @@ function SimulationStackToolbar({ openImportSimulation, openImportSafe, resetSim
 				<p>{ showSafeSigningActions ? 'Import, export, and review Gnosis Safe proposals.' : 'Import, export, and adjust the simulation stack.' }</p>
 			</div>
 			<nav class = 'simulation-stack-page-controls' aria-label = { `${ stackName } actions` }>
-				{ simulationMode ? <>
+				<>
 					<button class = 'btn btn--outline' type = 'button' onClick = { openImportSimulation } title = 'Import simulation stack' aria-label = 'Import simulation stack'>
 						<span class = 'simulation-stack-action-icon'><ImportIcon/></span>
 						<span>Import</span>
@@ -121,21 +121,21 @@ function SimulationStackToolbar({ openImportSimulation, openImportSafe, resetSim
 						pendingIndicatorPlacement = 'overlay'
 					/>
 					<Tooltip config = { simulationExportTooltip } />
-				</> : <></> }
+				</>
 				{ showSafeSigningActions ? <>
-					<button class = 'btn btn--outline' type = 'button' onClick = { openImportSafe } title = 'Import Gnosis Safe stack' aria-label = 'Import Gnosis Safe stack'>
+					<button class = 'btn btn--outline' type = 'button' onClick = { openImportSafe } title = 'Merge Gnosis Safe signatures' aria-label = 'Merge Gnosis Safe signatures'>
 						<span class = 'simulation-stack-action-icon'><ImportIcon/></span>
-						<span>Import</span>
+						<span>Merge signatures</span>
 					</button>
 					<CopyGnosisSafeTransactionsButton
 						class = 'btn btn--outline'
 						disabled = { !hasSafeTransactionsToExport }
 						disabledTitle = 'There are no Gnosis Safe proposals to export on the selected chain.'
-						ariaLabel = 'Export Gnosis Safe stack'
-						pendingText = 'Exporting Gnosis Safe stack...'
+						ariaLabel = 'Copy Gnosis Safe signatures'
+						pendingText = 'Copying Gnosis Safe signatures...'
 						text = { <>
 							<span class = 'simulation-stack-action-icon'><ExportIcon/></span>
-							<span>Export</span>
+							<span>Copy signatures</span>
 						</> }
 						onCopyStart = { () => {
 							latestExportType.value = 'safe'

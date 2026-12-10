@@ -59,7 +59,7 @@ import { createGnosisSafeContractValidationFailure, getGnosisSafeContractSnapsho
 import { normalizeConsecutiveTimeManipulations } from '../utils/transactionStack.js'
 import { getCreatedGnosisSafeProposal, getPendingTransactionGasPayment, getPendingTransactionRefresh, getGnosisSafePendingFlow } from '../gnosisSafe/gnosisSafePendingFlow.js'
 import { admitImportedSimulationStackOperations } from './importedSimulationStack.js'
-import { getOperationsForActiveStackContext, SIMULATION_STACK_CONTEXT } from '../utils/activeStackContext.js'
+import { validateImportedSafeProposals, mergeImportedSafeProposals } from './importedSafeProposals.js'
 import { type ActiveAddressSelection, assertActiveAddressSelectionAllowed, getActiveAddressSelection, getWalletSelectedAccount } from '../utils/activeAddressSelection.js'
 export { importGnosisSafeStack, requestGnosisSafeStackExport, validateGnosisSafeTransactionStackForCurrentContract } from './gnosisSafeStackHandlers.js'
 export { getLastKnownCurrentTabId } from './currentTab.js'
@@ -1235,14 +1235,10 @@ export async function reportUnexpectedErrorInWindow(parsedRequest: UnexpectedErr
 
 export async function requestInterceptorSimulationInput(ethereumClientService: EthereumClientService) {
 	const stack = await getInterceptorTransactionStack()
-	if (!(await getSettings()).simulationMode) {
-		return {
-			method: 'popup_requestInterceptorSimulationInput' as const,
-			ok: false as const,
-			message: 'Simulation stack export is available only in simulation mode.',
-		}
-	}
-	const simulationStack = modifyObject(stack, { operations: getOperationsForActiveStackContext(stack, SIMULATION_STACK_CONTEXT) })
+
+	const safeTransactionStacks = (await getGnosisSafeTransactionStacks()).filter((safeStack) => safeStack.chainId === ethereumClientService.getChainId())
+	const safeHashes = new Set(safeTransactionStacks.flatMap((safeStack) => safeStack.transactions.map((transaction) => transaction.safeTxHash)))
+	const simulationStack = modifyObject(stack, { operations: stack.operations.filter((operation) => operation.type !== 'Transaction' || operation.preSimulationTransaction.safeTransaction === undefined || safeHashes.has(operation.preSimulationTransaction.safeTransaction.safeTxHash)) })
 	const simulationInput = await prepareGnosisSafeExecutionsForRpc(await getCurrentSimulationInput(), ethereumClientService)
 	const currentBlockNumberPromise = silenceChromeUnCaughtPromise(ethereumClientService.getBlockNumber(undefined))
 	const eth_simulateV1 = await ethereumClientService.ethSimulateV1Input(toSimulationStateInputMinimalData(simulationInput), await currentBlockNumberPromise, undefined)
@@ -1262,6 +1258,7 @@ export async function requestInterceptorSimulationInput(ethereumClientService: E
 				version: '1.0.0',
 				eth_simulateV1,
 				interceptorSimulateStack,
+				safeTransactionStacks,
 			})
 		, null, '\t')
 	}
@@ -1269,8 +1266,14 @@ export async function requestInterceptorSimulationInput(ethereumClientService: E
 
 export async function importSimulationStack(ethereum: EthereumClientService, tokenPriceService: TokenPriceService, parsedRequest: ImportSimulationStack): Promise<ImportSimulationStackReply> {
 	if (parsedRequest.data.version !== '1.0.0') return importSimulationStackFailure('Only simulation stack export version 1.0.0 is supported.')
-	if (parsedRequest.data.interceptorSimulateStack.operations.length === 0) return importSimulationStackSuccess()
-	const admission = admitImportedSimulationStackOperations(parsedRequest.data.interceptorSimulateStack.operations)
+	if (parsedRequest.data.interceptorSimulateStack.operations.length === 0 && (parsedRequest.data.safeTransactionStacks?.length ?? 0) === 0) return importSimulationStackSuccess()
+	let validatedSafeProposals: Awaited<ReturnType<typeof validateImportedSafeProposals>> = []
+	try {
+		if (parsedRequest.data.safeTransactionStacks !== undefined) validatedSafeProposals = await validateImportedSafeProposals(ethereum, parsedRequest.data.safeTransactionStacks, parsedRequest.data.interceptorSimulateStack.operations)
+	} catch (error) {
+		return importSimulationStackFailure(`Invalid Gnosis Safe proposals: ${ formatCaughtErrorMessage(error) }`)
+	}
+	const admission = admitImportedSimulationStackOperations(parsedRequest.data.interceptorSimulateStack.operations, parsedRequest.data.safeTransactionStacks !== undefined)
 	if (!admission.admitted) return importSimulationStackFailure(admission.rejection)
 
 	const importedStackBytes = estimateSerializedStateBytes(InterceptorTransactionStack, parsedRequest.data.interceptorSimulateStack)
@@ -1284,10 +1287,9 @@ export async function importSimulationStack(ethereum: EthereumClientService, tok
 
 	let updatedStack: InterceptorTransactionStack
 	try {
-		updatedStack = await updateInterceptorTransactionStack((prevStack: InterceptorTransactionStack) => {
-			const newOperations = [...prevStack.operations, ...admission.operations]
-			// generate new ids for operations to prevent duplicated ids
-			return { operations: normalizeConsecutiveTimeManipulations(newOperations.map((operation) => {
+		const prepareOperations = (operations: InterceptorTransactionStack['operations']) => {
+			// Generate fresh identifiers for incoming operations; keep existing stack identifiers stable.
+			return { operations: normalizeConsecutiveTimeManipulations(operations.map((operation) => {
 				switch(operation.type) {
 					case 'Message': return modifyObject(operation, { signedMessageTransaction: modifyObject(operation.signedMessageTransaction, { messageIdentifier: generate256BitRandomBigInt(), website: updateWebsiteDetails(operation.signedMessageTransaction.website) }) })
 					case 'TimeManipulation': return operation
@@ -1295,7 +1297,17 @@ export async function importSimulationStack(ethereum: EthereumClientService, tok
 					default: return assertNever(operation)
 				}
 			})) }
-		})
+		}
+		if (parsedRequest.data.safeTransactionStacks === undefined) {
+			updatedStack = await updateInterceptorTransactionStack((prevStack) => ({ operations: normalizeConsecutiveTimeManipulations([...prevStack.operations, ...prepareOperations(admission.operations).operations]) }))
+		} else {
+			const importedOperations = prepareOperations(admission.operations).operations
+			const state = await updateTransactionState((previous) => {
+				const merged = mergeImportedSafeProposals(previous, validatedSafeProposals, importedOperations)
+				return { ...merged, interceptorTransactionStack: { operations: normalizeConsecutiveTimeManipulations(merged.interceptorTransactionStack.operations) } }
+			})
+			updatedStack = state.interceptorTransactionStack
+		}
 	} catch (error) {
 		return importSimulationStackFailure(`Failed to store the imported simulation stack (${ formatEstimatedBytes(importedStackBytes) }): ${ formatCaughtErrorMessage(error) }`)
 	}

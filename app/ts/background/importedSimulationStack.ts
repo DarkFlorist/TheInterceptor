@@ -23,9 +23,9 @@ const withoutImportedMessageRequestOrigins = (operations: readonly InterceptorSt
 })
 
 // Every rule deciding which operations of an imported simulation stack may enter the simulation stack, and in what form.
-export function admitImportedSimulationStackOperations(operations: readonly InterceptorStackOperation[]): ImportedSimulationStackAdmission {
-	// Gnosis Safe proposals carry signatures that must stay synchronized with the Safe stack, which only Import Gnosis Safe keeps.
-	if (operations.some((operation) => operation.type === 'Transaction' && operation.preSimulationTransaction.safeTransaction !== undefined)) {
+export function admitImportedSimulationStackOperations(operations: readonly InterceptorStackOperation[], allowValidatedSafeProposals = false): ImportedSimulationStackAdmission {
+	// SAFE proposals require a validated companion stack so their signatures and operation metadata stay synchronized.
+	if (!allowValidatedSafeProposals && operations.some((operation) => operation.type === 'Transaction' && operation.preSimulationTransaction.safeTransaction !== undefined)) {
 		return { admitted: false, rejection: 'Gnosis Safe transactions cannot be imported through simulation stack import. Use Import Gnosis Safe so Gnosis Safe proposals and signatures remain synchronized.' }
 	}
 	return { admitted: true, operations: withoutImportedMessageRequestOrigins(withoutImportedGnosisSafeExecutions(operations)) }

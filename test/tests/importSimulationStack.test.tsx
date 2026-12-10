@@ -1,3 +1,4 @@
+import { GnosisSafeStackTransaction } from '../../app/ts/types/gnosisSafeTypes.js'
 import { identifyAddressWith } from '../../app/ts/background/metadataUtils.js'
 import * as assert from 'assert'
 import { afterEach, describe, test } from 'bun:test'
@@ -336,14 +337,18 @@ describe('import simulation stack', () => {
 		assert.equal('safeTransactionStacks' in storageState, false)
 	})
 
-	test('excludes synchronized Gnosis Safe proposals from simulation-mode export', async () => {
+	test('exports synchronized Gnosis Safe proposals with their companion stack', async () => {
 		const modules = await modulesPromise
 		resetEnvironment()
 		const safeExport = createGnosisSafeSimulationExportPayload()
 		storageState.interceptorTransactionStack = InterceptorTransactionStack.serialize(safeExport.interceptorSimulateStack)
 		storageState.simulationMode = true
+		const proposal = safeExport.interceptorSimulateStack.operations[0]?.preSimulationTransaction.safeTransaction
+		if (proposal === undefined) throw new Error('Missing SAFE fixture')
+		storageState.safeTransactionStacks = [{ chainId: '0x1', safeAddress: '0x5555555555555555555555555555555555555555', safeVersion: '1.3.0', baseNonce: '0x0', threshold: '0x1', transactions: [GnosisSafeStackTransaction.serialize(proposal)] }]
 		let exportedSimulationInput: unknown
 		const ethereum = {
+			getChainId() { return 1n },
 			async getBlockNumber() { return 1n },
 			async ethSimulateV1Input(simulationInput: unknown) {
 				exportedSimulationInput = simulationInput
@@ -356,7 +361,8 @@ describe('import simulation stack', () => {
 		assert.equal(reply.ok, true)
 		if (!reply.ok) throw new Error(reply.message)
 		const exported = InterceptorSimulationExport.parse(JSON.parse(reply.ethSimulateV1InputString))
-		assert.deepEqual(exported.interceptorSimulateStack.operations, [])
+		assert.equal(exported.interceptorSimulateStack.operations.length, 1)
+		assert.equal(exported.safeTransactionStacks?.[0]?.transactions[0]?.safeTxHash, proposal.safeTxHash)
 		assert.deepEqual(exportedSimulationInput, [])
 	})
 

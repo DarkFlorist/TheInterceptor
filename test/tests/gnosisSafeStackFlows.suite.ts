@@ -478,3 +478,76 @@ test('extension Gnosis Safe stack export preserves and includes already executed
 	assert.deepEqual(await modules.getGnosisSafeTransactionStacks(), transactionStateBeforeExport.safeTransactionStacks)
 	assert.deepEqual(await modules.getInterceptorTransactionStack(), transactionStateBeforeExport.interceptorTransactionStack)
 })
+
+test('whole simulation stack import creates SAFE proposals and signatures on a fresh recipient and merges a repeat import', async () => {
+	const { importSimulationStack } = await import('../../app/ts/background/popupMessageHandlers.js')
+	const { InterceptorSimulationExport } = await import('../../app/ts/types/visualizer-types.js')
+	fakeGnosisSafeContract.owners = [gnosisSafeTestOwnerAddress]
+	const proposal = createGnosisSafeStackTransactionFixture()
+	const signature = await gnosisSafeTestOwnerAccount.signTypedData(EIP712Message.parse(gnosisSafeTxToTypedDataJson(proposal.safeTx)))
+	const signedProposal = { ...proposal, signatures: [{ signer: gnosisSafeTestOwnerAddress, signature }] }
+	const data = InterceptorSimulationExport.parse(InterceptorSimulationExport.serialize({
+		name: 'Interceptor Simulation Export', version: '1.0.0',
+		eth_simulateV1: { method: 'eth_simulateV1', params: [{ blockStateCalls: [], traceTransfers: true, validation: true }, 'latest'] },
+		safeTransactionStacks: [createGnosisSafeStackFixture([signedProposal])],
+		interceptorSimulateStack: { operations: [{ type: 'Transaction', preSimulationTransaction: {
+			...pendingTransaction.transactionToSimulate, signedTransaction: { ...signedTransaction, type: '1559', maxFeePerGas: 0n, maxPriorityFeePerGas: 0n, accessList: [], r: 0n, s: 0n, yParity: 'even' }, safeTransaction: signedProposal,
+		} }, { type: 'TimeManipulation', blockTimeManipulation: { type: 'AddToTimestamp', deltaToAdd: 3n, deltaUnit: 'Seconds' } }, { type: 'Transaction', preSimulationTransaction: { ...pendingTransaction.transactionToSimulate, signedTransaction } }] },
+	}))
+	await modules.updateSafeTransactionStacks(() => [])
+	await modules.updateInterceptorTransactionStack(() => ({ operations: [] }))
+	const reply = await importSimulationStack(simulator.ethereum, simulator.tokenPriceService, { method: 'popup_importSimulationStack', data })
+	assert.equal(reply.ok, true, JSON.stringify(reply))
+	const stacks = await modules.getGnosisSafeTransactionStacks()
+	const operations = (await modules.getInterceptorTransactionStack()).operations
+	assert.equal(stacks[0]?.transactions[0]?.signatures.length, 1)
+	assert.equal(operations.length, 3)
+	assert.equal(operations[1]?.type, 'TimeManipulation')
+	const operation = operations[0]
+	if (operation?.type !== 'Transaction') throw new Error('Missing imported SAFE proposal')
+	assert.equal(operation.preSimulationTransaction.transactionIdentifier, stacks[0]?.transactions[0]?.transactionIdentifier)
+	assert.equal(operation.preSimulationTransaction.signedTransaction.from, proposal.safeTx.domain.verifyingContract)
+	assert.equal(operation.preSimulationTransaction.signedTransaction.to, proposal.safeTx.message.to)
+	const repeated = await importSimulationStack(simulator.ethereum, simulator.tokenPriceService, { method: 'popup_importSimulationStack', data })
+	assert.equal(repeated.ok, true)
+	assert.equal((await modules.getInterceptorTransactionStack()).operations.length, 5)
+
+	const invalidSignature = { ...data, safeTransactionStacks: data.safeTransactionStacks?.map((stack) => ({ ...stack, transactions: stack.transactions.map((transaction) => ({ ...transaction, signatures: [{ signer: recipientAddress, signature }] })) })) }
+	const invalidReply = await importSimulationStack(simulator.ethereum, simulator.tokenPriceService, { method: 'popup_importSimulationStack', data: invalidSignature })
+	assert.equal(invalidReply.ok, false)
+	assert.deepEqual(await modules.getGnosisSafeTransactionStacks(), stacks)
+	const tampered = { ...data, safeTransactionStacks: data.safeTransactionStacks?.map((stack) => ({ ...stack, transactions: stack.transactions.map((transaction) => ({ ...transaction, safeTxHash: 1n })) })) }
+	const rejected = await importSimulationStack(simulator.ethereum, simulator.tokenPriceService, { method: 'popup_importSimulationStack', data: tampered })
+	assert.equal(rejected.ok, false)
+	assert.deepEqual(await modules.getGnosisSafeTransactionStacks(), stacks)
+})
+
+
+test('whole stack import retires a recipient SAFE stack whose final nonce is behind the live contract', async () => {
+	const { importSimulationStack } = await import('../../app/ts/background/popupMessageHandlers.js')
+	const { InterceptorSimulationExport } = await import('../../app/ts/types/visualizer-types.js')
+	const stale = createGnosisSafeStackTransactionFixture({ nonce: 0n })
+	await modules.updateSafeTransactionStacks(() => [createGnosisSafeStackFixture([stale])])
+	await modules.updateInterceptorTransactionStack(() => ({ operations: [{ type: 'Transaction', preSimulationTransaction: { ...pendingTransaction.transactionToSimulate, signedTransaction, transactionIdentifier: stale.transactionIdentifier, safeTransaction: stale } }] }))
+	fakeGnosisSafeContract.nonce = 2n
+	const incoming = createGnosisSafeStackTransactionFixture({ nonce: 2n, transactionIdentifier: 71n })
+	const data = InterceptorSimulationExport.parse(InterceptorSimulationExport.serialize({
+		name: 'Interceptor Simulation Export', version: '1.0.0',
+		eth_simulateV1: { method: 'eth_simulateV1', params: [{ blockStateCalls: [], traceTransfers: true, validation: true }, 'latest'] },
+		safeTransactionStacks: [createGnosisSafeStackFixture([incoming])],
+		interceptorSimulateStack: { operations: [{ type: 'Transaction', preSimulationTransaction: {
+			...pendingTransaction.transactionToSimulate, signedTransaction: { ...signedTransaction, type: '1559', maxFeePerGas: 0n, maxPriorityFeePerGas: 0n, accessList: [], r: 0n, s: 0n, yParity: 'even' }, safeTransaction: incoming,
+		} }] },
+	}))
+	const reply = await importSimulationStack(simulator.ethereum, simulator.tokenPriceService, { method: 'popup_importSimulationStack', data })
+	assert.equal(reply.ok, true, JSON.stringify(reply))
+	const stack = (await modules.getGnosisSafeTransactionStacks())[0]
+	assert.equal(stack?.baseNonce, 2n)
+	assert.deepEqual(stack?.transactions.map((transaction) => transaction.safeTxHash), [incoming.safeTxHash])
+	const operations = (await modules.getInterceptorTransactionStack()).operations
+	assert.equal(operations.length, 1)
+	const operation = operations[0]
+	if (operation?.type !== 'Transaction') throw new Error('Missing imported SAFE operation')
+	assert.equal(operation.preSimulationTransaction.safeTransaction?.safeTxHash, incoming.safeTxHash)
+	assert.equal(operation.preSimulationTransaction.transactionIdentifier, stack?.transactions[0]?.transactionIdentifier)
+})
