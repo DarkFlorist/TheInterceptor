@@ -18,7 +18,7 @@ export function ImportedSafeProposalsReview({ review }: { review: ImportedSafePr
 				<p style = 'overflow-wrap: anywhere'>Calldata: { dataStringWith0xStart(transaction.safeTx.message.data) }</p>
 				<p style = 'overflow-wrap: anywhere'>SAFE transaction hash: { bytes32String(transaction.safeTxHash) }</p>
 				<GnosisSafeProposalDetails safeTx = { transaction.safeTx } messageReview = { undefined }/>
-				<details><summary>Full signing data</summary><pre style = 'white-space: pre-wrap; overflow-wrap: anywhere'>{ JSON.stringify(GnosisSafeTx.serialize(transaction.safeTx), undefined, 2) }</pre></details>
+				<details><summary class = 'paragraph'>Full signing data</summary><pre style = 'white-space: pre-wrap; overflow-wrap: anywhere'>{ JSON.stringify(GnosisSafeTx.serialize(transaction.safeTx), undefined, 2) }</pre></details>
 			</article>) }
 		</div>) }
 	</section>

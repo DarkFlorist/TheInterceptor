@@ -119,10 +119,10 @@ export function ImportSimulationStack(param: ImportSimulationStackParam) {
 						</div>
 					</div>
 				</div>
-				{ currentReview.value === undefined ? <></> : <div style = 'padding: 10px'>
+				{ currentReview.value === undefined ? <></> : <div class = 'card' style = 'margin: 10px'><div class = 'card-content paragraph'>
 					<ImportedSafeProposalsReview review = { currentReview.value }/>
 					<label><input type = 'checkbox' checked = { acknowledgedReview.value } disabled = { isImporting.value } onChange = { (event) => { acknowledgedReview.value = event.currentTarget.checked } }/> I want to add these proposals to my local stack for optimistic simulation and review.</label>
-				</div> }
+				</div></div> }
 				<div style = 'padding-left: 10px; padding-right: 10px; margin-bottom: 10px; min-height: 80px'>
 					{ errorString.value !== undefined ? <Notice text = { errorString.value } /> : importError.value !== undefined ? <Notice text = { importError.value } /> : <></> }
 				</div>
