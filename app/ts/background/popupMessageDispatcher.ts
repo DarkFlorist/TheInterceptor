@@ -6,7 +6,7 @@ import { getSimulationStackTargetHash } from '../utils/simulationStackTargets.js
 import { setLatestUnexpectedError } from './storageVariables.js'
 import { bumpPopupRefreshGeneration } from './popupRefreshGeneration.js'
 import { changeChainDialog, changePage, changePreSimulationBlockTimeManipulation, confirmDialog, fetchSimulationStackRequestConfirmation, forceSetGasLimitForTransaction, importGnosisSafeStack, importSimulationStack, openNewTab, openWebPage, popupReadyAndListening, refreshHomeData, refreshPopupConfirmTransactionMetadata, refreshPopupConfirmTransactionSimulation, removeTransactionOrSignedMessage, reportUnexpectedErrorInWindow, requestAccountsFromSigner, requestActiveAddresses, requestCompleteVisualizedSimulation, requestHomePageBootstrap, requestInterceptorSimulationInput, requestLatestUnexpectedError, requestMakeMeRichList, requestNewHomeData, requestGnosisSafeStackExport, requestSimulationMetadata, requestSimulationMode, setGnosisSafeSimulationSigner, setTransactionOrMessageBlockTimeManipulator, simulateGnosisSafeTransactionOnPass, simulateGovernanceContractExecutionOnPass, watchAssetDialog } from './popupMessageHandlers.js'
-import { popupSnapshotMessageHandler, popupMessageHandler, type PopupMessageDispatcherContext, type PopupMessageHandlerMap } from './popupMessageHandlerRegistry.js'
+import { popupAuthorizedSnapshotMessageHandler, popupSnapshotMessageHandler, popupMessageHandler, type PopupMessageDispatcherContext, type PopupMessageHandlerMap } from './popupMessageHandlerRegistry.js'
 import { addressBookPopupMessageHandlers } from './popupMessageHandlerRegistries/addressBook.js'
 import { settingsPopupMessageHandlers } from './popupMessageHandlerRegistries/settings.js'
 import { gnosisSafePopupMessageHandlers } from './popupMessageHandlerRegistries/gnosisSafe.js'
@@ -89,9 +89,9 @@ const popupMessageHandlers = {
 		const { ethereum } = context.services
 		return await requestInterceptorSimulationInput(ethereum)
 	}),
-	popup_importSimulationStack: popupSnapshotMessageHandler('popup_importSimulationStack', async (context, request) => {
+	popup_importSimulationStack: popupAuthorizedSnapshotMessageHandler('popup_importSimulationStack', async (context, request, callerIdentity) => {
 		const { ethereum, tokenPriceService } = context.services
-		return await importSimulationStack(ethereum, tokenPriceService, request)
+		return await importSimulationStack(ethereum, tokenPriceService, request, callerIdentity)
 	}),
 	popup_requestSafeStackExport: popupSnapshotMessageHandler('popup_requestSafeStackExport', async (context) => {
 		const { ethereum } = context.services
@@ -118,6 +118,6 @@ const popupMessageHandlers = {
 	...websiteAccessPopupMessageHandlers,
 } satisfies PopupMessageHandlerMap
 
-export async function dispatchPopupMessage(context: PopupMessageDispatcherContext, request: PopupMessage): Promise<PopupReplyOption | void> {
-	return await popupMessageHandlers[request.method](context, request)
+export async function dispatchPopupMessage(context: PopupMessageDispatcherContext, request: PopupMessage, callerIdentity?: string): Promise<PopupReplyOption | void> {
+	return await popupMessageHandlers[request.method](context, request, callerIdentity)
 }

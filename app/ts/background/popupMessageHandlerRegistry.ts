@@ -1,5 +1,6 @@
 import type { SimulationServices, SimulationServicesOwner } from '../simulation/serviceLifecycle.js'
 import type { PopupMessage, Settings } from '../types/interceptor-messages.js'
+import type { RestrictedPopupMessageMethod } from '../types/popupMessageProtocol.js'
 import type { PopupReplyOption } from '../types/interceptor-reply-messages.js'
 import type { WebsiteTabConnections } from '../types/user-interface-types.js'
 import { createMethodHandlerFor } from '../utils/methodHandlers.js'
@@ -15,7 +16,7 @@ export type PopupMessageDispatcherContext = {
 	resetSimulationState: () => Promise<void>
 }
 
-export type PopupMessageHandler = (context: PopupMessageDispatcherContext, request: PopupMessage) => Promise<PopupReplyOption | void>
+export type PopupMessageHandler = (context: PopupMessageDispatcherContext, request: PopupMessage, callerIdentity?: string) => Promise<PopupReplyOption | void>
 export type PopupMessageHandlerMap = Record<PopupMessage['method'], PopupMessageHandler>
 export const popupMessageHandler = createMethodHandlerFor<PopupMessage, PopupMessageDispatcherContext, Promise<PopupReplyOption | void>>()
 
@@ -32,4 +33,12 @@ export function popupSnapshotMessageHandler<Method extends PopupMessage['method'
 		const { simulationServicesOwner, resetSimulationState: _resetSimulationState, ...executionContext } = context
 		return await handler({ ...executionContext, services: simulationServicesOwner.getCurrent() }, request)
 	})
+}
+
+// Only restricted handlers opt into caller identity; ordinary snapshot handlers never receive it in their context.
+export function popupAuthorizedSnapshotMessageHandler<Method extends RestrictedPopupMessageMethod>(
+	method: Method,
+	handler: (context: PopupSnapshotContext, request: Extract<PopupMessage, { readonly method: Method }>, callerIdentity: string | undefined) => Promise<PopupReplyOption | void>,
+): PopupMessageHandler {
+	return async (context, request, callerIdentity) => await popupSnapshotMessageHandler(method, async (snapshot, parsedRequest) => await handler(snapshot, parsedRequest, callerIdentity))(context, request)
 }

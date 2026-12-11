@@ -16,7 +16,7 @@ import type { EditEnsNamedHashCallBack } from '../components/subcomponents/ens.j
 import { EnrichedEthereumEventWithMetadata, EnrichedEthereumInputData } from './EnrichedEthereumData.js'
 import type { ReadonlySignal } from '@preact/signals'
 import { DecodedError, ErrorWithCodeAndOptionalData, TransactionCreationError } from './error.js'
-import { GnosisSafeStackTransaction } from './gnosisSafeTypes.js'
+import { GnosisSafeTransactionStacks, GnosisSafeStackTransaction } from './gnosisSafeTypes.js'
 
 export type TokenBalancesAfter = funtypes.Static<typeof TokenBalancesAfter>
 export const TokenBalancesAfter = funtypes.ReadonlyArray(funtypes.ReadonlyObject({
@@ -604,4 +604,6 @@ export const InterceptorSimulationExport = funtypes.ReadonlyObject({
 	version: funtypes.Literal('1.0.0'),
 	eth_simulateV1: EthSimulateV1Params,
 	interceptorSimulateStack: InterceptorTransactionStack,
-})
+}).And(funtypes.ReadonlyPartial({
+	safeTransactionStacks: GnosisSafeTransactionStacks,
+}))

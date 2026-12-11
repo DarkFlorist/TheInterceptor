@@ -1,3 +1,4 @@
+import { mergeValidatedGnosisSafeStacks } from '../../app/ts/gnosisSafe/gnosisSafeStackImport.js'
 import * as assert from 'assert'
 import { describe, test } from 'bun:test'
 import { DEFAULT_BLOCK_MANIPULATION } from '../../app/ts/config/defaults.js'
@@ -6,7 +7,7 @@ import { reconcileGnosisSafeTransactionStack } from '../../app/ts/gnosisSafe/gno
 import { mockSignTransaction } from '../../app/ts/simulation/services/simulationTransactionSigning.js'
 import type { InterceptorTransactionStack, PreSimulationTransaction } from '../../app/ts/types/visualizer-types.js'
 import { getGnosisSafeTxHash } from '../../app/ts/utils/eip712.js'
-import { getOperationsForActiveStackContext, getGnosisSafeStackContext, SIMULATION_STACK_CONTEXT } from '../../app/ts/utils/activeStackContext.js'
+import { getOperationsForActiveStackContext, getOperationsForStackExport, getGnosisSafeStackContext, SIMULATION_STACK_CONTEXT } from '../../app/ts/utils/activeStackContext.js'
 
 const chainId = 1n
 const safeAddress = 0x1111111111111111111111111111111111111111n
@@ -92,6 +93,9 @@ describe('Gnosis Safe stack reconciliation', () => {
 			getOperationsForActiveStackContext(interceptorStack, getGnosisSafeStackContext(undefined, chainId)),
 			[],
 		)
+		const includedHashes = new Set([activeSafeTransaction.safeTransaction?.safeTxHash, otherSafeTransaction.safeTransaction?.safeTxHash].filter((hash): hash is bigint => hash !== undefined))
+		assert.deepEqual(getOperationsForStackExport(interceptorStack, includedHashes), interceptorStack.operations.slice(0, 4))
+		assert.deepEqual(getOperationsForStackExport(interceptorStack, new Set()), getOperationsForActiveStackContext(interceptorStack, SIMULATION_STACK_CONTEXT))
 	})
 
 	test('drops only the prefix whose nonces already executed', () => {
@@ -112,4 +116,20 @@ describe('Gnosis Safe stack reconciliation', () => {
 		assert.throws(() => reconcileGnosisSafeTransactionStack(stack, 3n), /precedes this stack's base nonce/u)
 		assert.throws(() => reconcileGnosisSafeTransactionStack(stack, 8n), /beyond this stack's final nonce/u)
 	})
+})
+
+
+test('a conflicting SAFE import produces no draft or review result, including when a later stack conflicts', () => {
+	const conflictingTx = createGnosisSafeTx(chainId, safeAddress, { to: destination, value: 999n, input: new Uint8Array() }, stack.baseNonce)
+	const conflict = { ...stack, transactions: [{ ...transaction(stack.baseNonce), safeTx: conflictingTx, safeTxHash: BigInt(getGnosisSafeTxHash(conflictingTx)) }] }
+	const newTx = createGnosisSafeTx(chainId, safeAddress + 1n, { to: destination, value: 1n, input: new Uint8Array() }, 0n)
+	const addition = { ...stack, safeAddress: safeAddress + 1n, baseNonce: 0n, transactions: [{ ...transaction(0n), safeTx: newTx, safeTxHash: BigInt(getGnosisSafeTxHash(newTx)) }] }
+	const state = { safeTransactionStacks: [stack], interceptorTransactionStack: { operations: [] } }
+	const before = structuredClone(state)
+	const policy = { kind: 'whole-stack' as const }
+	const importedConflict = { reconciledStack: conflict, safeState: { nonce: stack.baseNonce } }
+	for (const validated of [[importedConflict], [{ reconciledStack: addition, safeState: { nonce: 0n } }, importedConflict]]) {
+		assert.throws(() => mergeValidatedGnosisSafeStacks(state, validated, policy), /conflict with the local proposal stack/u)
+		assert.deepEqual(state, before)
+	}
 })

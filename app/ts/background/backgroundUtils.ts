@@ -1,3 +1,4 @@
+import { getExtensionPagePath, type HTMLFile } from '../utils/extensionPages.js'
 import { MessageToPopup, type MessageToPopupPayload, PopupMessage, type PopupReadyAndListeningPage, type Settings, WindowMessage } from '../types/interceptor-messages.js'
 import { type WebsiteSocket, checkAndThrowRuntimeLastError } from '../utils/requests.js'
 import { EthereumQuantity, serialize } from '../types/wire-types.js'
@@ -252,11 +253,8 @@ export function createInternalMessageListener(handler: (message: WindowMessage) 
 	}
 }
 
-type HTMLFile = 'popup' | 'addressBook' | 'changeChain' | 'watchAsset' | 'confirmTransaction' | 'interceptorAccess' | 'settingsView' | 'websiteAccess' | 'fetchSimulationStack' | 'simulationStack'
 export function getHtmlFile(file: HTMLFile) {
-	const manifest = browser.runtime.getManifest()
-	if (manifest.manifest_version === 2) return `/html/${ file }.html`
-	return `/html3/${ file }V3.html`
+	return getExtensionPagePath(file, browser.runtime.getManifest().manifest_version)
 }
 
 export async function setExtensionIcon(details: browser.action._SetIconDetails) {
@@ -328,4 +326,5 @@ export const getSocketFromPort = (port: browser.runtime.Port) => {
 }
 
 // MV2 ports may omit frameId; preserve their top-frame fallback consistently for ownership and eligibility.
-export const isTopFramePort = (port: browser.runtime.Port) => port.sender?.frameId === undefined || port.sender.frameId === 0
+export const isTopFrameSender = (sender: browser.runtime.MessageSender | undefined) => sender?.frameId === undefined || sender.frameId === 0
+export const isTopFramePort = (port: browser.runtime.Port) => isTopFrameSender(port.sender)

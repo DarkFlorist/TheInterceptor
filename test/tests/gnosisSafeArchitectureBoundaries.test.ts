@@ -112,8 +112,10 @@ test('every decision whether the node runs a transaction as an executed call goe
 })
 
 test('simulation stack import applies every imported-stack admission rule from one module', () => {
-	assert.match(popupMessageHandlersSource, /const admission = admitImportedSimulationStackOperations\(parsedRequest\.data\.interceptorSimulateStack\.operations\)/u)
-	assert.match(popupMessageHandlersSource, /\.\.\.prevStack\.operations, \.\.\.admission\.operations\]/u)
+	assert.match(popupMessageHandlersSource, /admission = await admitImportedSimulationStack\(ethereum, parsedRequest\.data\)/u)
+	assert.doesNotMatch(popupMessageHandlersSource, /validateImportedSafeProposals/u)
+	assert.match(popupMessageHandlersSource, /const importedOperations = prepareOperations\(admission\.operations\)\.operations/u)
+	assert.match(popupMessageHandlersSource, /\.\.\.prevStack\.operations, \.\.\.importedOperations\]/u)
 	assert.doesNotMatch(popupMessageHandlersSource, /preSimulationTransaction\.safeTransaction !== undefined|executeThroughSafe/u)
 	assert.doesNotMatch(safeTransactionConfirmationSource, /withoutImportedGnosisSafeExecutions/u)
 })
@@ -229,4 +231,11 @@ test('Gnosis Safe message approval encoding and review matching have domain owne
 	for (const source of [safeTransactionConfirmationSource, details]) assert.match(source, /matchesGnosisSafeMessageApproval\(/u)
 	assert.match(delegates, /decodeGnosisSafeMessageApproval\(/u)
 	for (const source of [policy, safeTransactionConfirmationSource, details]) assert.doesNotMatch(source, /GNOSIS_SAFE_SIGN_MESSAGE_ABI|getGnosisSafeMessageDigest/u)
+})
+
+
+test('whole-stack export delegates SAFE selection and rejection policy to the SAFE export layer', () => {
+	const exportHandler = popupMessageHandlersSource.slice(popupMessageHandlersSource.indexOf('export async function requestInterceptorSimulationInput'), popupMessageHandlersSource.indexOf('export async function importSimulationStack'))
+	assert.match(exportHandler, /selectGnosisSafeStacksForExport\(ethereumClientService, storedSafeStacks\)/u)
+	assert.doesNotMatch(exportHandler, /getGnosisSafeTransactionStacks|assertGnosisSafeStackImportLimits|assertUniqueGnosisSafeTransactionStacks/u)
 })

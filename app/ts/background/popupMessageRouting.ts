@@ -1,3 +1,4 @@
+import { authorizePopupMessage } from './popupMessageAuthorization.js'
 import { PopupMessage, type Settings } from '../types/interceptor-messages.js'
 import { PopupReplyOption } from '../types/interceptor-reply-messages.js'
 import type { WebsiteTabConnections } from '../types/user-interface-types.js'
@@ -17,6 +18,7 @@ export async function popupMessageHandler(
 	request: unknown,
 	settings: Settings,
 	publishRpcConnectionStatus: PublishRpcConnectionStatus,
+	sender?: browser.runtime.MessageSender,
 ) {
 	const maybeParsedRequest = PopupMessage.safeParse(request)
 	if (maybeParsedRequest.success === false) {
@@ -29,6 +31,8 @@ export async function popupMessageHandler(
 			}
 		}
 	}
+	const authorization = authorizePopupMessage(maybeParsedRequest.value.method, sender)
+	if (!authorization.authorized) return PopupReplyOption.serialize(authorization.reply)
 	try {
 		const requestReply = await dispatchPopupMessage({
 			websiteTabConnections,
@@ -38,7 +42,7 @@ export async function popupMessageHandler(
 			simulationAbortController,
 			confirmTransactionAbortController: getConfirmTransactionAbortController(),
 			resetSimulationState: async () => await resetSimulationStateFromConfig(simulationServicesOwner),
-		}, maybeParsedRequest.value)
+		}, maybeParsedRequest.value, authorization.callerIdentity)
 		if (requestReply === undefined) return undefined
 		return PopupReplyOption.serialize(requestReply)
 	} catch(error: unknown) {

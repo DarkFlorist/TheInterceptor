@@ -447,18 +447,31 @@ type TransactionState = {
 	readonly safeTransactionStacks: GnosisSafeTransactionStacks
 }
 
-export async function updateTransactionState(updateFunc: (previousState: TransactionState) => TransactionState): Promise<TransactionState> {
+async function readTransactionState(): Promise<TransactionState> {
+	return { interceptorTransactionStack: await getInterceptorTransactionStack(), safeTransactionStacks: await getGnosisSafeTransactionStacks() }
+}
+
+// Capture related stores under the same lock as proposal creation, import and removal.
+export const getTransactionStateSnapshot = async () => await transactionStateSemaphore.execute(readTransactionState)
+
+export async function updateTransactionStateWithResult<Result>(updateFunc: (previousState: TransactionState) => { readonly commit: false, readonly result: Result } | { readonly commit: true, readonly state: TransactionState, readonly result: Result }): Promise<Result> {
 	return await transactionStateSemaphore.execute(async () => {
-		const previousState = {
-			interceptorTransactionStack: await getInterceptorTransactionStack(),
-			safeTransactionStacks: await getGnosisSafeTransactionStacks(),
-		}
-		const updatedState = updateFunc(previousState)
+		const previousState = await readTransactionState()
+		const update = updateFunc(previousState)
+		if (!update.commit) return update.result
+		const updatedState = update.state
 		assertUniqueInterceptorTransactionIds(updatedState.interceptorTransactionStack)
 		await setLargeStateValues([
 			prepareLargeStateWrite('interceptorTransactionStack', InterceptorTransactionStack, updatedState.interceptorTransactionStack),
 			prepareLargeStateWrite('safeTransactionStacks', GnosisSafeTransactionStacks, updatedState.safeTransactionStacks),
 		])
-		return updatedState
+		return update.result
+	})
+}
+
+export async function updateTransactionState(updateFunc: (previousState: TransactionState) => TransactionState): Promise<TransactionState> {
+	return await updateTransactionStateWithResult((previous) => {
+		const state = updateFunc(previous)
+		return { commit: true, state, result: state }
 	})
 }
