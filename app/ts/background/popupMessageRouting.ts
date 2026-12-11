@@ -36,14 +36,13 @@ export async function popupMessageHandler(
 	try {
 		const requestReply = await dispatchPopupMessage({
 			websiteTabConnections,
-			callerIdentity: authorization.callerIdentity,
 			simulationServicesOwner,
 			settings,
 			publishRpcConnectionStatus,
 			simulationAbortController,
 			confirmTransactionAbortController: getConfirmTransactionAbortController(),
 			resetSimulationState: async () => await resetSimulationStateFromConfig(simulationServicesOwner),
-		}, maybeParsedRequest.value)
+		}, maybeParsedRequest.value, authorization.callerIdentity)
 		if (requestReply === undefined) return undefined
 		return PopupReplyOption.serialize(requestReply)
 	} catch(error: unknown) {

@@ -2,6 +2,7 @@ import { createDeferredValue, createPort, createTestSimulationServicesOwner } fr
 import { withSilencedConsole } from './consoleSilence.js'
 import * as assert from 'assert'
 import { beforeEach, describe, test } from 'bun:test'
+import { popupAuthorizedSnapshotMessageHandler, popupSnapshotMessageHandler } from '../../app/ts/background/popupMessageHandlerRegistry.js'
 import type { PopupMessageDispatcherContext } from '../../app/ts/background/popupMessageDispatcher.js'
 import type { Settings } from '../../app/ts/types/interceptor-messages.js'
 import { WebsiteAccessArray } from '../../app/ts/types/websiteAccessTypes.js'
@@ -199,6 +200,37 @@ beforeEach(() => {
 })
 
 describe('popup message dispatcher seams', () => {
+	test('only restricted snapshot handlers receive explicit caller identity', async () => {
+		const context = createDispatcherContext(async () => undefined)
+		const services = context.simulationServicesOwner.getCurrent()
+		const assertSnapshot = (snapshot: object) => {
+			assert.equal('callerIdentity' in snapshot, false)
+			assert.equal('simulationServicesOwner' in snapshot, false)
+			assert.equal('resetSimulationState' in snapshot, false)
+			assert.equal(Reflect.get(snapshot, 'services'), services)
+		}
+		const ordinary = popupSnapshotMessageHandler('popup_requestLatestUnexpectedError', async (snapshot) => assertSnapshot(snapshot))
+		await ordinary(context, { method: 'popup_requestLatestUnexpectedError' }, 'authenticated-page')
+		let receivedIdentity: string | undefined
+		const restricted = popupAuthorizedSnapshotMessageHandler('popup_importSimulationStack', async (snapshot, _request, callerIdentity) => {
+			assertSnapshot(snapshot)
+			receivedIdentity = callerIdentity
+		})
+		const request = {
+			method: 'popup_importSimulationStack',
+			data: {
+				name: 'Interceptor Simulation Export', version: '1.0.0',
+				eth_simulateV1: { method: 'eth_simulateV1', params: [{ blockStateCalls: [], traceTransfers: true, validation: true }, 'latest'] },
+				interceptorSimulateStack: { operations: [] },
+			},
+		} as const
+		await restricted(context, request, 'authenticated-page')
+		assert.equal(receivedIdentity, 'authenticated-page')
+		await restricted(context, request)
+		assert.equal(receivedIdentity, undefined)
+		await assert.rejects(restricted(context, { method: 'popup_requestLatestUnexpectedError' }, 'authenticated-page'), /received popup_requestLatestUnexpectedError/u)
+	})
+
 	test('refreshes manifest v3 content script exclusions after removing a disabled website', async () => {
 		storageState.websiteAccess = [disabledWebsiteAccess]
 
