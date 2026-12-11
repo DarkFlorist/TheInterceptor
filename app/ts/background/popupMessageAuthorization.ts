@@ -10,8 +10,8 @@ export function getPackagedPageOwner(sender: browser.runtime.MessageSender | und
 	const pageUrl = sender.url.split(/[?#]/u, 1)[0]
 	if (pageUrl !== expectedPageUrl) return undefined
 	const documentId = 'documentId' in sender && typeof sender.documentId === 'string' ? sender.documentId : undefined
-	// Firefox may omit document/tab identity for extension pages; the unguessable review token still owns each independent request.
-	return documentId === undefined ? `${ sender.tab?.id ?? 'extension-page' }:${ sender.frameId ?? 0 }:${ sender.url }` : `document:${ documentId }`
+	// Firefox may omit document/tab identity. Canonical page identity survives fragment navigation; the unguessable token still owns each independent request.
+	return documentId === undefined ? `${ sender.tab?.id ?? 'extension-page' }:${ sender.frameId ?? 0 }:${ pageUrl }` : `document:${ documentId }`
 }
 
 // The protocol owns per-method policy; routing applies this same gate without knowing individual methods.

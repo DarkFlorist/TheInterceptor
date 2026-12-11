@@ -91,3 +91,22 @@ test('protocol sender requirements drive a generic authorization gate on both ma
 		else Reflect.set(globalThis, 'browser', previousBrowser)
 	}
 })
+
+
+test('Firefox review consent survives fragment navigation without weakening document or page checks', () => {
+	const root = 'moz-extension://extension/'
+	const page = new URL(getExtensionPagePath('simulationStack', 2), root).href
+	const otherPage = new URL(getExtensionPagePath('settingsView', 2), root).href
+	const before = getPackagedPageOwner({ id: 'extension', url: `${ page }#proposal-7`, frameId: 0 }, 'extension', page)
+	const after = getPackagedPageOwner({ id: 'extension', url: page, frameId: 0 }, 'extension', page)
+	assert.ok(before)
+	assert.equal(after, before)
+	const review = createImportedSafeProposalReview(data, stacks, before)
+	assert.ok(consumeImportedSafeProposalReview(data, review.token, after))
+	assert.equal(getPackagedPageOwner({ id: 'extension', url: `${ otherPage }#proposal-7`, frameId: 0 }, 'extension', page), undefined)
+	const documentSender = { id: 'extension', url: page, frameId: 0, documentId: 'document-a' }
+	const firstDocument = getPackagedPageOwner(documentSender, 'extension', page)
+	const replacementSender = { ...documentSender, documentId: 'document-b' }
+	const nextDocument = getPackagedPageOwner(replacementSender, 'extension', page)
+	assert.notEqual(firstDocument, nextDocument)
+})
