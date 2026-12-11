@@ -125,7 +125,7 @@ describe('UI mutation completion', () => {
 				eth_simulateV1: { method: 'eth_simulateV1', params: [{ blockStateCalls: [], traceTransfers: true, validation: true }, 'latest'] },
 				interceptorSimulateStack: { operations: [{ type: 'Transaction', preSimulationTransaction: transaction }] },
 			} }))
-			assert.equal(reply.ok, true)
+			assert.equal(reply.state, 'committed')
 			await completesPromptly(started.promise)
 			assert.equal((await modules.getInterceptorTransactionStack()).operations.length, 1)
 			assert.equal((await modules.getPopupVisualisationState()).simulationResultState, 'invalid')

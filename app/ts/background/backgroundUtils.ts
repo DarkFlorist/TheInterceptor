@@ -326,4 +326,5 @@ export const getSocketFromPort = (port: browser.runtime.Port) => {
 }
 
 // MV2 ports may omit frameId; preserve their top-frame fallback consistently for ownership and eligibility.
-export const isTopFramePort = (port: browser.runtime.Port) => port.sender?.frameId === undefined || port.sender.frameId === 0
+export const isTopFrameSender = (sender: browser.runtime.MessageSender | undefined) => sender?.frameId === undefined || sender.frameId === 0
+export const isTopFramePort = (port: browser.runtime.Port) => isTopFrameSender(port.sender)

@@ -667,8 +667,8 @@ async function main() {
 			const untrustedImportTargetId = await createTargetPage(chrome.browserConnection, `chrome-extension://${ extensionId }/html3/settingsViewV3.html`)
 			const untrustedImportConnection = await connectTarget(chrome.browserDebugPort, untrustedImportTargetId)
 			try {
-				const rejected = await untrustedImportConnection.evaluate<{ state: string, ok: boolean, message?: string, review?: unknown }>(`browser.runtime.sendMessage({ method: 'popup_importSimulationStack', data: JSON.parse(${ JSON.stringify(sharedStackJson) }) })`)
-				if (rejected.state !== 'error' || rejected.ok || rejected.review !== undefined || rejected.message !== 'Import stacks from the extension stack page.') throw new Error('A non-stack document was allowed to import or start a SAFE review')
+				const rejected = await untrustedImportConnection.evaluate<{ state: string, message?: string, review?: unknown }>(`browser.runtime.sendMessage({ method: 'popup_importSimulationStack', data: JSON.parse(${ JSON.stringify(sharedStackJson) }) })`)
+				if (rejected.state !== 'error' || rejected.review !== undefined || rejected.message !== 'Import stacks from the extension stack page.') throw new Error('A non-stack document was allowed to import or start a SAFE review')
 			} finally {
 				untrustedImportConnection.close()
 				await closeTarget(chrome.browserConnection, untrustedImportTargetId)

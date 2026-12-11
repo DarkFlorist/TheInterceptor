@@ -354,7 +354,7 @@ describe('import simulation stack', () => {
 		const reply = await modules.importSimulationStack({} as never, {} as never, { method: 'popup_importSimulationStack', data: exportPayload })
 
 		assert.equal(reply.type, 'ImportSimulationStackReply')
-		assert.equal(reply.ok, false)
+		assert.equal(reply.state, 'error')
 		assert.match(reply.message, /quota/i)
 		assert.match(reply.message, /simulation stack/i)
 	})
@@ -369,7 +369,7 @@ describe('import simulation stack', () => {
 		const reply = await modules.importSimulationStack({} as never, {} as never, { method: 'popup_importSimulationStack', data: parsedExport })
 
 		assert.equal(reply.type, 'ImportSimulationStackReply')
-		assert.equal(reply.ok, false)
+		assert.equal(reply.state, 'error')
 		assert.match(reply.message, /Paste the full simulation stack export/u)
 		assert.equal('interceptorTransactionStack' in storageState, false)
 		assert.equal('safeTransactionStacks' in storageState, false)
@@ -457,7 +457,7 @@ describe('import simulation stack', () => {
 
 		const reply = await modules.importSimulationStack(expectedInfrastructureEthereum as never, {} as never, { method: 'popup_importSimulationStack', data: parsedExport })
 
-		assert.equal(reply.ok, true)
+		assert.equal(reply.state, 'committed')
 		const [observedOperation, importedOperation] = InterceptorTransactionStack.parse(storageState.interceptorTransactionStack).operations
 		if (observedOperation?.type !== 'Message' || importedOperation?.type !== 'Message') throw new Error('Expected the observed and the imported message operations')
 		assert.equal(observedOperation.signedMessageTransaction.requestOrigin, 'https://example.com')
@@ -483,7 +483,7 @@ describe('import simulation stack', () => {
 				interceptorSimulateStack: { operations: [{ ...message, signedMessageTransaction: declaredMessage }] },
 			}))
 			const reply = await modules.importSimulationStack(expectedInfrastructureEthereum as never, {} as never, { method: 'popup_importSimulationStack', data: parsedExport })
-			assert.equal(reply.ok, true)
+			assert.equal(reply.state, 'committed')
 			const [operation] = InterceptorTransactionStack.parse(storageState.interceptorTransactionStack).operations
 			if (operation?.type !== 'Message') throw new Error('Expected imported message')
 			assert.equal(operation.signedMessageTransaction.fakeSignedFor, signer)
@@ -516,7 +516,7 @@ describe('import simulation stack', () => {
 		const reply = await modules.importSimulationStack(expectedInfrastructureEthereum as never, {} as never, { method: 'popup_importSimulationStack', data: parsedExport })
 
 		assert.equal(reply.type, 'ImportSimulationStackReply')
-		assert.equal(reply.ok, true)
+		assert.equal(reply.state, 'committed')
 		const storedStack = InterceptorTransactionStack.parse(storageState.interceptorTransactionStack)
 		const [operation] = storedStack.operations
 		if (operation === undefined || operation.type !== 'Transaction') throw new Error('Expected imported transaction operation')
@@ -547,7 +547,7 @@ describe('import simulation stack', () => {
 			const parsed = ImportSimulationStack.safeParse(message)
 			if (!parsed.success) return undefined
 			requests.push(parsed.value)
-			if (parsed.value.reviewToken !== undefined) return { type: 'ImportSimulationStackReply', state: 'committed', ok: true }
+			if (parsed.value.reviewToken !== undefined) return { type: 'ImportSimulationStackReply', state: 'committed' }
 			return ImportSimulationStackReply.serialize({ type: 'ImportSimulationStackReply', state: 'review-required', message: 'Review required', review: { token: 'background-review-token', stacks: [{ chainId: 1n, safeAddress: proposal.safeTx.domain.verifyingContract, safeVersion: '1.4.1', baseNonce: 0n, threshold: 2n, transactions: [proposal] }] } })
 		}
 		try {
@@ -594,7 +594,7 @@ describe('import simulation stack', () => {
 		resetEnvironment()
 		const dom = installDomMock()
 		let closeCount = 0
-		runtimeSendMessage = async () => ({ type: 'ImportSimulationStackReply', state: 'error', ok: false, message: 'Quota exceeded while saving the imported stack.' })
+		runtimeSendMessage = async () => ({ type: 'ImportSimulationStackReply', state: 'error', message: 'Quota exceeded while saving the imported stack.' })
 
 		await act(() => {
 			render(h(modules.ImportSimulationStack, {
@@ -653,7 +653,7 @@ describe('import simulation stack', () => {
 		assert.equal(closeCount, 0)
 
 		await act(async () => {
-			deferredReply.resolve({ type: 'ImportSimulationStackReply', state: 'committed', ok: true })
+			deferredReply.resolve({ type: 'ImportSimulationStackReply', state: 'committed' })
 			await deferredReply.promise
 			await settleAsyncUpdates()
 		})
@@ -693,7 +693,7 @@ describe('import simulation stack', () => {
 		resetEnvironment()
 		const dom = installDomMock()
 		let closeCount = 0
-		runtimeSendMessage = async () => ({ type: 'ImportSimulationStackReply', state: 'committed', ok: true })
+		runtimeSendMessage = async () => ({ type: 'ImportSimulationStackReply', state: 'committed' })
 
 		await act(() => {
 			render(h(modules.ImportSimulationStack, {

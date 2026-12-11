@@ -83,7 +83,7 @@ test('protocol sender requirements drive a generic authorization gate on both ma
 			const denied = authorizePopupMessage('popup_importSimulationStack', { ...sender, url: new URL(getExtensionPagePath('popup', manifestVersion), root).href })
 			assert.equal(denied.authorized, false)
 			if (denied.authorized) throw new Error('Expected privileged import rejection')
-			assert.deepEqual(denied.reply, { type: 'ImportSimulationStackReply', state: 'error', ok: false, message: 'Import stacks from the extension stack page.' })
+			assert.deepEqual(denied.reply, { type: 'ImportSimulationStackReply', state: 'error', message: 'Import stacks from the extension stack page.' })
 			assert.deepEqual(authorizePopupMessage('popup_requestSettings', undefined), { authorized: true, callerIdentity: undefined })
 		}
 	} finally {
