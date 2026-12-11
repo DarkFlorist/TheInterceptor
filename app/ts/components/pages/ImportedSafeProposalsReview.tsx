@@ -4,21 +4,34 @@ import { addressString, bigintToDecimalString, bytes32String, dataStringWith0xSt
 import { GnosisSafeProposalDetails } from './GnosisSafeProposalDetails.js'
 
 export function ImportedSafeProposalsReview({ review }: { review: ImportedSafeProposalReview }) {
-	return <section aria-label = 'Review imported SAFE proposals'>
-		<h2>Review imported SAFE proposals</h2>
-		<p>These proposals were created elsewhere and may already carry enough owner signatures to execute. Importing them adds them to your local stack for optimistic simulation, assuming they execute in nonce order. It does not sign, execute, or approve them on-chain.</p>
-		<p>Inspect the proposals below, then review their simulation results in the SAFE stack before co-signing with your signer wallet.</p>
-		{ review.stacks.map((stack) => <div key = { `${ stack.chainId }:${ stack.safeAddress }` }>
-			<p>SAFE: { addressString(stack.safeAddress) } · Chain: { stack.chainId.toString() } · Version: { stack.safeVersion }</p>
-			{ stack.transactions.map((transaction) => <article key = { transaction.safeTxHash.toString() } class = 'textbox'>
-				<p>Nonce: { transaction.safeTx.message.nonce.toString() } · Valid owner signatures: { transaction.signatures.length } / { stack.threshold.toString() }</p>
-				<p>Operation: { transaction.safeTx.message.operation === 1n ? 'Delegate call (code runs in the SAFE’s context)' : 'Call' }</p>
-				<p>To: { addressString(transaction.safeTx.message.to) }</p>
-				<p>Value: { bigintToDecimalString(transaction.safeTx.message.value, 18n) } ether</p>
-				<p style = 'overflow-wrap: anywhere'>Calldata: { dataStringWith0xStart(transaction.safeTx.message.data) }</p>
-				<p style = 'overflow-wrap: anywhere'>SAFE transaction hash: { bytes32String(transaction.safeTxHash) }</p>
+	const count = review.stacks.reduce((total, stack) => total + stack.transactions.length, 0)
+	return <section class = 'safe-import-review' aria-label = 'Review imported SAFE proposals'>
+		<div class = 'safe-import-review-intro'>
+			<h2>{ count } { count === 1 ? 'proposal' : 'proposals' } to add</h2>
+			<p>Importing does not sign or execute. Simulation assumes owner approval.</p>
+		</div>
+		{ review.stacks.map((stack) => <div class = 'safe-import-group' key = { `${ stack.chainId }:${ stack.safeAddress }` }>
+			<div class = 'safe-import-account'><span>SAFE · Chain { stack.chainId.toString() }</span><code>{ addressString(stack.safeAddress) }</code></div>
+			{ stack.transactions.map((transaction) => <article key = { transaction.safeTxHash.toString() } class = 'safe-import-proposal'>
+				<div class = 'safe-import-proposal-meta'>
+					<span>Nonce { transaction.safeTx.message.nonce.toString() } · { transaction.safeTx.message.operation === 1n ? 'Delegate call' : transaction.safeTx.message.data.length > 0 ? 'Contract call' : 'Call' }</span>
+					<span class = { transaction.signatures.length >= stack.threshold ? 'safe-import-ready' : '' }>{ transaction.signatures.length >= stack.threshold ? 'Enough signatures · ' : '' }{ transaction.signatures.length } / { stack.threshold.toString() } signatures</span>
+				</div>
+				{ transaction.safeTx.message.operation === 1n ? <p class = 'safe-import-warning'>Delegate call: code runs in this SAFE’s context.</p> : <></> }
+				<dl class = 'safe-import-fields'>
+					<div><dt>To</dt><dd><code>{ addressString(transaction.safeTx.message.to) }</code></dd></div>
+					<div><dt>Amount</dt><dd>{ bigintToDecimalString(transaction.safeTx.message.value, 18n) } ether</dd></div>
+				</dl>
 				<GnosisSafeProposalDetails safeTx = { transaction.safeTx } messageReview = { undefined }/>
-				<details><summary class = 'paragraph'>Full signing data</summary><pre style = 'white-space: pre-wrap; overflow-wrap: anywhere'>{ JSON.stringify(GnosisSafeTx.serialize(transaction.safeTx), undefined, 2) }</pre></details>
+				<details class = 'safe-import-technical'>
+					<summary class = 'paragraph'>Transaction data{ transaction.safeTx.message.data.length > 0 ? ` · ${ transaction.safeTx.message.data.length } bytes` : '' }</summary>
+					<dl class = 'safe-import-fields'>
+						<div><dt>Calldata</dt><dd><code>{ dataStringWith0xStart(transaction.safeTx.message.data) }</code></dd></div>
+						<div><dt>SAFE transaction hash</dt><dd><code>{ bytes32String(transaction.safeTxHash) }</code></dd></div>
+						<div><dt>SAFE version</dt><dd>{ stack.safeVersion }</dd></div>
+					</dl>
+					<details><summary class = 'paragraph'>Full signing data</summary><pre>{ JSON.stringify(GnosisSafeTx.serialize(transaction.safeTx), undefined, 2) }</pre></details>
+				</details>
 			</article>) }
 		</div>) }
 	</section>

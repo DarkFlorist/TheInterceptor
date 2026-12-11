@@ -688,8 +688,22 @@ async function main() {
 				})()`)
 				await waitForButtonEnabled(sharedStackConnection, '.modal-card-foot button', 10_000)
 				await clickButton(sharedStackConnection, '.modal-card-foot button')
-				await waitForText(sharedStackConnection, 'Review imported SAFE proposals')
-				await waitForText(sharedStackConnection, bytes32String(GNOSIS_SAFE_TX_HASH))
+				await waitForText(sharedStackConnection, 'Review SAFE proposals')
+				await waitForText(sharedStackConnection, addressString(DESTINATION_ADDRESS))
+				await sharedStackConnection.evaluate(`(() => {
+					if (document.querySelector('.simulation-stack-import-input') !== null) throw new Error('Review should replace the raw JSON editor')
+					const details = document.querySelector('.safe-import-technical')
+					const summary = details?.querySelector('summary')
+					if (!(details instanceof HTMLDetailsElement) || !(summary instanceof HTMLElement) || details.open) throw new Error('Technical data should start collapsed')
+					summary.click()
+					if (!details.open || !details.textContent?.includes(${ JSON.stringify(bytes32String(GNOSIS_SAFE_TX_HASH)) })) throw new Error('Technical data does not expose the canonical hash')
+					summary.click()
+				})()`)
+
+				await sharedStackConnection.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 900, deviceScaleFactor: 1, mobile: false })
+				const reviewFits = await sharedStackConnection.evaluate<boolean>(`(() => { const modal = document.querySelector('.modal-card'); const body = modal?.querySelector('.modal-card-body'); return modal instanceof HTMLElement && body instanceof HTMLElement && modal.getBoundingClientRect().width <= window.innerWidth && modal.scrollWidth <= modal.clientWidth + 1 && body.scrollWidth <= body.clientWidth + 1 })()`)
+				if (!reviewFits) throw new Error('SAFE review overflows a narrow viewport')
+				await sharedStackConnection.send('Emulation.clearDeviceMetricsOverride')
 				const reviewStateConnection = await connectTarget(chrome.browserDebugPort, workerTarget.id)
 				try {
 					const beforeConsent = GnosisSafeTransactionStacks.parse(await readExtensionLargeStateValue<unknown>(reviewStateConnection, 'safeTransactionStacks'))
@@ -704,7 +718,7 @@ async function main() {
 				await waitForButtonEnabled(sharedStackConnection, '.modal-card-foot button', 10_000)
 				await captureSharingScreenshot(sharedStackConnection, 'safe-sharing-review.png', '.modal-card')
 				await clickButton(sharedStackConnection, '.modal-card-foot button')
-				await waitForCondition(async () => await sharedStackConnection.evaluate<boolean>(`document.body.textContent?.includes('Import Interceptor Simulation Stack') === false`).catch(() => false), 30_000, 'reviewed whole-stack import to finish')
+				await waitForCondition(async () => await sharedStackConnection.evaluate<boolean>(`document.querySelector('.modal-card') === null`).catch(() => false), 30_000, 'reviewed whole-stack import to finish')
 			} finally {
 				sharedStackConnection.close()
 				await closeTarget(chrome.browserConnection, sharedStackTargetId)

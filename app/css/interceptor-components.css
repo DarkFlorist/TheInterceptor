@@ -1147,3 +1147,39 @@ fieldset label:has([type=radio]:checked):before {
 		padding-bottom: 0.25rem;
 	}
 }
+
+/* Imported SAFE review keeps decisions visible and technical payloads expandable. */
+.safe-import-modal { width: 720px; }
+.safe-import-input-summary, .safe-import-proposal-meta {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	flex-wrap: wrap;
+}
+.safe-import-input-summary { padding: 8px 20px; color: var(--subtitle-text-color); font-size: 13px; }
+.safe-import-review-intro h2 { font-size: 20px; font-weight: 600; margin-bottom: 6px; }
+.safe-import-review-intro p, .safe-import-account > span, .safe-import-proposal-meta { color: var(--subtitle-text-color); font-size: 13px; }
+.safe-import-group { margin-top: 20px; }
+.safe-import-account { display: grid; gap: 5px; margin-bottom: 12px; }
+.safe-import-review code { background: none; color: inherit; padding: 0; font-size: 12px; overflow-wrap: anywhere; }
+.safe-import-proposal { background: var(--card-bg-color); padding: 16px; border: 1px solid var(--layout-line-color); border-radius: 8px; margin-top: 10px; }
+.safe-import-proposal-meta { padding-bottom: 14px; border-bottom: 1px solid var(--layout-line-color); }
+.safe-import-fields { margin: 14px 0; }
+.safe-import-fields > div { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 12px; margin-top: 10px; }
+.safe-import-fields dt { color: var(--subtitle-text-color); font-size: 13px; }
+.safe-import-fields dd { margin: 0; overflow-wrap: anywhere; }
+.safe-import-technical { border-top: 1px solid var(--layout-line-color); padding-top: 12px; }
+.safe-import-technical > summary::before { content: '▸'; }
+.safe-import-technical[open] > summary::before { content: '▾'; }
+.safe-import-technical pre { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 10px; }
+.safe-import-warning, .safe-import-ready { color: var(--warning-color, #ffdd57); }
+.safe-import-warning { margin-top: 12px; }
+.safe-import-consent { display: flex; align-items: flex-start; gap: 10px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--layout-line-color); }
+.safe-import-consent input { margin-top: 3px; flex: none; }
+@media (max-width: 480px) {
+	.safe-import-fields > div { grid-template-columns: 1fr; gap: 4px; }
+}
+.safe-import-modal .modal-card-foot { display: flex; justify-content: flex-end; }
+
+.safe-import-technical summary:focus-visible { outline: 2px solid var(--text-color); outline-offset: 3px; border-radius: 3px; }

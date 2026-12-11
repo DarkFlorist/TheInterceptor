@@ -90,7 +90,7 @@ export function ImportSimulationStack(param: ImportSimulationStackParam) {
 
 	return ( <>
 		<div class = 'modal-background'> </div>
-		<div class = 'modal-card'>
+		<div class = { currentReview.value === undefined ? 'modal-card' : 'modal-card safe-import-modal' }>
 			<header class = 'modal-card-head card-header interceptor-modal-head window-header'>
 				<div class = 'card-header-icon unset-cursor'>
 					<span class = 'icon'>
@@ -98,14 +98,14 @@ export function ImportSimulationStack(param: ImportSimulationStackParam) {
 					</span>
 				</div>
 				<div class = 'card-header-title'>
-					<p class = 'paragraph'> { 'Import Interceptor Simulation Stack' } </p>
+					<p class = 'paragraph'> { currentReview.value === undefined ? 'Import Interceptor Simulation Stack' : 'Review SAFE proposals' } </p>
 				</div>
 				<button class = 'card-header-icon' aria-label = 'close' onClick = { param.close } disabled = { isImporting.value }>
 					<XMarkIcon />
 				</button>
 			</header>
 			<section class = 'modal-card-body'>
-				<div class = 'card' style = 'margin: 10px;'>
+				{ currentReview.value === undefined ? <div class = 'card' style = 'margin: 10px;'>
 					<div class = 'card-content'>
 						<div class = 'media'>
 							<div class = 'media-content' style = 'overflow-y: unset; overflow-x: unset;'>
@@ -118,17 +118,17 @@ export function ImportSimulationStack(param: ImportSimulationStackParam) {
 							</div>
 						</div>
 					</div>
-				</div>
+				</div> : <div class = 'safe-import-input-summary'><span>Stack ready to import</span><button class = 'btn btn--outline' type = 'button' disabled = { isImporting.value } onClick = { () => { review.value = undefined; acknowledgedReview.value = false } }>Edit input</button></div> }
 				{ currentReview.value === undefined ? <></> : <div class = 'card' style = 'margin: 10px'><div class = 'card-content paragraph'>
 					<ImportedSafeProposalsReview review = { currentReview.value }/>
-					<label><input type = 'checkbox' checked = { acknowledgedReview.value } disabled = { isImporting.value } onChange = { (event) => { acknowledgedReview.value = event.currentTarget.checked } }/> I want to add these proposals to my local stack for optimistic simulation and review.</label>
+					<label class = 'safe-import-consent'><input type = 'checkbox' checked = { acknowledgedReview.value } disabled = { isImporting.value } onChange = { (event) => { acknowledgedReview.value = event.currentTarget.checked } }/> Add these proposals for simulation and review.</label>
 				</div></div> }
-				<div style = 'padding-left: 10px; padding-right: 10px; margin-bottom: 10px; min-height: 80px'>
+				{ errorString.value === undefined && importError.value === undefined ? <></> : <div style = 'padding: 10px'>
 					{ errorString.value !== undefined ? <Notice text = { errorString.value } /> : importError.value !== undefined ? <Notice text = { importError.value } /> : <></> }
-				</div>
+				</div> }
 			</section>
 			<footer class = 'modal-card-foot window-footer' style = 'border-bottom-left-radius: unset; border-bottom-right-radius: unset; border-top: unset; padding: 10px;'>
-				<AsyncActionButton class = 'button is-success is-primary' state = { importRequestState.value.state } text = { currentReview.value === undefined ? 'Import' : 'Import proposals for review' } pendingText = 'Importing...' onClick = { importStack } disabled = { isSubmitButtonDisabled.value } />
+				<AsyncActionButton class = 'button is-success is-primary' state = { importRequestState.value.state } text = { currentReview.value === undefined ? 'Import' : 'Add to stack' } pendingText = 'Importing...' onClick = { importStack } disabled = { isSubmitButtonDisabled.value } />
 			</footer>
 		</div>
 	</> )
