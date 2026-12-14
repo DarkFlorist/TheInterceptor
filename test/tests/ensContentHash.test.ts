@@ -53,7 +53,7 @@ describe('ENS content hash decoding', () => {
 		assert.equal(decode('0xe50101701220' + '11'.repeat(32)), undefined)
 		// Swarm with a non-keccak multihash
 		assert.equal(decode('0xe40101fa011220' + '11'.repeat(32)), undefined)
-		// non-minimal varint protocol code
+		// `e3 81 00` is a non-minimal varint encoding of 0xe3 (minimal form is `e3 01`)
 		assert.equal(decode('0xe38100' + '0170122029f2d17be6139079dc48696d1f582a8530eb9805b561eda517e22a892c7e3f1f'), undefined)
 		// IPFS hash missing the CIDv1 version byte; the reference EIP-1577 decoder rejects this too
 		assert.equal(decode('0xe301701220857d2f2f826a037a278b8556b2811ec7eb61e6c459a080f16ea0d2eb03be4fa4'), undefined)

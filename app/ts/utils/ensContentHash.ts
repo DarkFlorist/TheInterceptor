@@ -142,7 +142,7 @@ export function decodeEnsContentHash(contentHash: Uint8Array): DecodedEnsContent
 			return withUri('ipfs', cid, `ipfs://${ cid }`)
 		}
 		case IPNS_NAMESPACE_CODE: {
-			// IPNS names are libp2p public keys, conventionally shown in base36 (`k51...`)
+			// IPNS names are libp2p public keys, conventionally shown in base36 (`k51...`). Legacy dag-pb IPNS records are deliberately rejected and fall back to raw bytes
 			if (parseCidV1(value)?.codec !== LIBP2P_KEY_CODEC) return undefined
 			const name = cidToBase36String(value)
 			return withUri('ipns', name, `ipns://${ name }`)
