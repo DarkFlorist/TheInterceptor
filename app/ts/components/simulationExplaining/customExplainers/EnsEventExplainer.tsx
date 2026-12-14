@@ -23,7 +23,7 @@ const EnsContentHash = ({ contentHash }: { contentHash: Uint8Array }) => {
 	const decoded = decodeEnsContentHash(contentHash)
 	if (decoded === undefined) return <div class = 'textbox' style = 'white-space: normal;'>
 		<p class = 'paragraph' style = 'color: var(--subtitle-text-color)'>{ rawContentHash }</p>
-		<p class = 'paragraph' style = 'color: var(--warning-color)'>Unknown protocol or malformed content hash (EIP-1577), showing raw bytes</p>
+		<p class = 'paragraph' style = 'color: var(--warning-color); word-break: normal; overflow-wrap: normal;'>Unknown protocol or malformed content hash (EIP-1577), showing raw bytes</p>
 	</div>
 	return <div class = 'textbox' style = 'white-space: normal;' title = { rawContentHash }>
 		<p class = 'paragraph' style = 'color: var(--subtitle-text-color); word-break: break-all;'>{ decoded.uri }</p>
