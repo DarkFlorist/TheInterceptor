@@ -1,9 +1,9 @@
 import { browserEvaluationFailureKind } from './browserEvaluationFailure.js'
-import type { BrowserSession } from './browserTypes.js'
+import type { BrowserPagePresence } from './browserTypes.js'
 
 type Value<Result> = { readonly kind: 'value', readonly value: Result }
 type NavigationPolicy = { readonly kind: 'navigation' }
-type PageClosePolicy = { readonly kind: 'page-close', readonly session: Pick<BrowserSession, 'pages'>, readonly pageId: string }
+type PageClosePolicy = { readonly kind: 'page-close', readonly session: BrowserPagePresence, readonly pageId: string }
 
 export function evaluateBrowserTask<Result>(evaluate: () => Promise<Result>, policy: NavigationPolicy): Promise<Value<Result> | { readonly kind: 'retry-navigation' }>
 export function evaluateBrowserTask<Result>(evaluate: () => Promise<Result>, policy: PageClosePolicy): Promise<Value<Result> | { readonly kind: 'closed' }>

@@ -5,7 +5,7 @@ import { evaluateBrowserTask } from './browserEvaluationTask.js'
 
 export { waitForBrowserCondition } from './browserHarnessUtils.js'
 export type { BrowserEngine, BrowserPage, BrowserSession, DocumentRoute } from './browserTypes.js'
-import type { BrowserEngine, BrowserPage, BrowserSession } from './browserTypes.js'
+import type { BrowserEngine, BrowserPage, BrowserPagePresence, BrowserSession } from './browserTypes.js'
 
 export function selectedBrowser() {
 	const value = process.argv.find((arg) => arg.startsWith('--browser='))?.slice('--browser='.length)
@@ -27,7 +27,7 @@ export async function waitForExtensionPage(session: BrowserSession, name: string
 	return page
 }
 
-export async function approveBrowserRequest(session: Pick<BrowserSession, 'pages'>, page: Pick<BrowserPage, 'id' | 'evaluate'>, selector: string) {
+export async function approveBrowserRequest(session: BrowserPagePresence, page: Pick<BrowserPage, 'id' | 'evaluate'>, selector: string) {
 	await waitForBrowserCondition(async () => {
 		// Popup metadata updates can disable the button between driver calls. Check and click in one page task so a disabled click cannot be mistaken for approval.
 		const result = await evaluateBrowserTask(() => page.evaluate<boolean>(`(() => {

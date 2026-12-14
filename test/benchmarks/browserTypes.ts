@@ -25,3 +25,6 @@ export type BrowserSession = {
 	routeResponses: (routes: readonly DocumentRoute[]) => Promise<void>
 	close: () => Promise<void>
 }
+
+// Confirmation drivers need page identity to verify closure, without requiring full navigation adapters.
+export type BrowserPagePresence = { readonly pages: () => Promise<readonly Pick<BrowserPage, 'id'>[]> }

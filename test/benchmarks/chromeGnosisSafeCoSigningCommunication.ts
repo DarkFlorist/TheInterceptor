@@ -1,3 +1,4 @@
+import { approveBrowserConfirmation } from './confirmationDriver.js'
 import { getGnosisSafeUiScreenshotSettings } from './gnosisSafeUiScreenshotSettings.js'
 import { createBrowserSimulationRpc, type JsonRpcRequest } from '../fixtures/browserSimulationRpc.js'
 import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
@@ -130,6 +131,16 @@ async function waitForButtonEnabled(connection: CdpConnection, selector: string,
 		const body = await connection.evaluate('document.body.textContent')
 		throw new Error(`Button ${ selector } did not become enabled: ${ body }`, { cause: error })
 	})
+}
+
+// Adapt the CDP harness to the same guarded confirmation driver used by the paired-browser tests.
+async function approveChromeConfirmation(browserConnection: CdpConnection, targetId: string, connection: CdpConnection, completed?: () => Promise<boolean>) {
+	const page = { id: targetId, evaluate: async <T>(expression: string) => await connection.evaluate<T>(expression) }
+	const session = { pages: async () => {
+		const { targetInfos } = await browserConnection.send<{ targetInfos: readonly { targetId: string }[] }>('Target.getTargets')
+		return targetInfos.map(({ targetId }) => ({ id: targetId }))
+	} }
+	return await approveBrowserConfirmation(session, page, CONFIRM_APPROVE_BUTTON_SELECTOR, completed)
 }
 
 async function clickButton(connection: CdpConnection, selector: string) {
@@ -499,7 +510,7 @@ async function main() {
 						await waitForButtonEnabled(connection, CONFIRM_APPROVE_BUTTON_SELECTOR, 30_000)
 						const text = await connection.evaluate<string>('document.body.textContent')
 						if (!text.includes(GNOSIS_SAFE_MESSAGE_TEXT) || !text.includes('publish this message')) throw new Error('Gnosis Safe message review did not disclose the text and publication')
-						await clickButton(connection, CONFIRM_APPROVE_BUTTON_SELECTOR)
+						await approveChromeConfirmation(chrome.browserConnection, confirmation.id, connection)
 					} finally {
 						connection.close()
 					}
@@ -559,7 +570,7 @@ async function main() {
 			const confirmConnection = await connectTarget(chrome.browserDebugPort, confirmTarget.id)
 			try {
 				await waitForButtonEnabled(confirmConnection, CONFIRM_APPROVE_BUTTON_SELECTOR, 30_000)
-				await clickButton(confirmConnection, CONFIRM_APPROVE_BUTTON_SELECTOR)
+				await approveChromeConfirmation(chrome.browserConnection, confirmTarget.id, confirmConnection)
 			} finally {
 				confirmConnection.close()
 			}
@@ -788,7 +799,7 @@ async function main() {
 			const sealwortConfirmConnection = await connectTarget(chrome.browserDebugPort, sealwortConfirmTarget.id)
 			try {
 				await waitForButtonEnabled(sealwortConfirmConnection, CONFIRM_APPROVE_BUTTON_SELECTOR, 30_000)
-				await clickButton(sealwortConfirmConnection, CONFIRM_APPROVE_BUTTON_SELECTOR)
+				await approveChromeConfirmation(chrome.browserConnection, sealwortConfirmTarget.id, sealwortConfirmConnection)
 			} finally {
 				sealwortConfirmConnection.close()
 			}
@@ -915,15 +926,15 @@ async function main() {
 				await clickButton(executionConnection, 'button[aria-label="Review SAFE execution"]')
 				const executionConfirm = await waitForTargetByUrl(chrome.browserDebugPort, `chrome-extension://${ extensionId }/html3/confirmTransactionV3.html`, 30_000)
 				const confirm = await connectTarget(chrome.browserDebugPort, executionConfirm.id)
+				const walletSubmissionCount = async () => await pageConnection.evaluate<number>(`globalThis.__fakeSafeSignerRequests.filter(request => request.method === 'eth_sendTransaction').length`)
 				try {
 					await waitForButtonEnabled(confirm, CONFIRM_APPROVE_BUTTON_SELECTOR, 30_000)
 					const beforeApproval = await pageConnection.evaluate<number>(`globalThis.__fakeSafeSignerRequests.filter(request => request.method === 'eth_sendTransaction').length`)
 					if (beforeApproval !== 0) throw new Error('Execution reached the wallet before Interceptor approval')
 					await pageConnection.evaluate(`sessionStorage.setItem('reject-safe-execution', 'true')`)
-					await clickButton(confirm, CONFIRM_APPROVE_BUTTON_SELECTOR)
-					await waitForCondition(async () => await pageConnection.evaluate<number>(`globalThis.__fakeSafeSignerRequests.filter(request => request.method === 'eth_sendTransaction').length`) === 1, 30_000, 'wallet rejection').catch(async (error: unknown) => { throw new Error(`Wallet execution failed before rejection. Confirmation: ${ await confirm.evaluate('document.body.textContent') }. Requests: ${ JSON.stringify(await pageConnection.evaluate('globalThis.__fakeSafeSignerRequests')) }`, { cause: error }) })
+					await approveChromeConfirmation(chrome.browserConnection, executionConfirm.id, confirm, async () => await walletSubmissionCount() === 1)
 					await waitForButtonEnabled(confirm, CONFIRM_APPROVE_BUTTON_SELECTOR, 30_000)
-					await clickButton(confirm, CONFIRM_APPROVE_BUTTON_SELECTOR)
+					await approveChromeConfirmation(chrome.browserConnection, executionConfirm.id, confirm, async () => await walletSubmissionCount() === 2)
 				} finally { confirm.close() }
 				await waitForText(executionConnection, 'Transaction submitted')
 				await waitForText(executionConnection, EXECUTION_TRANSACTION_HASH)
