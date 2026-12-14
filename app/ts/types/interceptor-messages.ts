@@ -1,9 +1,10 @@
+import { ImportSimulationStack } from './simulationStackRequests.js'
 import { PopupSettingsChangeStatus } from './popupSettingsProtocol.js'
 import { ModifyMakeMeRich, EnableSimulationMode, ChangeActiveChain, ChangeActiveAddress, SetRpcList, ImportSettingsReply } from './popupSettingsRequests.js'
 import * as funtypes from 'funtypes'
 import { PendingChainChangeConfirmationPromise, PendingFetchSimulationStackRequestPromise, PendingWatchAssetRequest, RpcConnectionStatus, TabIconDetails, TabState } from './user-interface-types.js'
 import { EthereumAddress, EthereumBlockHeaderWithTransactionHashes, EthereumBytes32, EthereumData, EthereumQuantity, EthereumSignedTransactionWithBlockData, NonHexBigInt, OptionalEthereumAddress } from './wire-types.js'
-import { ModifyAddressWindowState, CompleteVisualizedSimulation, BlockTimeManipulation, BlockTimeManipulationWithNoDelay, InterceptorSimulationExport } from './visualizer-types.js'
+import { ModifyAddressWindowState, CompleteVisualizedSimulation, BlockTimeManipulation, BlockTimeManipulationWithNoDelay } from './visualizer-types.js'
 import { UniqueRequestIdentifier, WebsiteSocket } from '../utils/requests.js'
 import { EthGetFeeHistoryResponse, EthGetLogsResponse, EthGetStorageAtParams, EthGetStorageAtResponse, EthSyncingResponse, EthTransactionReceiptResponse, GetBlockReturn, SendRawTransactionParams, SendTransactionParams, SimulationStackVersion, WalletAddEthereumChain } from './JsonRpc-types.js'
 import { AddressBookEntries, AddressBookEntry, ChainIdWithUniversal } from './addressBookTypes.js'
@@ -975,11 +976,7 @@ const FetchSimulationStackRequest = funtypes.ReadonlyObject({
 	data: PendingFetchSimulationStackRequestPromise,
 })
 
-export type ImportSimulationStack = funtypes.Static<typeof ImportSimulationStack>
-export const ImportSimulationStack = funtypes.ReadonlyObject({
-	method: funtypes.Literal('popup_importSimulationStack'),
-	data: InterceptorSimulationExport,
-})
+export { ImportSimulationStack } from './simulationStackRequests.js'
 
 const PopupInitiateExportSettings = funtypes.ReadonlyObject({
 	method: funtypes.Literal('popup_initiate_export_settings'),

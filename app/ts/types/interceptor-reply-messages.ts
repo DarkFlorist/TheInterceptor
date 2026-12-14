@@ -1,15 +1,16 @@
+import { ImportSimulationStack } from './simulationStackRequests.js'
 import { ModifyMakeMeRich, EnableSimulationMode, ChangeActiveChain, ChangeActiveAddress, SetRpcList } from './popupSettingsRequests.js'
 import type { popupSettingsOperations, DirectPopupSettingsMethod } from './popupSettingsProtocol.js'
 import * as funtypes from 'funtypes'
 import { AddressBookEntry, ChainIdWithUniversal } from '../types/addressBookTypes.js'
 import { PopupOrTabId } from './websiteAccessTypes.js'
-import { CompleteVisualizedSimulation, InterceptorSimulationExport, NamedTokenId } from './visualizer-types.js'
+import { CompleteVisualizedSimulation, NamedTokenId } from './visualizer-types.js'
 import { EthereumAddress, EthereumQuantity, EthereumTimestamp } from './wire-types.js'
 import { PopupPendingTransactionOrSignableMessage } from './accessRequest.js'
 import { RpcConnectionStatus } from './user-interface-types.js'
 import { SimulateExecutionReply as PopupSimulateExecutionReply } from './simulateExecutionReply.js'
 import { SimulateGnosisSafeTransaction as RequestSimulateGnosisSafeTransaction, SimulateGovernanceContractExecution as RequestSimulateGovernanceContractExecution } from './simulateExecutionRequests.js'
-import { GnosisSafeStackExport } from './gnosisSafeTypes.js'
+import { GnosisSafeTransactionStacks, GnosisSafeStackExport } from './gnosisSafeTypes.js'
 
 export type UnexpectedErrorOccured = funtypes.Static<typeof UnexpectedErrorOccured>
 export const UnexpectedErrorOccured = funtypes.ReadonlyObject({
@@ -69,17 +70,14 @@ const RequestInterceptorSimulationInputReply = funtypes.Union(
 	}),
 )
 
+export type ImportedSafeProposalReview = funtypes.Static<typeof ImportedSafeProposalReview>
+export const ImportedSafeProposalReview = funtypes.ReadonlyObject({ token: funtypes.String, stacks: GnosisSafeTransactionStacks })
+
 export type ImportSimulationStackReply = funtypes.Static<typeof ImportSimulationStackReply>
 export const ImportSimulationStackReply = funtypes.Union(
-	funtypes.ReadonlyObject({
-		type: funtypes.Literal('ImportSimulationStackReply'),
-		ok: funtypes.Literal(true),
-	}),
-	funtypes.ReadonlyObject({
-		type: funtypes.Literal('ImportSimulationStackReply'),
-		ok: funtypes.Literal(false),
-		message: funtypes.String,
-	}),
+	funtypes.ReadonlyObject({ type: funtypes.Literal('ImportSimulationStackReply'), state: funtypes.Literal('committed') }),
+	funtypes.ReadonlyObject({ type: funtypes.Literal('ImportSimulationStackReply'), state: funtypes.Literal('error'), message: funtypes.String }),
+	funtypes.ReadonlyObject({ type: funtypes.Literal('ImportSimulationStackReply'), state: funtypes.Literal('review-required'), message: funtypes.String, review: ImportedSafeProposalReview }),
 )
 
 export type AddOrModifyAddressBookEntryReply = funtypes.Static<typeof AddOrModifyAddressBookEntryReply>
@@ -359,7 +357,7 @@ export const PopupMessageReplyRequests = funtypes.Union(
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_requestSimulationMode') }),
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_requestLatestUnexpectedError') }),
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_requestInterceptorSimulationInput') }),
-	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_importSimulationStack'), data: InterceptorSimulationExport }),
+	ImportSimulationStack,
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_addOrModifyAddressBookEntry'), data: AddressBookEntry }),
 	ChangeActiveAddress,
 	EnableSimulationMode,

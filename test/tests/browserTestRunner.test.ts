@@ -46,3 +46,21 @@ test('a Firefox failure makes the paired run fail after Chrome succeeds', async 
 	}, async () => version)
 	assert.deepEqual(failures, [{ browser: 'Firefox MV2', step: 'test:browser:wallet-signing', exitCode: 2 }])
 })
+
+
+test('SAFE sharing runs with the Chrome build and its failure survives the Firefox checks', async () => {
+	let version = 0
+	let firefoxAttempted = false
+	const failures = await runBrowserTests(async (script) => {
+		if (script === 'setup-chrome') version = 3
+		if (script === 'setup-firefox') { version = 2; firefoxAttempted = true }
+		if (script === 'test:chrome-gnosis-safe-cosigning-communication') {
+			assert.equal(version, 3)
+			assert.equal(firefoxAttempted, false)
+			return 1
+		}
+		return 0
+	}, async () => version)
+	assert.equal(firefoxAttempted, true)
+	assert.deepEqual(failures, [{ browser: 'Chrome MV3', step: 'test:chrome-gnosis-safe-cosigning-communication', exitCode: 1 }])
+})
