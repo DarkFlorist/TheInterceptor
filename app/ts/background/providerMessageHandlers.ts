@@ -1,3 +1,4 @@
+import { completeSafeStackExecution } from './safeStackExecution.js'
 import { getRpcNetworkChange } from '../utils/rpcNetworkChange.js'
 import type { RpcNetwork } from '../types/rpc.js'
 import { ConnectedToSigner, SignerReply, WalletSwitchEthereumChainReply, WatchAssetSignerRequest } from '../types/interceptor-messages.js'
@@ -285,6 +286,10 @@ export async function signerReply(simulationServicesOwner: SimulationServicesOwn
 	if (socket === undefined) return doNotReply
 	return await runSignerStateOperation(websiteTabConnections, socket.tabId, async () => {
 		const { ethereum, tokenPriceService } = simulationServicesOwner.getCurrent()
+		if (params.forwardRequest.method === 'interceptor_safeExecution') {
+			await completeSafeStackExecution(getSignerCallbackToken(websiteTabConnections, port, params.signerProviderGeneration), params)
+			return { type: 'result' as const, method: 'signer_reply' as const, result: true }
+		}
 		if (params.forwardRequest.method === 'wallet_watchAsset') {
 			const context = WatchAssetSignerRequest.parse(params.forwardRequest.params)
 			if (context.uniqueRequestIdentifier.requestSocket.tabId !== socket.tabId || context.signerIdentity.tabId !== socket.tabId) return doNotReply

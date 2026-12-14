@@ -1183,3 +1183,19 @@ fieldset label:has([type=radio]:checked):before {
 .safe-import-modal .modal-card-foot { display: flex; justify-content: flex-end; }
 
 .safe-import-technical summary:focus-visible { outline: 2px solid var(--text-color); outline-offset: 3px; border-radius: 3px; }
+
+
+.safe-execution-modal { width: 720px; overflow-wrap: anywhere; }
+.safe-execution-modal .card-content { color: var(--text-color); }
+.safe-execution-modal p { margin-bottom: 12px; }
+.safe-execution-meta { color: var(--subtitle-text-color); font-size: 13px; }
+.safe-execution-modal select {
+	display: block;
+	width: 100%;
+	margin-top: 8px;
+	padding: 10px;
+	background: var(--bg-color);
+	color: var(--text-color);
+	border: 1px solid var(--layout-line-color);
+	border-radius: 6px;
+}

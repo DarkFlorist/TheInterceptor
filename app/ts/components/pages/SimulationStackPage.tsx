@@ -443,6 +443,7 @@ export function SimulationStackPage() {
 								addressMetaData = { addressMetaData }
 								highlightedStackTargetId = { highlightedStackTargetId }
 								showTimePicker = { simulationMode.value }
+								showSafeExecution = { safeStackMode.value }
 							/>
 							<SimulationSummary
 								simulationAndVisualisationResults = { simVisResults }

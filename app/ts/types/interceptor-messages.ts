@@ -1,3 +1,4 @@
+import { SafeExecutionCommand } from './safeStackExecution.js'
 import { ImportSimulationStack } from './simulationStackRequests.js'
 import { PopupSettingsChangeStatus } from './popupSettingsProtocol.js'
 import { ModifyMakeMeRich, EnableSimulationMode, ChangeActiveChain, ChangeActiveAddress, SetRpcList, ImportSettingsReply } from './popupSettingsRequests.js'
@@ -81,6 +82,7 @@ const ErrorReturn = funtypes.ReadonlyObject({
 })
 
 const InpageScriptSuccessCallBack = funtypes.Union(
+	funtypes.ReadonlyObject({ method: funtypes.Literal('request_safe_execution'), result: SafeExecutionCommand }),
 	funtypes.ReadonlyObject({ method: funtypes.Literal('request_signer_connection_status'), result: funtypes.ReadonlyTuple() }),
 	funtypes.ReadonlyObject({ method: funtypes.Literal('request_signer_chainId'), result: funtypes.ReadonlyTuple() }),
 	funtypes.ReadonlyObject({ method: funtypes.Literal('request_signer_to_wallet_switchEthereumChain'), result: EthereumQuantity, walletSwitchRequestId: funtypes.String }),

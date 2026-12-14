@@ -4556,3 +4556,36 @@ test('Gnosis Safe SDK settings belong to the page and survive background connect
 		assert.equal(proposalCount, 2)
 	})
 })
+
+
+test('stack execution never reports a simulated transaction hash as a wallet submission after a mode change', async () => {
+	let generation: number | undefined
+	let completion: unknown
+	const fake = createFakeWindow({ handleRequest: (request, reply) => {
+		if (request.method === 'connected_to_signer') {
+			const value = request.params?.[2]
+			if (typeof value === 'number') generation = value
+		}
+		if (request.method === 'eth_sendTransaction') {
+			// Simulate a mode change after dispatch but before normal transaction admission.
+			reply({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: request.method, result: '0x' + 'ab'.repeat(32) })
+			return true
+		}
+		if (request.method === 'signer_reply') {
+			completion = request.params?.[0]
+			reply({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: request.method, result: true })
+			return true
+		}
+		return false
+	} })
+	await withFakeInpageWindow(fake.fakeWindow, '../../app/inpage/ts/inpage.js?stack-execution-mode-race', async () => {
+		await waitFor(() => generation !== undefined && fake.backgroundSignerChainChanges.length > 0)
+		fake.sendBackgroundMessage({ interceptorApproved: true, type: 'result', method: 'request_safe_execution', result: {
+			executionId: 'attempt', signerProviderGeneration: generation, chainId: '0x1', executor: fake.signerAccounts[0], safeAddress: '0x' + '12'.repeat(20), safeTxHash: '0x' + '56'.repeat(32), data: '0x6a761202',
+		} })
+		await waitFor(() => completion !== undefined)
+		assert.ok(isRecord(completion) && completion.success === false && isRecord(completion.error))
+		assert.match(String(completion.error.message), /not submitted by the wallet/u)
+		assert.equal(fake.signerRequests.includes('eth_sendTransaction'), false)
+	})
+})

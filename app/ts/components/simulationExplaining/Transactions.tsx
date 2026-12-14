@@ -1,3 +1,4 @@
+import { ExecuteSafeTransaction } from '../subcomponents/ExecuteSafeTransaction.js'
 import type { BlockTimeManipulationWithNoDelay, MaybeSimulatedTransaction, ResolvedSimulationResults, SimulationAndVisualisationResults, TransactionVisualizationParameters } from '../../types/visualizer-types.js'
 import { SmallAddress } from '../subcomponents/address.js'
 import { authorizesExecutedCall, type NonSimulatedAndVisualizedTransaction, type PreSimulationTransaction, type SignedMessageTransaction } from '../../types/visualizer-types.js'
@@ -494,6 +495,7 @@ type TransactionOrMessageWithBlockTimeManipulatorParams = {
 	addressMetaData: ReadonlySignal<readonly AddressBookEntry[]>
 	blockTimeManipulation: BlockTimeManipulationWithNoDelay
 	showTimePicker?: boolean
+	showSafeExecution?: boolean
 	displayMode?: 'full' | 'titleOnly'
 	openSimulationStackAt?: (transactionOrMessageIdentifier: TransactionOrMessageIdentifier) => void
 	stackRowElementId?: string
@@ -561,7 +563,7 @@ function TransactionOrMessageTitleOnlyCard({
 	</div>
 }
 
-const TransactionOrMessageWithBlockTimeManipulator = ({ stackRow, renameAddressCallBack, editEnsNamedHashCallBack, removeTransactionOrSignedMessage, simulationAndVisualisationResults, activeAddress, addressMetaData, blockTimeManipulation, showTimePicker = true, displayMode = 'full', openSimulationStackAt, stackRowElementId, highlightStackRow = false }: TransactionOrMessageWithBlockTimeManipulatorParams) => {
+const TransactionOrMessageWithBlockTimeManipulator = ({ stackRow, renameAddressCallBack, editEnsNamedHashCallBack, removeTransactionOrSignedMessage, simulationAndVisualisationResults, activeAddress, addressMetaData, blockTimeManipulation, showTimePicker = true, showSafeExecution = false, displayMode = 'full', openSimulationStackAt, stackRowElementId, highlightStackRow = false }: TransactionOrMessageWithBlockTimeManipulatorParams) => {
 	const timeSelectorMode = useSignal<TimePickerMode>('No Delay')
 	const timeSelectorAbsoluteTime = useSignal<Date | undefined>(undefined)
 	const timeSelectorDeltaValue = useSignal<bigint>(12n)
@@ -683,6 +685,7 @@ const TransactionOrMessageWithBlockTimeManipulator = ({ stackRow, renameAddressC
 				/> }
 			</> }
 		</div>
+		{ showSafeExecution && stackRow.type === 'Transaction' && stackRow.preSimulationTransaction.safeTransaction !== undefined ? <ExecuteSafeTransaction transaction = { stackRow.preSimulationTransaction.safeTransaction } /> : <></> }
 		{ showTimePicker ? <div style = 'display: flex; justify-content: center; padding-top: 10px;'>
 			<TimePicker
 				startText = { 'Simulate delay' }
@@ -705,6 +708,7 @@ type TransactionsAndSignedMessagesParams = {
 	editEnsNamedHashCallBack: EditEnsNamedHashCallBack
 	addressMetaData: ReadonlySignal<readonly AddressBookEntry[]>
 	showTimePicker?: boolean
+	showSafeExecution?: boolean
 	displayMode?: 'full' | 'titleOnly'
 	openSimulationStackAt?: (transactionOrMessageIdentifier: TransactionOrMessageIdentifier) => void
 	highlightedStackTargetId?: ReadonlySignal<string | undefined>
@@ -749,6 +753,7 @@ export function SimulationStackRows(param: SimulationStackRowsParams) {
 						addressMetaData = { param.addressMetaData }
 						blockTimeManipulation = { transactionIndex === block.rows.length - 1 ? nextBlockManipulator : { type: 'No Delay' } as const }
 						showTimePicker = { param.showTimePicker !== false }
+						showSafeExecution = { param.showSafeExecution }
 						displayMode = { param.displayMode }
 						openSimulationStackAt = { param.openSimulationStackAt }
 						stackRowElementId = { stackRowElementId }

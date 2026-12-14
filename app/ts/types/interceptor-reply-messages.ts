@@ -1,3 +1,4 @@
+import { SafeExecutionRequest, SafeExecutionReply } from './safeStackExecution.js'
 import { ImportSimulationStack } from './simulationStackRequests.js'
 import { ModifyMakeMeRich, EnableSimulationMode, ChangeActiveChain, ChangeActiveAddress, SetRpcList } from './popupSettingsRequests.js'
 import type { popupSettingsOperations, DirectPopupSettingsMethod } from './popupSettingsProtocol.js'
@@ -286,6 +287,7 @@ type PopupSettingsRepliesMap = {
 }
 
 type PopupRequestsRepliesMap = PopupSettingsRepliesMap & {
+	popup_safeExecution: typeof SafeExecutionReply
 	popup_requestMakeMeRichData: typeof RequestMakeMeRichDataReply
 	popup_requestActiveAddresses: typeof RequestActiveAddressesReply
 	popup_requestSimulationMode: typeof RequestSimulationModeReply
@@ -309,6 +311,7 @@ type PopupRequestsRepliesMap = PopupSettingsRepliesMap & {
 }
 
 export const PopupRequestsReplies: PopupRequestsRepliesMap = {
+	popup_safeExecution: SafeExecutionReply,
 	popup_requestMakeMeRichData: RequestMakeMeRichDataReply,
 	popup_requestActiveAddresses: RequestActiveAddressesReply,
 	popup_requestSimulationMode: RequestSimulationModeReply,
@@ -347,6 +350,7 @@ export const RequestAbiAndNameFromBlockExplorer = funtypes.ReadonlyObject({
 }).asReadonly()
 
 export const PopupMessageReplyRequests = funtypes.Union(
+	SafeExecutionRequest,
 	RequestAbiAndNameFromBlockExplorer,
 	RequestIdentifyAddress,
 	RequestGnosisSafeContractState,
@@ -389,6 +393,7 @@ export type PopupRequests = funtypes.Static<typeof PopupMessageReplyRequests>
 export type PopupRequestsReplyReturn<Request extends PopupRequests> = Request['method'] extends keyof typeof PopupRequestsReplies ? funtypes.Static<(typeof PopupRequestsReplies)[Request['method']]> : undefined
 
 export type PopupReplyOption =
+	| funtypes.Static<typeof SafeExecutionReply>
 	| RequestMakeMeRichDataReply
 	| RequestActiveAddressesReply
 	| RequestSimulationModeReply
@@ -413,6 +418,7 @@ export type PopupReplyOption =
 	| undefined
 
 export const PopupReplyOption: funtypes.Codec<PopupReplyOption> = funtypes.Union(
+	SafeExecutionReply,
 	RequestMakeMeRichDataReply,
 	RequestActiveAddressesReply,
 	RequestSimulationModeReply,

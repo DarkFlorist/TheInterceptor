@@ -1,3 +1,4 @@
+import { constrainSafeStackExecutionRequest, parseSafeStackExecutionCommand } from '../../shared/ts/safeStackExecutionBridge.js'
 import { INTERCEPTOR_DIAGNOSTIC_REQUEST, INTERCEPTOR_BRIDGE_PORT_MESSAGE, INTERCEPTOR_BRIDGE_REQUEST_MESSAGE } from '../../shared/ts/bridgeWireProtocol.js'
 import { isAccountConnectionMethod } from '../../shared/ts/accountRequestMethods.js'
 const GNOSIS_SAFE_APPS_RESPONSE_VERSION = '9.1.0'
@@ -546,9 +547,15 @@ type ForwardedDiagnosticsRequestContext = {
 	readonly requestMethod?: string
 }
 
+type SafeStackExecutionAttempt = {
+	readonly command: ReturnType<typeof parseSafeStackExecutionCommand>
+	walletResult?: { readonly reply: unknown }
+}
+
 type OutstandingRequest = {
 	readonly future: InterceptorFuture<unknown>
 	readonly method: string
+	readonly safeExecution?: SafeStackExecutionAttempt
 	requestScopedProviderEventCallbacks?: (() => void)[]
 }
 
@@ -876,7 +883,7 @@ class InterceptorMessageListener {
 		window.postMessage({ type: INTERCEPTOR_BRIDGE_PORT_MESSAGE }, '*', [channel.port2])
 	}
 
-	private readonly sendMessageToBackgroundPage = async (messageMethodAndParams: MessageMethodAndParams) => {
+	private readonly sendMessageToBackgroundPage = async (messageMethodAndParams: MessageMethodAndParams, safeExecution?: SafeStackExecutionAttempt) => {
 		this.requestId++
 		const pendingRequestId = this.requestId
 		const replayOnDisconnect = messageMethodAndParams.internal !== true && messageMethodAndParams.method === 'eth_requestAccounts'
@@ -884,6 +891,7 @@ class InterceptorMessageListener {
 		this.outstandingRequests.set(pendingRequestId, {
 			future,
 			method: messageMethodAndParams.method,
+			safeExecution,
 			requestScopedProviderEventCallbacks: [],
 		})
 		try {
@@ -1566,6 +1574,37 @@ class InterceptorMessageListener {
 		await this.sendInternalMessageToBackgroundPage({ method: 'signer_reply', params: [signerReply] })
 	}
 
+	private readonly validateSafeExecutionWallet = async (command: ReturnType<typeof parseSafeStackExecutionCommand>) => {
+		if (this.signerProviderGeneration !== command.signerProviderGeneration) throw new EthereumJsonRpcError(METAMASK_ERROR_PROVIDER_DISCONNECTED, 'Wallet connection changed. Reconnect and try again.')
+		const chain = await this.requestFromCurrentSigner({ method: 'eth_chainId', params: [] })
+		const accounts = await this.requestFromCurrentSigner({ method: 'eth_accounts', params: [] })
+		if (this.signerProviderGeneration !== command.signerProviderGeneration || chain.type !== 'success' || accounts.type !== 'success'
+			|| typeof chain.reply !== 'string' || chain.reply.toLowerCase() !== command.chainId.toLowerCase()
+			|| !Array.isArray(accounts.reply) || typeof accounts.reply[0] !== 'string' || accounts.reply[0].toLowerCase() !== command.executor.toLowerCase()
+		) throw new EthereumJsonRpcError(METAMASK_ERROR_PROVIDER_DISCONNECTED, 'Wallet account or network changed. Review execution again.')
+	}
+
+	// Re-enter the normal confirmation pipeline; the command never calls the signer directly.
+	private readonly requestSafeStackExecution = async (value: unknown) => {
+		const command = parseSafeStackExecutionCommand(value)
+		const forwardRequest = {
+			type: 'forwardToSigner', replyWithSignersReply: true, method: 'interceptor_safeExecution', requestId: 0,
+			params: { executionId: command.executionId, target: { chainId: command.chainId, safeAddress: command.safeAddress, safeTxHash: command.safeTxHash } },
+		}
+		let outcome: { success: true, reply: unknown } | { success: false, error: { code: number, message: string, data?: unknown } }
+		try {
+			await this.validateSafeExecutionWallet(command)
+			const attempt: SafeStackExecutionAttempt = { command }
+			const reply = await this.sendMessageToBackgroundPage({ method: 'eth_sendTransaction', params: [{ from: command.safeAddress, to: command.safeAddress, data: command.data, value: '0x0' }] }, attempt)
+			const walletHash = attempt.walletResult?.reply
+			if (typeof walletHash !== 'string' || typeof reply !== 'string' || walletHash.toLowerCase() !== reply.toLowerCase()) throw new EthereumJsonRpcError(METAMASK_ERROR_PROVIDER_DISCONNECTED, 'Execution was not submitted by the wallet. Check signing mode and review execution again.')
+			outcome = { success: true, reply }
+		} catch (error) {
+			outcome = { success: false, error: this.normalizeSignerErrorForBackground(error) }
+		}
+		await this.sendInternalMessageToBackgroundPage({ method: 'signer_reply', params: [{ ...outcome, forwardRequest, signerProviderGeneration: command.signerProviderGeneration }] })
+	}
+
 	private readonly handleReplyRequest = async(replyRequest: InterceptedRequestForwardWithResult) => {
 		try {
 			if (replyRequest.subscription !== undefined) {
@@ -1654,6 +1693,7 @@ class InterceptorMessageListener {
 					if (typeof replyRequest.result !== 'string' || typeof replyRequest.walletSwitchRequestId !== 'string') throw new Error('Invalid wallet switch command')
 					return await this.requestChangeChainFromSigner(replyRequest.result, replyRequest.walletSwitchRequestId)
 				}
+				case 'request_safe_execution': return await this.requestSafeStackExecution(replyRequest.result)
 				case 'request_signer_to_wallet_watchAsset': return await this.requestWatchAssetFromSigner(replyRequest.result)
 				case 'request_signer_connection_status': return await this.connectToSigner(this.signerName)
 				case 'request_signer_chainId': return await this.requestChainIdFromSigner()
@@ -1766,7 +1806,17 @@ class InterceptorMessageListener {
 			if (this.signerWindowEthereumRequest === undefined) throw new Error('Interceptor is in wallet mode and should not forward to an external wallet')
 
 			const sendToSignerWithCatchError = async () => {
-				const outcome = await this.requestFromCurrentSigner({ method: forwardRequest.method, params: 'params' in forwardRequest ? forwardRequest.params : [] })
+				let params = 'params' in forwardRequest ? forwardRequest.params : []
+				if (pendingRequest.safeExecution !== undefined) {
+					try {
+						await this.validateSafeExecutionWallet(pendingRequest.safeExecution.command)
+						params = [constrainSafeStackExecutionRequest(forwardRequest, pendingRequest.safeExecution.command)]
+					} catch (error) {
+						return { success: false as const, forwardRequest, error: this.normalizeSignerErrorForBackground(error), signerProviderGeneration: this.signerProviderGeneration }
+					}
+				}
+				const outcome = await this.requestFromCurrentSigner({ method: forwardRequest.method, params })
+				if (pendingRequest.safeExecution !== undefined && outcome.type === 'success') pendingRequest.safeExecution.walletResult = { reply: outcome.reply }
 				if (outcome.type === 'success') return { success: true as const, forwardRequest, reply: outcome.reply, signerProviderGeneration: outcome.signerProviderGeneration }
 				if (outcome.type === 'error') return { success: false as const, forwardRequest, error: this.normalizeSignerErrorForBackground(outcome.error), signerProviderGeneration: outcome.signerProviderGeneration }
 				return {

@@ -1,3 +1,5 @@
+import { addressString } from '../utils/bigint.js'
+import type { GnosisSafeStackTransaction } from '../types/gnosisSafeTypes.js'
 import type { GnosisSafeContractState } from './gnosisSafeCore.js'
 import { assertInterceptorGnosisSafeTransactionPolicy, createGnosisSafeContractValidationFailure, createGnosisSafeTxFromMessage, recoverGnosisSafeSignatureOwner, GNOSIS_SAFE_TRANSACTION_CORE_FIELDS } from './gnosisSafeCore.js'
 import type { Hex } from '../utils/ethereumPrimitives.js'
@@ -135,4 +137,15 @@ export async function completeGnosisSafeExecutionWithConfiguredSigner(
 		execution.refundReceiver,
 		`0x${ completedSignatures }`,
 	]))
+}
+
+// Callers validate the proposal and its owners against the current contract before encoding.
+export function encodeGnosisSafeExecution(transaction: GnosisSafeStackTransaction) {
+	const message = transaction.safeTx.message
+	const signatures = [...transaction.signatures].sort((a, b) => a.signer < b.signer ? -1 : a.signer > b.signer ? 1 : 0).map(({ signature }) => signature.slice(2)).join('')
+	return encodeFunctionCall(GNOSIS_SAFE_EXECUTION_ABI, 'execTransaction', [
+		addressString(message.to), message.value, bytesToHex(message.data), message.operation,
+		message.safeTxGas, message.baseGas, message.gasPrice,
+		addressString(message.gasToken), addressString(message.refundReceiver), `0x${ signatures }`,
+	])
 }

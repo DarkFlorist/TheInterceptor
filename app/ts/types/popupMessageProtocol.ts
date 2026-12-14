@@ -12,6 +12,7 @@ type PopupMessageProtocolEntry = {
 
 // Wire names cannot be normalized without coordinating already-open extension pages. Mark historical spellings explicitly so new handlers do not copy those conventions.
 export const popupMessageProtocol = {
+	popup_safeExecution: { domain: 'safe', senderRequirement: { page: 'simulationStack' } },
 	popup_confirmDialog: { domain: 'confirmation' },
 	popup_changeActiveAddress: { domain: 'home' },
 	popup_modifyMakeMeRich: { domain: 'home' },

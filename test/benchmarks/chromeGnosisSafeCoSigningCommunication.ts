@@ -3,12 +3,13 @@ import { createBrowserSimulationRpc, type JsonRpcRequest } from '../fixtures/bro
 import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { GNOSIS_SAFE_EXECUTION_ABI } from '../../app/ts/gnosisSafe/gnosisSafeExecution.js'
 import { GNOSIS_SAFE_ABI, createGnosisSafeTx, gnosisSafeTxToTypedDataJson } from '../../app/ts/gnosisSafe/gnosisSafeCore.js'
 import { EIP712Message } from '../../app/ts/types/eip721.js'
 import { GnosisSafeStackExport, GnosisSafeTransactionStacks } from '../../app/ts/types/gnosisSafeTypes.js'
 import { InterceptorSimulationExport, InterceptorTransactionStack } from '../../app/ts/types/visualizer-types.js'
 import { serialize } from '../../app/ts/types/wire-types.js'
-import { encodeFunctionCall, encodeFunctionReturn } from '../../app/ts/utils/abiRuntime.js'
+import { decodeFunctionDataStrict, encodeFunctionCall, encodeFunctionReturn } from '../../app/ts/utils/abiRuntime.js'
 import { addressString, bytes32String, dataStringWith0xStart } from '../../app/ts/utils/bigint.js'
 import { getGnosisSafeTxHash } from '../../app/ts/utils/eip712.js'
 import { createGnosisSafeMessageTypedData, GNOSIS_SAFE_MESSAGE_ABI } from '../../app/ts/gnosisSafe/gnosisSafeMessage.js'
@@ -27,6 +28,9 @@ const GNOSIS_SAFE_SINGLETON_ADDRESS = 0x41675c099f32341bf84bfc5382af534df5c7461a
 const DESTINATION_ADDRESS = 0x9876543210987654321098765432109876543210n
 const OWNER_ACCOUNT = privateKeyToAccount('0xabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd')
 const OWNER_ADDRESS = BigInt(OWNER_ACCOUNT.address)
+const SECOND_OWNER_ACCOUNT = privateKeyToAccount('0x' + '12'.repeat(32))
+const SECOND_OWNER_ADDRESS = BigInt(SECOND_OWNER_ACCOUNT.address)
+const EXECUTION_TRANSACTION_HASH = bytes32String(0xabcdef123456n)
 const GNOSIS_SAFE_TX = createGnosisSafeTx(1n, GNOSIS_SAFE_ADDRESS, {
 	to: DESTINATION_ADDRESS,
 	value: 0n,
@@ -42,6 +46,7 @@ const GNOSIS_SAFE_MESSAGE_HASH = hashTypedData(GNOSIS_SAFE_MESSAGE_DATA)
 const GNOSIS_SAFE_MESSAGE_SIGNATURE = await OWNER_ACCOUNT.signTypedData(GNOSIS_SAFE_MESSAGE_DATA)
 const GNOSIS_SAFE_MESSAGE_SIGNER_DATA = JSON.stringify({ types: GNOSIS_SAFE_MESSAGE_DATA.types, primaryType: GNOSIS_SAFE_MESSAGE_DATA.primaryType, domain: GNOSIS_SAFE_MESSAGE_DATA.domain, message: GNOSIS_SAFE_MESSAGE_DATA.message })
 const GNOSIS_SAFE_SIGNATURE = await OWNER_ACCOUNT.signTypedData(EIP712Message.parse(GNOSIS_SAFE_TYPED_DATA))
+const SECOND_OWNER_SIGNATURE = await SECOND_OWNER_ACCOUNT.signTypedData(EIP712Message.parse(GNOSIS_SAFE_TYPED_DATA))
 const UNSIGNED_STACK = {
 	chainId: 1n,
 	safeAddress: GNOSIS_SAFE_ADDRESS,
@@ -163,6 +168,7 @@ async function setFileInput(connection: CdpConnection, selector: string, filePat
 }
 
 const { handleRpcRequest, safeStateReadCalls, safeCallResults } = createBrowserSimulationRpc({ safeAddress: GNOSIS_SAFE_ADDRESS, singletonAddress: GNOSIS_SAFE_SINGLETON_ADDRESS, ownerAddress: OWNER_ADDRESS, extraCallResults: [
+	[encodeFunctionCall(GNOSIS_SAFE_ABI, 'getOwners', []), encodeFunctionReturn(GNOSIS_SAFE_ABI, 'getOwners', [[addressString(OWNER_ADDRESS), addressString(SECOND_OWNER_ADDRESS)]])],
 	[encodeFunctionCall(GNOSIS_SAFE_MESSAGE_ABI, 'getMessageHash', [GNOSIS_SAFE_MESSAGE_DATA.message.message]), encodeFunctionReturn(GNOSIS_SAFE_MESSAGE_ABI, 'getMessageHash', [GNOSIS_SAFE_MESSAGE_HASH])],
 	[encodeFunctionCall(GNOSIS_SAFE_ABI, 'getTransactionHash', [
 		addressString(GNOSIS_SAFE_TX.message.to),
@@ -263,6 +269,9 @@ const fakeSignerPreload = `(() => {
 				case 'eth_chainId': return sessionStorage.getItem('fake-signer-block-chain') === 'true' ? new Promise(() => {}) : '0x1'
 				case 'eth_accounts': return authorized ? [${ JSON.stringify(addressString(OWNER_ADDRESS)) }] : []
 				case 'eth_requestAccounts': authorized = true; sessionStorage.setItem('fake-signer-authorized', 'true'); return [${ JSON.stringify(addressString(OWNER_ADDRESS)) }]
+				case 'eth_sendTransaction':
+					if (sessionStorage.getItem('reject-safe-execution') === 'true') { sessionStorage.removeItem('reject-safe-execution'); throw Object.assign(new Error('User rejected execution'), { code: 4001 }) }
+					return ${ JSON.stringify(EXECUTION_TRANSACTION_HASH) }
 				case 'eth_signTypedData_v4':
 					if (params?.[0]?.toLowerCase() !== ${ JSON.stringify(addressString(OWNER_ADDRESS).toLowerCase()) }) throw new Error('Unexpected Gnosis Safe signer account')
 					if (JSON.stringify(params?.[1]) !== ${ JSON.stringify(JSON.stringify(safeAppsMessage ? GNOSIS_SAFE_MESSAGE_SIGNER_DATA : GNOSIS_SAFE_TYPED_DATA)) }) throw new Error('Unexpected Gnosis Safe typed-data payload')
@@ -852,7 +861,87 @@ async function main() {
 			}
 			const mirrored = importedOperations.operations.find(operation => operation.type === 'Transaction' && operation.preSimulationTransaction.safeTransaction?.safeTxHash === GNOSIS_SAFE_TX_HASH)
 			if (importedOperations.operations.length !== 2 || !importedOperations.operations.some(operation => operation.type === 'Message' && operation.signedMessageTransaction.originalRequestParameters.method === 'personal_sign' && operation.signedMessageTransaction.originalRequestParameters.params[0] === '0x68656c6c6f' && operation.signedMessageTransaction.originalRequestParameters.params[1] === GNOSIS_SAFE_ADDRESS) || mirrored?.type !== 'Transaction' || mirrored.preSimulationTransaction.safeTransaction?.signatures[0]?.signature !== GNOSIS_SAFE_SIGNATURE) throw new Error('Sharing lost the ordinary operation or failed to synchronize the returned signature')
-			console.warn('Interceptor Chrome UI export, empty-stack review/import, co-signing and signature merge test passed.')
+			// Complete the sharing scenario through the actual Execute control and existing wallet confirmation pipeline.
+			const executionTargetId = await createTargetPage(chrome.browserConnection, `chrome-extension://${ extensionId }/html3/simulationStackV3.html`)
+			const executionConnection = await connectTarget(chrome.browserDebugPort, executionTargetId)
+			try {
+				await waitForButtonEnabled(executionConnection, 'button[aria-label="Execute SAFE proposal"]', 30_000)
+				await clickButton(executionConnection, 'button[aria-label="Execute SAFE proposal"]')
+				await waitForText(executionConnection, 'Collect 2 owner signatures')
+				if (await executionConnection.evaluate<boolean>(`document.querySelector('button[aria-label="Review SAFE execution"]') !== null`)) throw new Error('Unsigned execution was offered')
+				await clickButton(executionConnection, 'button[aria-label="Close execution"]')
+
+				// A second owner's returned file supplies the remaining signature, using the same UI merge path.
+				const completeStackJson = JSON.stringify(GnosisSafeStackExport.serialize({ ...downloadedStack, stacks: downloadedStack.stacks.map(stack => ({ ...stack, transactions: stack.transactions.map(transaction => ({ ...transaction, signatures: [...transaction.signatures, { signer: SECOND_OWNER_ADDRESS, signature: SECOND_OWNER_SIGNATURE }] })) })) }))
+				await clickButton(executionConnection, 'button[aria-label="Merge Gnosis Safe signatures"]')
+				await waitForText(executionConnection, 'Import Interceptor Gnosis Safe Stack')
+				await executionConnection.evaluate(`(() => {
+					const input = document.querySelector('.simulation-stack-import-input')
+					if (!(input instanceof HTMLTextAreaElement)) throw new Error('Signature input missing')
+					input.value = ${ JSON.stringify(completeStackJson) }
+					input.dispatchEvent(new InputEvent('input', { bubbles: true, data: input.value }))
+				})()`)
+				await clickButtonWithText(executionConnection, 'Import signatures')
+				await waitForCondition(async () => await executionConnection.evaluate<boolean>(`document.querySelector('.simulation-stack-import-input') === null`), 30_000, 'second signature merge')
+				await clickButton(executionConnection, 'button[aria-label="Execute SAFE proposal"]')
+				await waitForButtonEnabled(executionConnection, 'button[aria-label="Review SAFE execution"]', 30_000)
+				await waitForText(executionConnection, 'The submitting wallet pays network gas')
+				await executionConnection.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 900, deviceScaleFactor: 1, mobile: false })
+				const executionFits = await executionConnection.evaluate<boolean>(`(() => { const modal = document.querySelector('.safe-execution-modal'); const body = modal?.querySelector('.modal-card-body'); return modal instanceof HTMLElement && body instanceof HTMLElement && modal.getBoundingClientRect().width <= window.innerWidth && body.scrollWidth <= body.clientWidth + 1 })()`)
+				if (!executionFits) throw new Error('SAFE execution overflows a narrow viewport')
+				await executionConnection.send('Emulation.clearDeviceMetricsOverride')
+				await captureSharingScreenshot(executionConnection, 'safe-execution.png', '.safe-execution-modal')
+				// Select the connected wallet tab explicitly; website labels intentionally contain only the origin.
+				const walletPageUrl = await pageConnection.evaluate<string>('location.href')
+				await executionConnection.evaluate(`(async () => {
+					const select = document.querySelector('select[aria-label="Gas-paying wallet"]')
+					if (!(select instanceof HTMLSelectElement)) throw new Error('Wallet selector missing')
+					const tab = (await browser.tabs.query({})).find(tab => tab.url === ${ JSON.stringify(walletPageUrl) })
+					if (tab?.id === undefined || ![...select.options].some(option => option.value === String(tab.id))) throw new Error('The expected wallet tab is not available')
+					select.value = String(tab.id)
+					select.dispatchEvent(new Event('change', { bubbles: true }))
+				})()`)
+
+				await clickButton(executionConnection, 'button[aria-label="Review SAFE execution"]')
+				const rejectedConfirm = await waitForTargetByUrl(chrome.browserDebugPort, `chrome-extension://${ extensionId }/html3/confirmTransactionV3.html`, 30_000)
+				const rejectConnection = await connectTarget(chrome.browserDebugPort, rejectedConfirm.id)
+				try {
+					await waitForButtonEnabled(rejectConnection, CONFIRM_APPROVE_BUTTON_SELECTOR, 30_000)
+					await clickButton(rejectConnection, 'nav.popup-button-row button.is-danger')
+				} finally { rejectConnection.close() }
+				await waitForText(executionConnection, 'User denied transaction signature')
+				await waitForTargetGone(chrome.browserDebugPort, (target) => target.id === rejectedConfirm.id, 30_000, 'rejected SAFE execution confirmation')
+				await waitForButtonEnabled(executionConnection, 'button[aria-label="Review SAFE execution"]', 30_000)
+				await clickButton(executionConnection, 'button[aria-label="Review SAFE execution"]')
+				const executionConfirm = await waitForTargetByUrl(chrome.browserDebugPort, `chrome-extension://${ extensionId }/html3/confirmTransactionV3.html`, 30_000)
+				const confirm = await connectTarget(chrome.browserDebugPort, executionConfirm.id)
+				try {
+					await waitForButtonEnabled(confirm, CONFIRM_APPROVE_BUTTON_SELECTOR, 30_000)
+					const beforeApproval = await pageConnection.evaluate<number>(`globalThis.__fakeSafeSignerRequests.filter(request => request.method === 'eth_sendTransaction').length`)
+					if (beforeApproval !== 0) throw new Error('Execution reached the wallet before Interceptor approval')
+					await pageConnection.evaluate(`sessionStorage.setItem('reject-safe-execution', 'true')`)
+					await clickButton(confirm, CONFIRM_APPROVE_BUTTON_SELECTOR)
+					await waitForCondition(async () => await pageConnection.evaluate<number>(`globalThis.__fakeSafeSignerRequests.filter(request => request.method === 'eth_sendTransaction').length`) === 1, 30_000, 'wallet rejection').catch(async (error: unknown) => { throw new Error(`Wallet execution failed before rejection. Confirmation: ${ await confirm.evaluate('document.body.textContent') }. Requests: ${ JSON.stringify(await pageConnection.evaluate('globalThis.__fakeSafeSignerRequests')) }`, { cause: error }) })
+					await waitForButtonEnabled(confirm, CONFIRM_APPROVE_BUTTON_SELECTOR, 30_000)
+					await clickButton(confirm, CONFIRM_APPROVE_BUTTON_SELECTOR)
+				} finally { confirm.close() }
+				await waitForText(executionConnection, 'Transaction submitted')
+				await waitForText(executionConnection, EXECUTION_TRANSACTION_HASH)
+				const sent = await pageConnection.evaluate<readonly { params: readonly { from?: string, to?: string, data?: string, value?: string, chainId?: string }[] }[]>(`globalThis.__fakeSafeSignerRequests.filter(request => request.method === 'eth_sendTransaction')`)
+				const execution = sent[1]?.params[0]
+				if (sent.length !== 2 || execution?.from?.toLowerCase() !== addressString(OWNER_ADDRESS).toLowerCase() || execution.to?.toLowerCase() !== addressString(GNOSIS_SAFE_ADDRESS).toLowerCase() || execution.chainId !== '0x1' || (execution.value !== undefined && BigInt(execution.value) !== 0n)) throw new Error('Execution did not use the submitting EOA as gas payer and SAFE as recipient')
+				const decoded = decodeFunctionDataStrict(GNOSIS_SAFE_EXECUTION_ABI, execution.data ?? '0x')
+				if (decoded.functionName !== 'execTransaction' || decoded.args[0]?.toString().toLowerCase() !== addressString(DESTINATION_ADDRESS).toLowerCase()) throw new Error('Execution changed the signed destination')
+				const signatures = decoded.args[9]
+				if (typeof signatures !== 'string' || !signatures.includes(GNOSIS_SAFE_SIGNATURE.slice(2)) || !signatures.includes(SECOND_OWNER_SIGNATURE.slice(2))) throw new Error('Execution omitted collected owner signatures')
+
+				await executionConnection.send('Page.reload')
+				await waitForButtonEnabled(executionConnection, 'button[aria-label="Execute SAFE proposal"]', 30_000)
+				await clickButton(executionConnection, 'button[aria-label="Execute SAFE proposal"]')
+				await waitForText(executionConnection, EXECUTION_TRANSACTION_HASH)
+				if (await pageConnection.evaluate<number>(`globalThis.__fakeSafeSignerRequests.filter(request => request.method === 'eth_sendTransaction').length`) !== 2) throw new Error('Reopening execution resubmitted the proposal')
+			} finally { executionConnection.close(); await closeTarget(chrome.browserConnection, executionTargetId) }
+			console.warn('Interceptor Chrome UI export, empty-stack review/import, co-signing, signature merge and wallet execution test passed.')
 		} finally {
 			pageConnection.close()
 		}

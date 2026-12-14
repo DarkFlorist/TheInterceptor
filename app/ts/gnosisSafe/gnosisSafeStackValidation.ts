@@ -13,7 +13,7 @@ export async function validateGnosisSafeTransactionStackForCurrentContract(ether
 	const { blockNumber, state: safeState } = await getGnosisSafeContractSnapshot(ethereum, stack.safeAddress)
 	const reconciledStack = reconcileImportedGnosisSafeTransactionStack(stack, safeState.nonce)
 	// Obsolete proposals carry no remaining approval or execution semantics, including after an owner/threshold change.
-	if (reconciledStack.transactions.length === 0) return { safeState, reconciledStack: { ...reconciledStack, safeVersion: safeState.version, threshold: safeState.threshold } }
+	if (reconciledStack.transactions.length === 0) return { blockNumber, safeState, reconciledStack: { ...reconciledStack, safeVersion: safeState.version, threshold: safeState.threshold } }
 	const ownerValidator = createGnosisSafeOwnerValidator(ethereum, stack.safeAddress, { blockNumber, state: safeState })
 	if (safeState.version !== stack.safeVersion) {
 		throw new Error(`Gnosis Safe ${ checksummedAddress(stack.safeAddress) } is now version ${ safeState.version }, but this stack records ${ stack.safeVersion }.`)
@@ -30,6 +30,6 @@ export async function validateGnosisSafeTransactionStackForCurrentContract(ether
 		for (const signature of transaction.signatures) signatures.push(await ownerValidator.validateSignature(transaction.safeTxHash, signature.signature, signature.signer))
 		normalizedTransactions.push({ ...transaction, signatures })
 	}
-	return { safeState, reconciledStack: { ...reconciledStack, transactions: normalizedTransactions } }
+	return { blockNumber, safeState, reconciledStack: { ...reconciledStack, transactions: normalizedTransactions } }
 }
 
