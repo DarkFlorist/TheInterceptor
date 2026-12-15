@@ -1109,7 +1109,7 @@ test('an imported Gnosis Safe call runs ordinarily and stays out of signing-mode
 })
 
 for (const shape of ['access-list transaction', 'contract creation', 'EOA sender']) test(`import admission removes Gnosis Safe execution authority from an ${ shape } before RPC preparation`, async () => {
-	const { admitImportedSimulationStackOperations } = await import('../../app/ts/background/importedSimulationStack.js')
+	const { admitImportedSimulationStack } = await import('../../app/ts/background/importedSimulationStack.js')
 	const { prepareGnosisSafeExecutionsForRpc } = await import('../../app/ts/background/simulationUpdating.js')
 	const transaction = createGnosisSafeCall({ value: 7n, input: new Uint8Array(), gas: 63_000n }, GNOSIS_SAFE_EXECUTION_SIMULATION_OPTIONS)
 	const signed = transaction.signedTransaction
@@ -1122,7 +1122,7 @@ for (const shape of ['access-list transaction', 'contract creation', 'EOA sender
 	const [decodedOperation] = decoded.operations
 	if (decodedOperation?.type !== 'Transaction') throw new Error('Expected a decoded transaction')
 	const decodedTransaction = decodedOperation.preSimulationTransaction.signedTransaction
-	const admission = admitImportedSimulationStackOperations(decoded.operations)
+	const admission = await admitImportedSimulationStack(ethereum, { name: 'Interceptor Simulation Export', version: '1.0.0', eth_simulateV1: { method: 'eth_simulateV1', params: [{ blockStateCalls: [], traceTransfers: true, validation: true }, 'latest'] }, interceptorSimulateStack: decoded })
 	if (!admission.admitted) throw new Error(admission.rejection)
 	const [operation] = admission.operations
 	if (operation?.type !== 'Transaction') throw new Error('Expected an admitted ordinary transaction')

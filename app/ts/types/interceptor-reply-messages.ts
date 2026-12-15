@@ -1,15 +1,17 @@
+import { ImportSimulationStack } from './simulationStackRequests.js'
 import { ModifyMakeMeRich, EnableSimulationMode, ChangeActiveChain, ChangeActiveAddress, SetRpcList } from './popupSettingsRequests.js'
 import type { popupSettingsOperations, DirectPopupSettingsMethod } from './popupSettingsProtocol.js'
 import * as funtypes from 'funtypes'
 import { AddressBookEntry, ChainIdWithUniversal } from '../types/addressBookTypes.js'
 import { PopupOrTabId } from './websiteAccessTypes.js'
-import { CompleteVisualizedSimulation, InterceptorSimulationExport, NamedTokenId } from './visualizer-types.js'
+import { CompleteVisualizedSimulation, NamedTokenId } from './visualizer-types.js'
 import { EthereumAddress, EthereumQuantity, EthereumTimestamp } from './wire-types.js'
 import { PopupPendingTransactionOrSignableMessage } from './accessRequest.js'
 import { RpcConnectionStatus } from './user-interface-types.js'
 import { SimulateExecutionReply as PopupSimulateExecutionReply } from './simulateExecutionReply.js'
 import { SimulateGnosisSafeTransaction as RequestSimulateGnosisSafeTransaction, SimulateGovernanceContractExecution as RequestSimulateGovernanceContractExecution } from './simulateExecutionRequests.js'
-import { GnosisSafeStackExport } from './gnosisSafeTypes.js'
+import { RpcEntries } from './rpc.js'
+import { GnosisSafeTransactionStacks, GnosisSafeStackExport } from './gnosisSafeTypes.js'
 
 export type UnexpectedErrorOccured = funtypes.Static<typeof UnexpectedErrorOccured>
 export const UnexpectedErrorOccured = funtypes.ReadonlyObject({
@@ -35,6 +37,12 @@ const RequestMakeMeRichDataReply = funtypes.ReadonlyObject({
 	method: funtypes.Literal('popup_requestMakeMeRichData'),
 	richList: funtypes.ReadonlyArray(EnrichedRichListElement),
 	makeCurrentAddressRich: funtypes.Boolean,
+})
+
+type RequestRpcListReply = funtypes.Static<typeof RequestRpcListReply>
+const RequestRpcListReply = funtypes.ReadonlyObject({
+	method: funtypes.Literal('popup_requestRpcList'),
+	rpcEntries: RpcEntries,
 })
 
 type RequestActiveAddressesReply = funtypes.Static<typeof RequestActiveAddressesReply>
@@ -69,17 +77,14 @@ const RequestInterceptorSimulationInputReply = funtypes.Union(
 	}),
 )
 
+export type ImportedSafeProposalReview = funtypes.Static<typeof ImportedSafeProposalReview>
+export const ImportedSafeProposalReview = funtypes.ReadonlyObject({ token: funtypes.String, stacks: GnosisSafeTransactionStacks })
+
 export type ImportSimulationStackReply = funtypes.Static<typeof ImportSimulationStackReply>
 export const ImportSimulationStackReply = funtypes.Union(
-	funtypes.ReadonlyObject({
-		type: funtypes.Literal('ImportSimulationStackReply'),
-		ok: funtypes.Literal(true),
-	}),
-	funtypes.ReadonlyObject({
-		type: funtypes.Literal('ImportSimulationStackReply'),
-		ok: funtypes.Literal(false),
-		message: funtypes.String,
-	}),
+	funtypes.ReadonlyObject({ type: funtypes.Literal('ImportSimulationStackReply'), state: funtypes.Literal('committed') }),
+	funtypes.ReadonlyObject({ type: funtypes.Literal('ImportSimulationStackReply'), state: funtypes.Literal('error'), message: funtypes.String }),
+	funtypes.ReadonlyObject({ type: funtypes.Literal('ImportSimulationStackReply'), state: funtypes.Literal('review-required'), message: funtypes.String, review: ImportedSafeProposalReview }),
 )
 
 export type AddOrModifyAddressBookEntryReply = funtypes.Static<typeof AddOrModifyAddressBookEntryReply>
@@ -289,6 +294,7 @@ type PopupSettingsRepliesMap = {
 
 type PopupRequestsRepliesMap = PopupSettingsRepliesMap & {
 	popup_requestMakeMeRichData: typeof RequestMakeMeRichDataReply
+	popup_requestRpcList: typeof RequestRpcListReply
 	popup_requestActiveAddresses: typeof RequestActiveAddressesReply
 	popup_requestSimulationMode: typeof RequestSimulationModeReply
 	popup_requestLatestUnexpectedError: typeof RequestLatestUnexpectedErrorReply
@@ -312,6 +318,7 @@ type PopupRequestsRepliesMap = PopupSettingsRepliesMap & {
 
 export const PopupRequestsReplies: PopupRequestsRepliesMap = {
 	popup_requestMakeMeRichData: RequestMakeMeRichDataReply,
+	popup_requestRpcList: RequestRpcListReply,
 	popup_requestActiveAddresses: RequestActiveAddressesReply,
 	popup_requestSimulationMode: RequestSimulationModeReply,
 	popup_requestLatestUnexpectedError: RequestLatestUnexpectedErrorReply,
@@ -355,11 +362,12 @@ export const PopupMessageReplyRequests = funtypes.Union(
 	RequestSimulateGovernanceContractExecution,
 	RequestSimulateGnosisSafeTransaction,
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_requestMakeMeRichData') }),
+	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_requestRpcList') }),
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_requestActiveAddresses') }),
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_requestSimulationMode') }),
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_requestLatestUnexpectedError') }),
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_requestInterceptorSimulationInput') }),
-	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_importSimulationStack'), data: InterceptorSimulationExport }),
+	ImportSimulationStack,
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_addOrModifyAddressBookEntry'), data: AddressBookEntry }),
 	ChangeActiveAddress,
 	EnableSimulationMode,
@@ -392,6 +400,7 @@ export type PopupRequestsReplyReturn<Request extends PopupRequests> = Request['m
 
 export type PopupReplyOption =
 	| RequestMakeMeRichDataReply
+	| RequestRpcListReply
 	| RequestActiveAddressesReply
 	| RequestSimulationModeReply
 	| RequestLatestUnexpectedErrorReply
@@ -416,6 +425,7 @@ export type PopupReplyOption =
 
 export const PopupReplyOption: funtypes.Codec<PopupReplyOption> = funtypes.Union(
 	RequestMakeMeRichDataReply,
+	RequestRpcListReply,
 	RequestActiveAddressesReply,
 	RequestSimulationModeReply,
 	RequestLatestUnexpectedErrorReply,

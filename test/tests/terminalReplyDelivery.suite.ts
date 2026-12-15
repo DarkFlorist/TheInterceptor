@@ -1105,7 +1105,6 @@ test('a terminal reply delivery that throws still focuses the website and closes
 	assert.deepEqual(removedWindowIds, [pendingTransaction.popupOrTabId.id])
 })
 
-await modules.updateInterceptorTransactionStack(() => ({ operations: [] }))
 
 // Dismissal is independent of simulation readiness: keep a durable rejection for disconnected websites.
 test.each(['Crafting', 'Simulating', 'gas edited'] as const)('closing a confirmation with %s simulation settles its request', async state => {

@@ -8,10 +8,11 @@ import { isActiveSigningGnosisSafe } from '../utils/activeAddressSelection.js'
 import { getWebsiteSocketConnection, isTopFramePort, websiteSocketToString } from './backgroundUtils.js'
 import { reportUnexpectedError } from '../utils/errors.js'
 import { sendSubscriptionReplyOrCallBack } from './messageSending.js'
-import { getGnosisSafeAppsCompatibilityMode, getSettings } from './settings.js'
+import { getGnosisSafeAppsCompatibilityMode, getSettingsSnapshot } from './settings.js'
 import { getConfirmedSignerStateToken } from './signerStateOwnership.js'
 import { getTabState, getUserAddressBookEntriesForChainIdMorePreciseFirst } from './storageVariables.js'
 import { hasAccess, hasAddressAccess } from './websiteAccessPolicy.js'
+import { settingsIfRpcConfigurationReady } from './rpcReadySettings.js'
 import { getWebsiteActiveAddress } from './websiteActiveAddress.js'
 
 
@@ -52,7 +53,9 @@ function createGnosisSafeAppsCompatibilityCoordinator() {
 	const refreshPort = async (websiteTabConnections: WebsiteTabConnections, socket: WebsiteSocket, signerAccountsKnown: boolean) => {
 		const { socketIdentifier, token } = beginPublication(socket)
 		if (!active) return
-		const settings = await getSettings()
+		const settings = settingsIfRpcConfigurationReady(await getSettingsSnapshot())
+		if (!isCurrentPublication(socketIdentifier, token)) return
+		if (settings === undefined) return send(websiteTabConnections, socket, false)
 		const connection = getWebsiteSocketConnection(websiteTabConnections, socket)
 		const tabState = await getTabState(socket.tabId)
 		const safe = await getConfiguredSigningGnosisSafe(settings, tabState.signerAccounts)
@@ -60,7 +63,7 @@ function createGnosisSafeAppsCompatibilityCoordinator() {
 		// Reconcile cached Safe consent within the publication generation so any newer refresh also retries it.
 		const signer = getConfirmedSignerStateToken(websiteTabConnections, socket.tabId)
 		if (!settings.simulationMode && safe !== undefined && connection !== undefined && !connection.approved && isTopFramePort(connection.port) && signer?.socket.connectionName === socket.connectionName) {
-			verifyAccess(websiteTabConnections, socket, false, connection.websiteOrigin, safe, settings, { ignoreConnectionApproval: true })
+			await verifyAccess(websiteTabConnections, socket, false, connection.websiteOrigin, safe, settings, { ignoreConnectionApproval: true })
 		}
 		const shouldDiscoverSignerAccounts = isCurrentPublication(socketIdentifier, token)
 			&& connection?.approved === true
@@ -74,7 +77,9 @@ function createGnosisSafeAppsCompatibilityCoordinator() {
 		const eligible = await isGnosisSafeAppsConnectionEligible(websiteTabConnections, socket, settings)
 		if (!isCurrentPublication(socketIdentifier, token)) return
 		// Re-read persisted state after async eligibility work; a newer publication invalidates this token while state transitions are being applied.
-		const latestSettings = await getSettings()
+		const latestSettings = settingsIfRpcConfigurationReady(await getSettingsSnapshot())
+		if (!isCurrentPublication(socketIdentifier, token)) return
+		if (latestSettings === undefined) return send(websiteTabConnections, socket, false)
 		const latestEnabled = active
 		const latestEligible = latestEnabled && await isGnosisSafeAppsConnectionEligible(websiteTabConnections, socket, latestSettings)
 		if (!isCurrentPublication(socketIdentifier, token)) return

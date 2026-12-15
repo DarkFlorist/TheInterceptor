@@ -3,6 +3,7 @@ import { resetConfirmTransactionTestState } from './confirmTransactionTestHarnes
 import './confirmationRequestIdReuse.suite.js'
 import './metadataLookupChain.suite.js'
 import './addressBookCacheOwnership.suite.js'
+import './storedRunReplay.suite.js'
 import './failedTransactionPreview.suite.js'
 import './gnosisSafeConfirmationFlows.suite.js'
 import './gnosisSafeStackFlows.suite.js'
