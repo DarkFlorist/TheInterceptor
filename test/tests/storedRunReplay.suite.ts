@@ -3,7 +3,7 @@ import { spyOn, test } from 'bun:test'
 import * as ts from 'typescript'
 import { recordProtectorChainReads, replayRecordedProtectorChainReads, isMissingRecordedProtectorReadError } from '../../app/ts/simulation/protectorChainReads.js'
 import { createDeferredSignal } from './backgroundEthAccountsTestHarness.js'
-import { activeAddress, recipientAddress, simulator, modules, fakeRpcNetwork, fakeSafeContract, created } from './confirmTransactionTestHarness.js'
+import { activeAddress, recipientAddress, simulator, modules, fakeRpcNetwork, fakeGnosisSafeContract, created } from './confirmTransactionTestHarness.js'
 
 const { getPopupVisualisationForDisplay, getStoredPopupVisualisationState, setStoredPopupVisualisationState } = await import('../../app/ts/background/storageVariables.js')
 const { updatePopupVisualisationState } = await import('../../app/ts/background/popupVisualisationUpdater.js')
@@ -35,14 +35,14 @@ test('stored visualization replay uses edited local names and recorded chain rea
 	const stored = { ...current, recordedVisualisationLookups: current.recordedVisualisationLookups, simulationState: { kind: 'simulated' as const, value: { ...current.simulationState.value, simulationConductedTimestamp: new Date(0) } } }
 	await setStoredPopupVisualisationState(stored)
 	await modules.updateUserAddressBookEntries((entries) => [...entries.filter((entry) => entry.address !== recipientAddress), { type: 'contact', name: 'Edited replay recipient', address: recipientAddress, entrySource: 'User', chainId: fakeRpcNetwork.chainId }])
-	fakeSafeContract.requestedRpcMethods.length = 0
+	fakeGnosisSafeContract.requestedRpcMethods.length = 0
 	const storedMetadata = { tokenPriceEstimates: stored.tokenPriceEstimates }
 	const { senderDelegations: _senderDelegations, ...legacyLookups } = stored.recordedVisualisationLookups
 	assert.equal(await visualizeStoredRunWithoutNode(stored.simulationState.value, storedMetadata, legacyLookups, fakeRpcNetwork), undefined)
 	const replayed = await visualizeStoredRunWithoutNode(stored.simulationState.value, storedMetadata, stored.recordedVisualisationLookups, fakeRpcNetwork)
 	assert.ok(replayed)
 	assert.equal(replayed.visualizedSimulationState.visualizedBlocks[0]?.simulatedAndVisualizedTransactions[0]?.transaction.delegationAddress?.name, 'Edited replay recipient')
-	assert.deepEqual(fakeSafeContract.requestedRpcMethods, [])
+	assert.deepEqual(fakeGnosisSafeContract.requestedRpcMethods, [])
 	assert.equal(replayed.visualizedSimulationState.visualizedBlocks[0]?.simulatedAndVisualizedTransactions[0]?.transaction.to?.name, 'Edited replay recipient')
 	assert.deepEqual(replayed.recordedVisualisationLookups, stored.recordedVisualisationLookups)
 	const { relabelPopupVisualisation, updatePopupVisualisationIfNeeded } = await import('../../app/ts/background/popupVisualisationUpdater.js')
@@ -74,7 +74,7 @@ test('stored visualization replay uses edited local names and recorded chain rea
 	assert.deepEqual((await getStoredPopupVisualisationState()).recordedVisualisationLookups, stored.recordedVisualisationLookups)
 	assert.deepEqual(relabelled.simulationState, stored.simulationState)
 	assert.equal(relabelled.visualizedSimulationState.visualizedBlocks[0]?.simulatedAndVisualizedTransactions[0]?.transaction.to?.name, 'Edited replay recipient')
-	assert.deepEqual(fakeSafeContract.requestedRpcMethods, [])
+	assert.deepEqual(fakeGnosisSafeContract.requestedRpcMethods, [])
 })
 
 test('display messages and stored writes require different visualisation types', async () => {
@@ -120,8 +120,8 @@ test('an empty stack is left unchanged by a metadata re-label', async () => {
 	const { createPassthroughCompleteVisualizedSimulation } = await import('../../app/ts/types/visualizer-types.js')
 	await setStoredPopupVisualisationState({ ...createPassthroughCompleteVisualizedSimulation((await getPopupVisualisationForDisplay()).simulationId + 1), recordedVisualisationLookups: undefined })
 	const before = await getPopupVisualisationForDisplay()
-	fakeSafeContract.requestedRpcMethods.length = 0
+	fakeGnosisSafeContract.requestedRpcMethods.length = 0
 	await relabelPopupVisualisation(fakeRpcNetwork)
 	assert.deepEqual(await getPopupVisualisationForDisplay(), before)
-	assert.deepEqual(fakeSafeContract.requestedRpcMethods, [])
+	assert.deepEqual(fakeGnosisSafeContract.requestedRpcMethods, [])
 })

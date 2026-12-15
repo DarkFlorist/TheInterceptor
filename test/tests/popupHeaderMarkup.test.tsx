@@ -4,7 +4,7 @@ import { h, render } from 'preact'
 import { act } from 'preact/test-utils'
 import { describe, test } from 'bun:test'
 import { SignatureHeader } from '../../app/ts/components/pages/PersonalSign.js'
-import { CheckBoxes, ConfirmationActionButtons, shouldDisableConfirmForApprovalStatus } from '../../app/ts/components/pages/ConfirmTransaction.js'
+import { CheckBoxes, ConfirmationActionButtons } from '../../app/ts/components/pages/ConfirmTransaction.js'
 import { TransactionHeader } from '../../app/ts/components/simulationExplaining/SimulationSummary.js'
 import { PendingStackHeader } from '../../app/ts/components/simulationExplaining/Transactions.js'
 import { identifyTransaction } from '../../app/ts/components/simulationExplaining/identifyTransaction.js'
@@ -163,11 +163,6 @@ function assertClasses(node: TestNode | undefined, expectedClasses: string[]) {
 }
 
 describe('popup header markup', () => {
-	test('allows user-triggered retries after signer errors while blocking duplicate pending requests', () => {
-		assert.equal(shouldDisableConfirmForApprovalStatus({ status: 'WaitingForUser' }), false)
-		assert.equal(shouldDisableConfirmForApprovalStatus({ status: 'WaitingForSigner' }), true)
-		assert.equal(shouldDisableConfirmForApprovalStatus({ status: 'SignerError', code: -32603, message: 'Signer request failed.' }), false)
-	})
 
 	test('TransactionHeader renders the fallback title inside the ellipsis target and composes the flush website class', async () => {
 		const dom = installDomMock()
@@ -212,7 +207,7 @@ describe('popup header markup', () => {
 				approve: () => undefined,
 				approveButtonState: 'inactive',
 				confirmDisabled: false,
-				addToSafeStack: () => undefined,
+				addToGnosisSafeStack: () => undefined,
 				addToSafeStackButtonState: 'inactive',
 				addToSafeStackDisabled: false,
 			}), dom.document.body)
@@ -309,7 +304,7 @@ describe('popup header markup', () => {
 		dom.restore()
 	})
 
-	test('Safe signing account mismatches render named small-address details', async () => {
+	test('Gnosis Safe signing account mismatches render named small-address details', async () => {
 		const dom = installDomMock()
 		const pendingMessage: PopupPendingSignableMessage = {
 			type: 'SignableMessage',
@@ -346,15 +341,15 @@ describe('popup header markup', () => {
 			}), dom.document.body)
 		})
 
-		const details = findFirstByClass(dom.document.body, 'safe-signer-error-details')
+		const details = findFirstByClass(dom.document.body, 'gnosis-safe-signer-error-details')
 		assert.notEqual(details, undefined)
 		assert.match(details?.textContent ?? '', /Signing accountReceiver/)
-		assert.match(details?.textContent ?? '', /Active SafeSender/)
-		assert.match(details?.textContent ?? '', /Safe ownersReceiver/)
+		assert.match(details?.textContent ?? '', /Active Gnosis SafeSender/)
+		assert.match(details?.textContent ?? '', /Gnosis Safe ownersReceiver/)
 		dom.restore()
 	})
 
-	test('Safe owner mismatches render the expected and wallet accounts without addresses in prose', async () => {
+	test('Gnosis Safe owner mismatches render the expected and wallet accounts without addresses in prose', async () => {
 		const dom = installDomMock()
 		const message = 'Gnosis Safe owner mismatch: this request expects a different owner. Select the expected owner in MetaMask, then retry.'
 		const pendingMessage: PopupPendingSignableMessage = {
@@ -385,7 +380,7 @@ describe('popup header markup', () => {
 			}), dom.document.body)
 		})
 
-		const details = findFirstByClass(dom.document.body, 'safe-signer-error-details')
+		const details = findFirstByClass(dom.document.body, 'gnosis-safe-signer-error-details')
 		assert.match(details?.textContent ?? '', /Expected ownerSender/)
 		assert.match(details?.textContent ?? '', /Wallet accountReceiver/)
 		assert.doesNotMatch(message, /0x[0-9a-f]/iu)

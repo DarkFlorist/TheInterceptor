@@ -12,5 +12,7 @@ export async function tokenToContract(transaction: EthereumUnsignedTransaction, 
 	if (!code.hasCode) return
 	if (transaction.to === null) return
 	const to = await identify(transferInfo.arguments.to)
+	// Gnosis Safes are contracts built to hold tokens, so a recipient the user saved as a Safe is an intended destination.
+	if (to.type === 'safe') return
 	return `Attempt to send tokens directly to a contract (${ to.name })`
 }

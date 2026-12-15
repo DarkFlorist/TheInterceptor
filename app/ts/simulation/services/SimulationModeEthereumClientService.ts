@@ -13,7 +13,7 @@ import { assertNever, modifyObject } from '../../utils/typescript.js'
 import type { EthSimulateV1BlockHeader, EthSimulateV1BlockTag, EthSimulateV1CallResult, EthSimulateV1Params, EthSimulateV1Result, StateOverrides } from '../../types/ethSimulate-types.js'
 import type { BlockCalls as SimulateBlockCalls } from '../../types/ethSimulate-types.js'
 import { stripLeadingZeros } from '../../utils/typed-arrays.js'
-import { getMakeCurrentAddressRich, getSettings } from '../../background/settings.js'
+import { getMakeCurrentAddressRich } from '../../background/settings.js'
 import { JsonRpcResponseError } from '../../utils/errors.js'
 import { deduplicateByFunction, last } from '../../utils/array.js'
 import { promiseAllMapAbortSafe } from '../../utils/requests.js'
@@ -250,7 +250,7 @@ export const getSimulatedTransactionCount = async (ethereumClientService: Ethere
 }
 
 // The nonce field of a Gnosis Safe execution's own call, which is a display and hash sequence, not the Safe's account nonce: no account sends that call (getNonceRaisingCall). It is one more than the highest such field of the Safe's stacked executions, which stack removal never renumbers, so a removal can't make a stacked execution's number, and with it its hash, reusable. Its mock signature keeps it apart from ordinary transactions (getSignedTransactionForSimulation). Like ordinary transactions, two identical calls formed while both are pending confirmation still share a number and hash; that general mock-hash limitation is tracked in #1713.
-export const getSimulatedSafeCallNonce = async (ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationState: ResolvedSimulationState, safeAddress: bigint) => {
+export const getSimulatedGnosisSafeCallNonce = async (ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationState: ResolvedSimulationState, safeAddress: bigint) => {
 	const stackedSafeCallNonces = simulationState.kind === 'passthrough' ? [] : simulationState.value.simulationStateInput.flatMap((block) => block.transactions)
 		.filter((transaction) => transaction.signedTransaction.from === safeAddress && authorizesExecutedCall(transaction))
 		.map((transaction) => transaction.signedTransaction.nonce)
@@ -420,8 +420,7 @@ export const simulateEstimateGas = async (ethereumClientService: EthereumClientS
 	}
 }
 
-export const getAddressToMakeRich = async (settingsSnapshot?: Settings) => {
-	const settings = settingsSnapshot ?? await getSettings()
+export const getAddressToMakeRich = async (settings: Settings) => {
 	if (!settings.simulationMode) return undefined
 	return await getMakeCurrentAddressRich() ? settings.activeSimulationAddress : undefined
 }

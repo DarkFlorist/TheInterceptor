@@ -1,15 +1,16 @@
+import { ImportSimulationStack } from './simulationStackRequests.js'
 import { ModifyMakeMeRich, EnableSimulationMode, ChangeActiveChain, ChangeActiveAddress, SetRpcList } from './popupSettingsRequests.js'
 import type { popupSettingsOperations, DirectPopupSettingsMethod } from './popupSettingsProtocol.js'
 import * as funtypes from 'funtypes'
 import { AddressBookEntry, ChainIdWithUniversal } from '../types/addressBookTypes.js'
 import { PopupOrTabId } from './websiteAccessTypes.js'
-import { CompleteVisualizedSimulation, InterceptorSimulationExport, NamedTokenId } from './visualizer-types.js'
+import { CompleteVisualizedSimulation, NamedTokenId } from './visualizer-types.js'
 import { EthereumAddress, EthereumQuantity, EthereumTimestamp } from './wire-types.js'
 import { PopupPendingTransactionOrSignableMessage } from './accessRequest.js'
 import { RpcConnectionStatus } from './user-interface-types.js'
 import { SimulateExecutionReply as PopupSimulateExecutionReply } from './simulateExecutionReply.js'
 import { SimulateGnosisSafeTransaction as RequestSimulateGnosisSafeTransaction, SimulateGovernanceContractExecution as RequestSimulateGovernanceContractExecution } from './simulateExecutionRequests.js'
-import { SafeStackExport } from './safeTypes.js'
+import { GnosisSafeTransactionStacks, GnosisSafeStackExport } from './gnosisSafeTypes.js'
 
 export type UnexpectedErrorOccured = funtypes.Static<typeof UnexpectedErrorOccured>
 export const UnexpectedErrorOccured = funtypes.ReadonlyObject({
@@ -69,17 +70,14 @@ const RequestInterceptorSimulationInputReply = funtypes.Union(
 	}),
 )
 
+export type ImportedSafeProposalReview = funtypes.Static<typeof ImportedSafeProposalReview>
+export const ImportedSafeProposalReview = funtypes.ReadonlyObject({ token: funtypes.String, stacks: GnosisSafeTransactionStacks })
+
 export type ImportSimulationStackReply = funtypes.Static<typeof ImportSimulationStackReply>
 export const ImportSimulationStackReply = funtypes.Union(
-	funtypes.ReadonlyObject({
-		type: funtypes.Literal('ImportSimulationStackReply'),
-		ok: funtypes.Literal(true),
-	}),
-	funtypes.ReadonlyObject({
-		type: funtypes.Literal('ImportSimulationStackReply'),
-		ok: funtypes.Literal(false),
-		message: funtypes.String,
-	}),
+	funtypes.ReadonlyObject({ type: funtypes.Literal('ImportSimulationStackReply'), state: funtypes.Literal('committed') }),
+	funtypes.ReadonlyObject({ type: funtypes.Literal('ImportSimulationStackReply'), state: funtypes.Literal('error'), message: funtypes.String }),
+	funtypes.ReadonlyObject({ type: funtypes.Literal('ImportSimulationStackReply'), state: funtypes.Literal('review-required'), message: funtypes.String, review: ImportedSafeProposalReview }),
 )
 
 export type AddOrModifyAddressBookEntryReply = funtypes.Static<typeof AddOrModifyAddressBookEntryReply>
@@ -114,8 +112,8 @@ export const ChangeActiveAddressReply = funtypes.Union(
 	}),
 )
 
-export type SetSafeSimulationSigner = funtypes.Static<typeof SetSafeSimulationSigner>
-export const SetSafeSimulationSigner = funtypes.ReadonlyObject({
+export type SetGnosisSafeSimulationSigner = funtypes.Static<typeof SetGnosisSafeSimulationSigner>
+export const SetGnosisSafeSimulationSigner = funtypes.ReadonlyObject({
 	method: funtypes.Literal('popup_setSafeSimulationSigner'),
 	data: funtypes.ReadonlyObject({
 		chainId: EthereumQuantity,
@@ -124,8 +122,8 @@ export const SetSafeSimulationSigner = funtypes.ReadonlyObject({
 	}),
 })
 
-export type SetSafeSimulationSignerReply = funtypes.Static<typeof SetSafeSimulationSignerReply>
-export const SetSafeSimulationSignerReply = funtypes.Union(
+export type SetGnosisSafeSimulationSignerReply = funtypes.Static<typeof SetGnosisSafeSimulationSignerReply>
+export const SetGnosisSafeSimulationSignerReply = funtypes.Union(
 	funtypes.ReadonlyObject({
 		type: funtypes.Literal('SetSafeSimulationSignerReply'),
 		ok: funtypes.Literal(true),
@@ -137,8 +135,8 @@ export const SetSafeSimulationSignerReply = funtypes.Union(
 	}),
 )
 
-type RequestSafeStackExportReply = funtypes.Static<typeof RequestSafeStackExportReply>
-const RequestSafeStackExportReply = funtypes.Union(
+type RequestGnosisSafeStackExportReply = funtypes.Static<typeof RequestGnosisSafeStackExportReply>
+const RequestGnosisSafeStackExportReply = funtypes.Union(
 	funtypes.ReadonlyObject({
 		method: funtypes.Literal('popup_requestSafeStackExport'),
 		ok: funtypes.Literal(true),
@@ -151,8 +149,8 @@ const RequestSafeStackExportReply = funtypes.Union(
 	}),
 )
 
-export type ImportSafeStackReply = funtypes.Static<typeof ImportSafeStackReply>
-export const ImportSafeStackReply = funtypes.Union(
+export type ImportGnosisSafeStackReply = funtypes.Static<typeof ImportGnosisSafeStackReply>
+export const ImportGnosisSafeStackReply = funtypes.Union(
 	funtypes.ReadonlyObject({
 		type: funtypes.Literal('ImportSafeStackReply'),
 		ok: funtypes.Literal(true),
@@ -226,14 +224,14 @@ const RequestIdentifyAddressReply = funtypes.ReadonlyObject({
 	})
 }).asReadonly()
 
-export type RequestSafeContractState = funtypes.Static<typeof RequestSafeContractState>
-export const RequestSafeContractState = funtypes.ReadonlyObject({
+export type RequestGnosisSafeContractState = funtypes.Static<typeof RequestGnosisSafeContractState>
+export const RequestGnosisSafeContractState = funtypes.ReadonlyObject({
 	method: funtypes.Literal('popup_requestSafeContractState'),
 	data: funtypes.ReadonlyObject({ address: EthereumAddress, chainId: ChainIdWithUniversal }),
 }).asReadonly()
 
-type RequestSafeContractStateReply = funtypes.Static<typeof RequestSafeContractStateReply>
-const RequestSafeContractStateReply = funtypes.ReadonlyObject({
+type RequestGnosisSafeContractStateReply = funtypes.Static<typeof RequestGnosisSafeContractStateReply>
+const RequestGnosisSafeContractStateReply = funtypes.ReadonlyObject({
 	method: funtypes.Literal('popup_requestSafeContractState'),
 	data: funtypes.ReadonlyObject({
 		chainId: ChainIdWithUniversal,
@@ -295,14 +293,14 @@ type PopupRequestsRepliesMap = PopupSettingsRepliesMap & {
 	popup_requestInterceptorSimulationInput: typeof RequestInterceptorSimulationInputReply
 	popup_importSimulationStack: typeof ImportSimulationStackReply
 	popup_addOrModifyAddressBookEntry: typeof AddOrModifyAddressBookEntryReply
-	popup_setSafeSimulationSigner: typeof SetSafeSimulationSignerReply
-	popup_requestSafeStackExport: typeof RequestSafeStackExportReply
-	popup_importSafeStack: typeof ImportSafeStackReply
+	popup_setSafeSimulationSigner: typeof SetGnosisSafeSimulationSignerReply
+	popup_requestSafeStackExport: typeof RequestGnosisSafeStackExportReply
+	popup_importSafeStack: typeof ImportGnosisSafeStackReply
 	popup_requestCompleteVisualizedSimulation: typeof RequestCompleteVisualizedSimulationReply
 	popup_requestSimulationMetadata: typeof RequestSimulationMetadataReply
 	popup_requestAbiAndNameFromBlockExplorer: typeof RequestAbiAndNameFromBlockExplorerReply
 	popup_requestIdentifyAddress: typeof RequestIdentifyAddressReply
-	popup_requestSafeContractState: typeof RequestSafeContractStateReply
+	popup_requestSafeContractState: typeof RequestGnosisSafeContractStateReply
 	popup_simulateGovernanceContractExecution: typeof PopupSimulateExecutionReply
 	popup_simulateGnosisSafeTransaction: typeof PopupSimulateExecutionReply
 	popup_isMainPopupWindowOpen: typeof RequestIsMainWindowOpen
@@ -323,14 +321,14 @@ export const PopupRequestsReplies: PopupRequestsRepliesMap = {
 	popup_changeActiveRpc: PopupSettingsChangeReply,
 	popup_modifyMakeMeRich: PopupSettingsChangeReply,
 	popup_set_rpc_list: PopupSettingsChangeReply,
-	popup_setSafeSimulationSigner: SetSafeSimulationSignerReply,
-	popup_requestSafeStackExport: RequestSafeStackExportReply,
-	popup_importSafeStack: ImportSafeStackReply,
+	popup_setSafeSimulationSigner: SetGnosisSafeSimulationSignerReply,
+	popup_requestSafeStackExport: RequestGnosisSafeStackExportReply,
+	popup_importSafeStack: ImportGnosisSafeStackReply,
 	popup_requestCompleteVisualizedSimulation: RequestCompleteVisualizedSimulationReply,
 	popup_requestSimulationMetadata: RequestSimulationMetadataReply,
 	popup_requestAbiAndNameFromBlockExplorer: RequestAbiAndNameFromBlockExplorerReply,
 	popup_requestIdentifyAddress: RequestIdentifyAddressReply,
-	popup_requestSafeContractState: RequestSafeContractStateReply,
+	popup_requestSafeContractState: RequestGnosisSafeContractStateReply,
 	popup_simulateGovernanceContractExecution: PopupSimulateExecutionReply,
 	popup_simulateGnosisSafeTransaction: PopupSimulateExecutionReply,
 	popup_isMainPopupWindowOpen: RequestIsMainWindowOpen,
@@ -351,7 +349,7 @@ export const RequestAbiAndNameFromBlockExplorer = funtypes.ReadonlyObject({
 export const PopupMessageReplyRequests = funtypes.Union(
 	RequestAbiAndNameFromBlockExplorer,
 	RequestIdentifyAddress,
-	RequestSafeContractState,
+	RequestGnosisSafeContractState,
 	RequestSimulateGovernanceContractExecution,
 	RequestSimulateGnosisSafeTransaction,
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_requestMakeMeRichData') }),
@@ -359,16 +357,16 @@ export const PopupMessageReplyRequests = funtypes.Union(
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_requestSimulationMode') }),
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_requestLatestUnexpectedError') }),
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_requestInterceptorSimulationInput') }),
-	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_importSimulationStack'), data: InterceptorSimulationExport }),
+	ImportSimulationStack,
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_addOrModifyAddressBookEntry'), data: AddressBookEntry }),
 	ChangeActiveAddress,
 	EnableSimulationMode,
 	ChangeActiveChain,
 	ModifyMakeMeRich,
 	SetRpcList,
-	SetSafeSimulationSigner,
+	SetGnosisSafeSimulationSigner,
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_requestSafeStackExport') }),
-	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_importSafeStack'), data: SafeStackExport }),
+	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_importSafeStack'), data: GnosisSafeStackExport }),
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_requestCompleteVisualizedSimulation') }),
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_requestSimulationMetadata') }),
 	funtypes.ReadonlyObject({ method: funtypes.Literal('popup_isMainPopupWindowOpen') }),
@@ -400,14 +398,14 @@ export type PopupReplyOption =
 	| AddOrModifyAddressBookEntryReply
 	| PopupSettingsChangeReply
 	| ChangeActiveAddressReply
-	| SetSafeSimulationSignerReply
-	| RequestSafeStackExportReply
-	| ImportSafeStackReply
+	| SetGnosisSafeSimulationSignerReply
+	| RequestGnosisSafeStackExportReply
+	| ImportGnosisSafeStackReply
 	| RequestCompleteVisualizedSimulationReply
 	| RequestSimulationMetadataReply
 	| RequestAbiAndNameFromBlockExplorerReply
 	| RequestIdentifyAddressReply
-	| RequestSafeContractStateReply
+	| RequestGnosisSafeContractStateReply
 	| funtypes.Static<typeof PopupSimulateExecutionReply>
 	| RequestIsMainWindowOpen
 	| RequestIsSimulationVisualizerOpen
@@ -424,14 +422,14 @@ export const PopupReplyOption: funtypes.Codec<PopupReplyOption> = funtypes.Union
 	AddOrModifyAddressBookEntryReply,
 	PopupSettingsChangeReply,
 	ChangeActiveAddressReply,
-	SetSafeSimulationSignerReply,
-	RequestSafeStackExportReply,
-	ImportSafeStackReply,
+	SetGnosisSafeSimulationSignerReply,
+	RequestGnosisSafeStackExportReply,
+	ImportGnosisSafeStackReply,
 	RequestCompleteVisualizedSimulationReply,
 	RequestSimulationMetadataReply,
 	RequestAbiAndNameFromBlockExplorerReply,
 	RequestIdentifyAddressReply,
-	RequestSafeContractStateReply,
+	RequestGnosisSafeContractStateReply,
 	PopupSimulateExecutionReply,
 	RequestIsMainWindowOpen,
 	RequestIsSimulationVisualizerOpen,

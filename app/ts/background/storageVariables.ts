@@ -1,3 +1,4 @@
+import { isSamePendingRequestInstance } from '../utils/pendingRequestIdentity.js'
 import { getRpcEntryIdentityKey } from '../utils/rpcNetworkChange.js'
 import { DEFAULT_TAB_CONNECTION, getChainName } from '../utils/constants.js'
 import { Semaphore } from '../utils/semaphore.js'
@@ -9,7 +10,7 @@ import { DEFAULT_ACTIVE_ADDRESSES, DEFAULT_RPCS } from '../config/defaults.js'
 import { type UniqueRequestIdentifier, doesUniqueRequestIdentifiersMatch } from '../utils/requests.js'
 import { AddressBookEntry, doAddressBookChainIdsMatch, LegacyErc20TokenEntry, type AddressBookEntries, type ChainIdWithUniversal } from '../types/addressBookTypes.js'
 import type { SignerName } from '../types/signerTypes.js'
-import type { PendingAccessRequests, PendingTransactionOrSignableMessage } from '../types/accessRequest.js'
+import type { PendingRequestInstance, PendingAccessRequests, PendingTransactionOrSignableMessage } from '../types/accessRequest.js'
 import type { RpcEntries, RpcNetwork } from '../types/rpc.js'
 import { replaceElementInReadonlyArray } from '../utils/typed-arrays.js'
 import { keccak256, namehash, stringToBytes } from '../utils/ethereumPrimitives.js'
@@ -18,7 +19,7 @@ import { modifyObject } from '../utils/typescript.js'
 import type { UnexpectedErrorOccured } from '../types/interceptor-reply-messages.js'
 import { getLargeStateValue, prepareLargeStateWrite, setLargeStateValue, setLargeStateValues } from '../utils/largeStateStore.js'
 import type { InterceptorErrorDiagnostic } from '../types/errorDiagnostics.js'
-import { SafeTransactionStacks } from '../types/safeTypes.js'
+import { GnosisSafeTransactionStacks } from '../types/gnosisSafeTypes.js'
 import { createStoredValueRepository } from '../utils/storedValue.js'
 import { isValidErc20Decimals } from '../utils/erc20.js'
 import { getAddressBookEntriesForChainIdMorePreciseFirst } from '../utils/addressBook.js'
@@ -79,12 +80,6 @@ export async function updatePendingRequestWaitingForSigner(uniqueRequestIdentifi
 		if (updated === undefined) return pendingTransactionsOrMessages
 		return replaceElementInReadonlyArray(pendingTransactionsOrMessages, match, updated)
 	})
-}
-
-type PendingRequestInstance = Pick<PendingTransactionOrSignableMessage, 'uniqueRequestIdentifier' | 'instanceId'>
-
-export const isSamePendingRequestInstance = (first: PendingRequestInstance, second: PendingRequestInstance) => {
-	return first.instanceId === second.instanceId && doesUniqueRequestIdentifiersMatch(first.uniqueRequestIdentifier, second.uniqueRequestIdentifier)
 }
 
 // Updates only the pending request instance that was read earlier, so work that awaited in between never stores into a different request the page sent under the same request id. Returns whether that instance is still pending.
@@ -441,7 +436,7 @@ export async function updateInterceptorTransactionStack(updateFunc: (prevStack: 
 	})
 }
 
-export const getSafeTransactionStacks = async () => await getLargeStateValue('safeTransactionStacks', SafeTransactionStacks) ?? []
+export const getGnosisSafeTransactionStacks = async () => await getLargeStateValue('safeTransactionStacks', GnosisSafeTransactionStacks) ?? []
 
 function assertUniqueInterceptorTransactionIds(interceptorTransactionStack: InterceptorTransactionStack) {
 	const ids = interceptorTransactionStack.operations
@@ -452,21 +447,34 @@ function assertUniqueInterceptorTransactionIds(interceptorTransactionStack: Inte
 
 type TransactionState = {
 	readonly interceptorTransactionStack: InterceptorTransactionStack
-	readonly safeTransactionStacks: SafeTransactionStacks
+	readonly safeTransactionStacks: GnosisSafeTransactionStacks
 }
 
-export async function updateTransactionState(updateFunc: (previousState: TransactionState) => TransactionState): Promise<TransactionState> {
+async function readTransactionState(): Promise<TransactionState> {
+	return { interceptorTransactionStack: await getInterceptorTransactionStack(), safeTransactionStacks: await getGnosisSafeTransactionStacks() }
+}
+
+// Capture related stores under the same lock as proposal creation, import and removal.
+export const getTransactionStateSnapshot = async () => await transactionStateSemaphore.execute(readTransactionState)
+
+export async function updateTransactionStateWithResult<Result>(updateFunc: (previousState: TransactionState) => { readonly commit: false, readonly result: Result } | { readonly commit: true, readonly state: TransactionState, readonly result: Result }): Promise<Result> {
 	return await transactionStateSemaphore.execute(async () => {
-		const previousState = {
-			interceptorTransactionStack: await getInterceptorTransactionStack(),
-			safeTransactionStacks: await getSafeTransactionStacks(),
-		}
-		const updatedState = updateFunc(previousState)
+		const previousState = await readTransactionState()
+		const update = updateFunc(previousState)
+		if (!update.commit) return update.result
+		const updatedState = update.state
 		assertUniqueInterceptorTransactionIds(updatedState.interceptorTransactionStack)
 		await setLargeStateValues([
 			prepareLargeStateWrite('interceptorTransactionStack', InterceptorTransactionStack, updatedState.interceptorTransactionStack),
-			prepareLargeStateWrite('safeTransactionStacks', SafeTransactionStacks, updatedState.safeTransactionStacks),
+			prepareLargeStateWrite('safeTransactionStacks', GnosisSafeTransactionStacks, updatedState.safeTransactionStacks),
 		])
-		return updatedState
+		return update.result
+	})
+}
+
+export async function updateTransactionState(updateFunc: (previousState: TransactionState) => TransactionState): Promise<TransactionState> {
+	return await updateTransactionStateWithResult((previous) => {
+		const state = updateFunc(previous)
+		return { commit: true, state, result: state }
 	})
 }

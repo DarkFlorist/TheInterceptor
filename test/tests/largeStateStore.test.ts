@@ -4,10 +4,11 @@ import { estimateSerializedStateBytes, formatEstimatedBytes, getLargeStateValue,
 import { CompleteVisualizedSimulation, createPassthroughCompleteVisualizedSimulation, InterceptorTransactionStack } from '../../app/ts/types/visualizer-types.js'
 import { getPopupVisualisationForDisplay, updateInterceptorTransactionStack, updateStoredPopupVisualisation, updateTransactionState } from '../../app/ts/background/storageVariables.js'
 import { serialize } from '../../app/ts/types/wire-types.js'
-import { SafeTransactionStacks } from '../../app/ts/types/safeTypes.js'
+import { GnosisSafeTransactionStacks } from '../../app/ts/types/gnosisSafeTypes.js'
 import { updatePopupVisualisationState } from '../../app/ts/background/popupVisualisationUpdater.js'
 import { EthereumClientService } from '../../app/ts/simulation/services/EthereumClientService.js'
 import { TokenPriceService } from '../../app/ts/simulation/services/priceEstimator.js'
+import { RpcNetwork } from '../../app/ts/types/rpc.js'
 
 const stack: InterceptorTransactionStack = {
 	operations: [{
@@ -226,12 +227,12 @@ describe('large state store helpers', () => {
 		assert.deepEqual(await getLargeStateValue('interceptorTransactionStack', InterceptorTransactionStack), stack)
 	})
 
-	test('stores transaction and Safe stacks in one IndexedDB batch', async () => {
+	test('stores transaction and Gnosis Safe stacks in one IndexedDB batch', async () => {
 		const { indexedDbState, storageState } = installLargeStateEnvironment()
 
 		await setLargeStateValues([
 			prepareLargeStateWrite('interceptorTransactionStack', InterceptorTransactionStack, stack),
-			prepareLargeStateWrite('safeTransactionStacks', SafeTransactionStacks, []),
+			prepareLargeStateWrite('safeTransactionStacks', GnosisSafeTransactionStacks, []),
 		])
 
 		assert.deepEqual(indexedDbState.get('interceptorTransactionStack'), serializedStack())
@@ -272,7 +273,7 @@ describe('large state store helpers', () => {
 
 		await setLargeStateValues([
 			prepareLargeStateWrite('interceptorTransactionStack', InterceptorTransactionStack, stack),
-			prepareLargeStateWrite('safeTransactionStacks', SafeTransactionStacks, []),
+			prepareLargeStateWrite('safeTransactionStacks', GnosisSafeTransactionStacks, []),
 		])
 
 		assert.equal(indexedDbState.has('interceptorTransactionStack'), false)
@@ -492,6 +493,8 @@ describe('large state store helpers', () => {
 		indexedDbState.set('popupVisualisation', savedResults)
 		indexedDbState.set('interceptorTransactionStack', serializedStack())
 		const rpcNetwork = { name: 'Ethereum', chainId: 1n, httpsRpc: 'https://ethereum.example', currencyName: 'Ether', currencyTicker: 'ETH', primary: true, minimized: false }
+		const rpcStorage = { activeRpcNetwork: serialize(RpcNetwork, rpcNetwork), rpcEntries: [serialize(RpcNetwork, rpcNetwork)] }
+		Object.assign(storageState, rpcStorage)
 		const ethereum = new EthereumClientService({
 			rpcUrl: rpcNetwork.httpsRpc,
 			clearCache: () => undefined,
@@ -501,7 +504,7 @@ describe('large state store helpers', () => {
 		await assert.rejects(updatePopupVisualisationState(ethereum, new TokenPriceService(ethereum, 0), undefined, true), (caught: unknown) => caught === error)
 		assert.deepEqual(indexedDbState.get('popupVisualisation'), savedResults)
 		assert.deepEqual(indexedDbState.get('interceptorTransactionStack'), serializedStack())
-		assert.deepEqual(storageState, {})
+		assert.deepEqual(storageState, rpcStorage)
 	})
 
 	for (const operation of ['write', 'delete']) {
