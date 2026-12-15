@@ -1,3 +1,4 @@
+import { settingsIfRpcConfigurationReady } from '../rpcReadySettings.js'
 import { isSamePendingRequestInstance } from '../../utils/pendingRequestIdentity.js'
 import { getUnsimulatedGasLimitEdit } from '../../utils/pendingTransactionSimulation.js'
 import { stringToBytes, keccak256 } from '../../utils/ethereumPrimitives.js'
@@ -31,7 +32,7 @@ import type { InterceptedRequestForward } from '../../types/interceptor-messages
 import type { SimulationStackChange } from '../../types/visualizer-types.js'
 import type { GnosisSafeSignerErrorDetails, GnosisSafeTransactionRequestContext } from '../../types/gnosisSafeTypes.js'
 import { craftPersonalSignPopupMessage } from './personalSign.js'
-import { getSettings } from '../settings.js'
+import { getSettingsSnapshot, getStoredSimulationMode } from '../settings.js'
 import { captureSimulationModeGuard, type SimulationModeGuard } from '../../utils/simulationModeGuard.js'
 import * as funtypes from 'funtypes'
 import { assertNever, modifyObject } from '../../utils/typescript.js'
@@ -242,7 +243,7 @@ export type ConfirmTransactionDialogStateOptions = {
 // The only builder of the confirmation dialog state: it owns the simulation-mode/passthrough rule, the block number source and the RPC status read.
 export async function buildConfirmTransactionDialogState(ethereum: EthereumClientService, { simulationMode, getVisualisation = getPopupVisualisationState, blockNumberSource }: ConfirmTransactionDialogStateOptions): Promise<UpdateConfirmTransactionDialog['data']> {
 	const getVisualizedSimulatorState = async () => {
-		const isSimulationMode = simulationMode === 'activeSettings' ? (await getSettings()).simulationMode : simulationMode
+		const isSimulationMode = simulationMode === 'activeSettings' ? await getStoredSimulationMode() : simulationMode
 		return isSimulationMode ? await getVisualisation() : createPassthroughCompleteVisualizedSimulation()
 	}
 	const [visualizedSimulatorState, currentBlockNumber, rpcConnectionStatus] = await Promise.all([
@@ -317,8 +318,10 @@ export async function updateConfirmTransactionView(ethereum: EthereumClientServi
 	try {
 		const pendingTransactionAndSignableMessages = await getPendingTransactionsAndMessages()
 		if (pendingTransactionAndSignableMessages.length === 0) return false
+		const settings = settingsIfRpcConfigurationReady(await getSettingsSnapshot())
+		if (settings === undefined) return false
 		const dialog = await buildConfirmTransactionDialogState(ethereum, {
-			simulationMode: 'activeSettings',
+			simulationMode: settings.simulationMode,
 			getVisualisation: async () => await updatePopupVisualisationIfNeeded(ethereum, tokenPriceService, { onlyIfNotAlreadyUpdating }),
 			blockNumberSource: { kind: 'fetch', abortController: undefined },
 		})
@@ -545,7 +548,7 @@ async function resolveReadPendingRequest(ethereum: EthereumClientService, tokenP
 			await updatePendingTransactionOrMessageInstance(pendingTransactionOrMessage, async (transaction) => modifyObject(transaction, { approvalStatus }))
 			await updateConfirmTransactionView(ethereum, tokenPriceService)
 		}
-		if ((await getSettings()).simulationMode || !simulationModeGuard.allowsSignerForward()) {
+		if (await getStoredSimulationMode() || !simulationModeGuard.allowsSignerForward()) {
 			await setApprovalStatusAndUpdateView(SIMULATION_MODE_ENABLED_AFTER_REQUEST)
 			return false
 		}

@@ -10,7 +10,7 @@ export async function getConfiguredSigningGnosisSafeForChain(activeSigningSafeAd
 	return resolveSigningGnosisSafe(activeSigningSafeAddress, chainId, signerAccounts, await getUserAddressBookEntriesForChainIdMorePreciseFirst(chainId))
 }
 
-export async function getConfiguredSigningGnosisSafe(settings: Settings, signerAccounts: readonly bigint[]) {
+export async function getConfiguredSigningGnosisSafe(settings: Pick<Settings, 'simulationMode' | 'activeSigningSafeAddress' | 'activeRpcNetwork'>, signerAccounts: readonly bigint[]) {
 	if (settings.simulationMode) return undefined
 	return await getConfiguredSigningGnosisSafeForChain(settings.activeSigningSafeAddress, settings.activeRpcNetwork.chainId, signerAccounts)
 }

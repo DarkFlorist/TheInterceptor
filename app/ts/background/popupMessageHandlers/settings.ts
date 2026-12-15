@@ -6,7 +6,7 @@ import { isJSON } from '../../utils/json.js'
 import { silenceChromeUnCaughtPromise } from '../../utils/requests.js'
 import type { SimulationServicesOwner } from '../../simulation/serviceLifecycle.js'
 import { getRpcList, setRpcList } from '../storageVariables.js'
-import { exportSettingsAndAddressBook, getMetamaskCompatibilityMode, getGnosisSafeAppsCompatibilityMode, getSettings, getUseTabsInsteadOfPopup, changeSimulationMode } from '../settings.js'
+import { exportSettingsAndAddressBook, getMetamaskCompatibilityMode, getGnosisSafeAppsCompatibilityMode, getSettingsForConfigurationChange, getUseTabsInsteadOfPopup, changeSimulationMode } from '../settings.js'
 import { importSettingsAndAddressBook } from '../settingsImport.js'
 import { sendPopupMessageToOpenWindows } from '../backgroundUtils.js'
 import { resolveRpcNetworkAfterListChange } from '../../utils/rpcNetworkChange.js'
@@ -18,8 +18,9 @@ export async function settingsOpened() {
 	const metamaskCompatibilityModePromise = silenceChromeUnCaughtPromise(getMetamaskCompatibilityMode())
 	const safeAppsCompatibilityModePromise = silenceChromeUnCaughtPromise(getGnosisSafeAppsCompatibilityMode())
 	const rpcEntriesPromise = silenceChromeUnCaughtPromise(getRpcList())
-	const settingsPromise = silenceChromeUnCaughtPromise(getSettings())
+	const settingsPromise = silenceChromeUnCaughtPromise(getSettingsForConfigurationChange())
 
+	const configuration = await settingsPromise
 	await sendPopupMessageToOpenWindows({
 		method: 'popup_requestSettingsReply' as const,
 		data: {
@@ -27,7 +28,7 @@ export async function settingsOpened() {
 			metamaskCompatibilityMode: await metamaskCompatibilityModePromise,
 			safeAppsCompatibilityMode: await safeAppsCompatibilityModePromise,
 			rpcEntries: await rpcEntriesPromise,
-			activeRpcNetwork: (await settingsPromise).activeRpcNetwork
+			activeRpcNetwork: configuration.activeRpcNetwork
 		}
 	})
 }
@@ -67,11 +68,14 @@ export async function exportSettings() {
 
 export async function setNewRpcList(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, request: SetRpcList) {
 	await runActiveSettingsTransition(simulationServicesOwner, websiteTabConnections, async () => {
-		const [settings, previousEntries] = await Promise.all([getSettings(), getRpcList()])
+		const [settings, previousEntries] = await Promise.all([getSettingsForConfigurationChange(), getRpcList()])
 		await setRpcList(request.data)
 		await sendPopupMessageToOpenWindows({ method: 'popup_update_rpc_list', data: request.data })
-		const network = resolveRpcNetworkAfterListChange(settings.activeRpcNetwork, previousEntries, request.data)
-		if (network === undefined) return false
+		const network = settings.activeRpcNetwork === undefined
+			? request.data.find((entry) => entry.primary) ?? request.data[0]
+			: resolveRpcNetworkAfterListChange(settings.activeRpcNetwork, previousEntries, request.data)
+		// Restoring a usable list resumes grants and updates tab blocks even when the selection is independent of the list.
+		if (network === undefined) return settings.rpcConfigurationStatus === 'unavailable' && request.data.length > 0
 		await changeSimulationMode({ simulationMode: settings.simulationMode, rpcNetwork: network })
 		return true
 	}, { updateNetworkMetadata: true })
