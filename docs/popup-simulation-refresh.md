@@ -69,6 +69,12 @@ A run id is the random id of the background lifetime that ran the simulation (`l
 
 The confirmation popup tags displayed requests with a local `source` discriminant: `storage` for its initial paint and `background` for validated bootstrap or push copies. Only the latter carries a `reviewedResultId` that an accept returns unchanged; consumers must narrow the source before using it. The tag stays in popup state and is never persisted or sent over the wire. One bounded bootstrap loop fetches the confirmable copy.
 
+## Address-book re-labels
+
+Address-book saves, removals, ENS edits, Safe signer changes, watch-asset additions and settings imports schedule publication after the write commits. The background supervisor broadcasts the change and then replays the stored stack visualization from local names and recorded lookups without RPC requests. `popup_simulationsRelabelled` tells home and stack views to re-read stored data; the sharing dialog receives the updated visualization publication.
+
+A re-label preserves the simulation id and timestamps and increments `metadataRevision` so views accept newer metadata for the same simulation. It uses the simulation semaphore and a write-time run guard. Empty, invalidated, other-chain and legacy runs without recorded lookups are skipped. Real refreshes still simulate normally. Confirmation metadata is handled separately.
+
 ## RPC settings reads
 
 Use `getSettingsSnapshot` when work can continue with the RPC selection unavailable, such as settings repair, startup, or a disabled status publication. Code that needs a decoded active network can call `requireSettingsWithReadableNetwork` within a request or task boundary that handles unavailability. A decoded network can coexist with an unusable RPC list. Connection grants and request blocking use the ready projection in `websiteAccessPolicy.ts`, and connection grants confirm the network and endpoint again before granting.
