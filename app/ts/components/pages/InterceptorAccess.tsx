@@ -243,7 +243,7 @@ export function InterceptorAccess() {
 				return false
 			}
 			if (parsed.method === 'popup_requestSettingsReply') {
-				activeRpcChainId.value = parsed.data.activeRpcNetwork.chainId
+				activeRpcChainId.value = parsed.data.activeRpcNetwork?.chainId
 				return false
 			}
 			if (parsed.method === 'popup_addressBookEntriesChanged') {

@@ -7,7 +7,7 @@ import { silenceChromeUnCaughtPromise } from '../../utils/requests.js'
 import type { SimulationServicesOwner } from '../../simulation/serviceLifecycle.js'
 import { setRpcListAndNotifyPages } from '../rpcList.js'
 import { getRpcList } from '../rpcListStorage.js'
-import { exportSettingsAndAddressBook, getMetamaskCompatibilityMode, getSafeAppsCompatibilityMode, getSettings, getUseTabsInsteadOfPopup, changeSimulationMode } from '../settings.js'
+import { exportSettingsAndAddressBook, getMetamaskCompatibilityMode, getGnosisSafeAppsCompatibilityMode, getSettingsForConfigurationChange, getUseTabsInsteadOfPopup, changeSimulationMode } from '../settings.js'
 import { importSettingsAndAddressBook } from '../settingsImport.js'
 import { sendPopupMessageToOpenWindows } from '../backgroundUtils.js'
 import { resolveRpcNetworkAfterListChange } from '../../utils/rpcNetworkChange.js'
@@ -17,16 +17,17 @@ import { updateAllContentScriptConfigurationAfterSettingsImport } from '../conte
 export async function settingsOpened() {
 	const useTabsInsteadOfPopupPromise = silenceChromeUnCaughtPromise(getUseTabsInsteadOfPopup())
 	const metamaskCompatibilityModePromise = silenceChromeUnCaughtPromise(getMetamaskCompatibilityMode())
-	const safeAppsCompatibilityModePromise = silenceChromeUnCaughtPromise(getSafeAppsCompatibilityMode())
-	const settingsPromise = silenceChromeUnCaughtPromise(getSettings())
+	const safeAppsCompatibilityModePromise = silenceChromeUnCaughtPromise(getGnosisSafeAppsCompatibilityMode())
+	const settingsPromise = silenceChromeUnCaughtPromise(getSettingsForConfigurationChange())
 
+	const configuration = await settingsPromise
 	await sendPopupMessageToOpenWindows({
 		method: 'popup_requestSettingsReply' as const,
 		data: {
 			useTabsInsteadOfPopup: await useTabsInsteadOfPopupPromise,
 			metamaskCompatibilityMode: await metamaskCompatibilityModePromise,
 			safeAppsCompatibilityMode: await safeAppsCompatibilityModePromise,
-			activeRpcNetwork: (await settingsPromise).activeRpcNetwork
+			activeRpcNetwork: configuration.activeRpcNetwork
 		}
 	})
 }
@@ -48,12 +49,18 @@ export async function importSettings(settingsData: ImportSettings, websiteTabCon
 }
 
 // The popup command boundary owns admission; this workflow shares the active-settings commit and post-commit effects.
-export async function importSettingsAndRefresh(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, request: ImportSettings) {
-	await runActiveSettingsTransition(simulationServicesOwner, websiteTabConnections, async () => {
-		const reply = await importSettings(request, websiteTabConnections)
-		await sendPopupMessageToOpenWindows(reply)
-		return reply.data.success
-	}, { refreshAlways: true })
+export async function importSettingsAndRefresh(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, request: ImportSettings, scheduleAddressBookChanged: () => void) {
+	let imported = false
+	try {
+		await runActiveSettingsTransition(simulationServicesOwner, websiteTabConnections, async () => {
+			const reply = await importSettings(request, websiteTabConnections)
+			imported = reply.data.success
+			await sendPopupMessageToOpenWindows(reply)
+			return imported
+		}, { refreshAlways: true })
+	} finally {
+		if (imported) scheduleAddressBookChanged()
+	}
 }
 
 export async function exportSettings() {
@@ -66,10 +73,13 @@ export async function exportSettings() {
 
 export async function setNewRpcList(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, request: SetRpcList) {
 	await runActiveSettingsTransition(simulationServicesOwner, websiteTabConnections, async () => {
-		const [settings, previousEntries] = await Promise.all([getSettings(), getRpcList()])
+		const [settings, previousEntries] = await Promise.all([getSettingsForConfigurationChange(), getRpcList()])
 		await setRpcListAndNotifyPages(request.data)
-		const network = resolveRpcNetworkAfterListChange(settings.activeRpcNetwork, previousEntries, request.data)
-		if (network === undefined) return false
+		const network = settings.activeRpcNetwork === undefined
+			? request.data.find((entry) => entry.primary) ?? request.data[0]
+			: resolveRpcNetworkAfterListChange(settings.activeRpcNetwork, previousEntries, request.data)
+		// Restoring a usable list resumes grants and updates tab blocks even when the selection is independent of the list.
+		if (network === undefined) return settings.rpcConfigurationStatus === 'unavailable' && request.data.length > 0
 		await changeSimulationMode({ simulationMode: settings.simulationMode, rpcNetwork: network })
 		return true
 	}, { updateNetworkMetadata: true })

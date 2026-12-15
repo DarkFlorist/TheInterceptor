@@ -1,10 +1,10 @@
+import { createAddressBookChangePublisher } from './addressBookChangePublication.js'
 import { createPopupSettingsCoordinator } from './popupSettingsCoordinator.js'
 import { sendPopupMessageToOpenWindows } from './backgroundUtils.js'
 import { popupSettingsOperations, type PopupSettingsAdmittedRequest } from '../types/popupSettingsProtocol.js'
 import type { PopupMessage } from '../types/interceptor-messages.js'
 import type { PopupReplyOption } from '../types/interceptor-reply-messages.js'
 import { popupMessageHandler, type PopupMessageDispatcherContext, type PopupMessageHandlerMap } from './popupMessageHandlerRegistry.js'
-import { getSettings } from './settings.js'
 import { changeActiveAddress, enableSimulationMode, importSettingsAndRefresh, modifyMakeMeRich, popupChangeActiveRpc, setNewRpcList } from './popupMessageHandlers.js'
 import { runPopupSimulationRefresh } from './popupSimulationRefreshQueue.js'
 
@@ -13,7 +13,7 @@ const settingsCoordinator = createPopupSettingsCoordinator(async (data) => await
 function settingsCommand<Method extends PopupSettingsAdmittedRequest['method']>(method: Method, action: (context: PopupMessageDispatcherContext, request: Extract<PopupMessage, { method: Method }>) => Promise<PopupReplyOption | void>) {
 	return popupMessageHandler(method, async (context, request) => {
 		const descriptor = popupSettingsOperations[method]
-		const admission = await settingsCoordinator.run(descriptor.operation, async () => await action({ ...context, settings: await getSettings() }, request))
+		const admission = await settingsCoordinator.run(descriptor.operation, async () => await action(context, request))
 		if (admission.accepted) return admission.result
 		const message = 'Another popup is changing settings. Please wait for it to finish, then try again.'
 		const reply = descriptor.reply
@@ -32,7 +32,7 @@ export const popupSettingsCommandHandlers = {
 		await setNewRpcList(context.simulationServicesOwner, context.websiteTabConnections, request)
 		return { type: 'PopupSettingsChangeReply', ok: true }
 	}),
-	popup_import_settings: settingsCommand('popup_import_settings', async (context, request) => await importSettingsAndRefresh(context.simulationServicesOwner, context.websiteTabConnections, request)),
+	popup_import_settings: settingsCommand('popup_import_settings', async (context, request) => await importSettingsAndRefresh(context.simulationServicesOwner, context.websiteTabConnections, request, createAddressBookChangePublisher(context.simulationServicesOwner))),
 	popup_changeActiveAddress: settingsCommand('popup_changeActiveAddress', async (context, request) => await changeActiveAddress(context.simulationServicesOwner, context.websiteTabConnections, request)),
 	popup_changeActiveRpc: settingsCommand('popup_changeActiveRpc', async (context, request) => await popupChangeActiveRpc(context.simulationServicesOwner, context.websiteTabConnections, request)),
 	popup_enableSimulationMode: settingsCommand('popup_enableSimulationMode', async (context, request) => {

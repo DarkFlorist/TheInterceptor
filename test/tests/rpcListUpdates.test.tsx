@@ -8,6 +8,7 @@ import { ConfirmTransaction } from '../../app/ts/components/pages/ConfirmTransac
 import { FetchSimulationStack } from '../../app/ts/components/pages/FetchSimulationStack.js'
 import { InterceptorAccess } from '../../app/ts/components/pages/InterceptorAccess.js'
 import { WebsiteAccessView } from '../../app/ts/components/pages/WebsiteAccess.js'
+import { ConfigureRpcConnection } from '../../app/ts/components/subcomponents/ConfigureRpcConnection.js'
 import type { PendingAccessRequest, PendingTransaction } from '../../app/ts/types/accessRequest.js'
 import type { AddressBookEntry } from '../../app/ts/types/addressBookTypes.js'
 import type { OriginalSendRequestParameters } from '../../app/ts/types/JsonRpc-types.js'
@@ -330,6 +331,22 @@ async function renderRpcEntryNames(rpcListRequestAnswer: RpcEntries | undefined)
 }
 
 describe('useRpcConnectionsList', () => {
+	for (const entries of [[], rpcEntriesWhenPageOpened]) test(`adding a connection waits for the initial list (${ entries.length } entries)`, async () => {
+		const dom = installDomMock()
+		const browserMock = installPopupBrowserMock({ rpcListRequestAnswer: undefined })
+		try {
+			await act(() => { render(<RpcConnectionsProvider><ConfigureRpcConnection /></RpcConnectionsProvider>, dom.document.body) })
+			assert.equal(browserMock.countRpcListRequests(), 1)
+			assert.doesNotMatch(dom.document.body.textContent, /New RPC Connection/u)
+			await browserMock.replyToRpcListRequest(0, entries)
+			assert.match(dom.document.body.textContent, /New RPC Connection/u)
+		} finally {
+			await act(() => { render(null, dom.document.body) })
+			browserMock.restore()
+			dom.restore()
+		}
+	})
+
 	test('requests the RPC list once on mount and shows the direct reply', async () => {
 		const page = await renderRpcEntryNames(rpcEntriesWhenPageOpened)
 		try {
