@@ -856,7 +856,6 @@ const SettingsOpenedReply = funtypes.ReadonlyObject({
 		metamaskCompatibilityMode: funtypes.Boolean,
 		safeAppsCompatibilityMode: funtypes.Boolean,
 		activeRpcNetwork: funtypes.Union(RpcNetwork, funtypes.Undefined),
-		rpcEntries: RpcEntries,
 	})
 }).asReadonly()
 

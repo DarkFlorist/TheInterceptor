@@ -5,7 +5,8 @@ import { serialize } from '../../types/wire-types.js'
 import { isJSON } from '../../utils/json.js'
 import { silenceChromeUnCaughtPromise } from '../../utils/requests.js'
 import type { SimulationServicesOwner } from '../../simulation/serviceLifecycle.js'
-import { getRpcList, setRpcList } from '../storageVariables.js'
+import { setRpcListAndNotifyPages } from '../rpcList.js'
+import { getRpcList } from '../rpcListStorage.js'
 import { exportSettingsAndAddressBook, getMetamaskCompatibilityMode, getGnosisSafeAppsCompatibilityMode, getSettingsForConfigurationChange, getUseTabsInsteadOfPopup, changeSimulationMode } from '../settings.js'
 import { importSettingsAndAddressBook } from '../settingsImport.js'
 import { sendPopupMessageToOpenWindows } from '../backgroundUtils.js'
@@ -17,7 +18,6 @@ export async function settingsOpened() {
 	const useTabsInsteadOfPopupPromise = silenceChromeUnCaughtPromise(getUseTabsInsteadOfPopup())
 	const metamaskCompatibilityModePromise = silenceChromeUnCaughtPromise(getMetamaskCompatibilityMode())
 	const safeAppsCompatibilityModePromise = silenceChromeUnCaughtPromise(getGnosisSafeAppsCompatibilityMode())
-	const rpcEntriesPromise = silenceChromeUnCaughtPromise(getRpcList())
 	const settingsPromise = silenceChromeUnCaughtPromise(getSettingsForConfigurationChange())
 
 	const configuration = await settingsPromise
@@ -27,7 +27,6 @@ export async function settingsOpened() {
 			useTabsInsteadOfPopup: await useTabsInsteadOfPopupPromise,
 			metamaskCompatibilityMode: await metamaskCompatibilityModePromise,
 			safeAppsCompatibilityMode: await safeAppsCompatibilityModePromise,
-			rpcEntries: await rpcEntriesPromise,
 			activeRpcNetwork: configuration.activeRpcNetwork
 		}
 	})
@@ -75,8 +74,7 @@ export async function exportSettings() {
 export async function setNewRpcList(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, request: SetRpcList) {
 	await runActiveSettingsTransition(simulationServicesOwner, websiteTabConnections, async () => {
 		const [settings, previousEntries] = await Promise.all([getSettingsForConfigurationChange(), getRpcList()])
-		await setRpcList(request.data)
-		await sendPopupMessageToOpenWindows({ method: 'popup_update_rpc_list', data: request.data })
+		await setRpcListAndNotifyPages(request.data)
 		const network = settings.activeRpcNetwork === undefined
 			? request.data.find((entry) => entry.primary) ?? request.data[0]
 			: resolveRpcNetworkAfterListChange(settings.activeRpcNetwork, previousEntries, request.data)

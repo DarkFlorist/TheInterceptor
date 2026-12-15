@@ -7,7 +7,7 @@ import { TextInput } from './TextField.js'
 import type { RpcEntries, RpcEntry, RpcNetwork } from '../../types/rpc.js'
 import { getActiveRpcNetworkForConfigurationEditing } from '../../background/settings.js'
 import { getChainName } from '../../utils/constants.js'
-import { useRpcConnectionsList } from '../pages/SettingsView.js'
+import { useRpcConnectionsState } from '../hooks/useRpcConnectionsList.js'
 import { EthereumJSONRpcRequestHandler } from '../../simulation/services/EthereumJSONRpcRequestHandler.js'
 import { type EthSimulateV1Params, EthSimulateV1Result } from '../../types/ethSimulate-types.js'
 import { JsonRpcResponseError } from '../../utils/errors.js'
@@ -112,8 +112,16 @@ function useQueryRpc() {
 }
 
 export const ConfigureRpcConnection = ({ rpcInfo }: { rpcInfo?: RpcEntry }) => {
-	const rpcEntries = useRpcConnectionsList()
+	const rpcEntries = useRpcConnectionsState()
 	const modalRef = useRef<HTMLDialogElement>(null)
+
+	if (rpcEntries.value === undefined) return <></>
+
+	// Read after the active-network lookup so edits include updates received during that await.
+	const currentEntries = () => {
+		if (rpcEntries.value === undefined) throw new Error('RPC connections are still loading.')
+		return rpcEntries.value
+	}
 
 	const showConfigurationModal = () => modalRef.current?.showModal()
 
@@ -121,7 +129,7 @@ export const ConfigureRpcConnection = ({ rpcInfo }: { rpcInfo?: RpcEntry }) => {
 
 	const saveRpcEntry = async (rpcEntry: RpcEntry) => {
 		const activeRpcNetwork = await getActiveRpcNetworkForConfigurationEditing()
-		await saveRpcEntryAndKeepActiveRpcConsistent(rpcEntry, rpcInfo, rpcEntries.value, activeRpcNetwork,
+		await saveRpcEntryAndKeepActiveRpcConsistent(rpcEntry, rpcInfo, currentEntries(), activeRpcNetwork,
 			async (entries) => await requestPopupSettingsChange({ method: 'popup_set_rpc_list', data: entries }),
 			async (entry) => await requestPopupSettingsChange({ method: 'popup_changeActiveRpc', data: entry })
 		)
@@ -129,7 +137,7 @@ export const ConfigureRpcConnection = ({ rpcInfo }: { rpcInfo?: RpcEntry }) => {
 
 	const removeRpcEntry = async (entry: RpcEntry) => {
 		const activeRpcNetwork = await getActiveRpcNetworkForConfigurationEditing()
-		await removeRpcEntryAndKeepActiveRpcConsistent(entry, rpcEntries.value, activeRpcNetwork,
+		await removeRpcEntryAndKeepActiveRpcConsistent(entry, currentEntries(), activeRpcNetwork,
 			async (entries) => await requestPopupSettingsChange({ method: 'popup_set_rpc_list', data: entries }),
 			async (entry) => await requestPopupSettingsChange({ method: 'popup_changeActiveRpc', data: entry })
 		)
