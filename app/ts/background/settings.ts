@@ -320,9 +320,9 @@ export const getMetamaskCompatibilityMode = async() => (await browserStorageLoca
 export const metamaskCompatibilityModeStorageWrite = (metamaskCompatibilityMode: boolean): StorageWrite => ({ metamaskCompatibilityMode })
 export const persistMetamaskCompatibilityMode = async(metamaskCompatibilityMode: boolean) => await browserStorageLocalSet(metamaskCompatibilityModeStorageWrite(metamaskCompatibilityMode))
 
-export const getSafeAppsCompatibilityMode = async() => (await browserStorageLocalGet('safeAppsCompatibilityMode'))?.safeAppsCompatibilityMode ?? false
-export const safeAppsCompatibilityModeStorageWrite = (safeAppsCompatibilityMode: boolean): StorageWrite => ({ safeAppsCompatibilityMode })
-export const setSafeAppsCompatibilityMode = async(safeAppsCompatibilityMode: boolean) => await browserStorageLocalSet(safeAppsCompatibilityModeStorageWrite(safeAppsCompatibilityMode))
+export const getGnosisSafeAppsCompatibilityMode = async() => (await browserStorageLocalGet('safeAppsCompatibilityMode'))?.safeAppsCompatibilityMode ?? false
+export const gnosisSafeAppsCompatibilityModeStorageWrite = (safeAppsCompatibilityMode: boolean): StorageWrite => ({ safeAppsCompatibilityMode })
+export const setGnosisSafeAppsCompatibilityMode = async(safeAppsCompatibilityMode: boolean) => await browserStorageLocalSet(gnosisSafeAppsCompatibilityModeStorageWrite(safeAppsCompatibilityMode))
 
 // A backup requires a real selected network. Configuration repair remains available through the RPC editor and import; exporting must never invent an active selection.
 export async function exportSettingsAndAddressBook(): Promise<ExportedSettings> {
@@ -345,7 +345,7 @@ export async function exportSettingsAndAddressBook(): Promise<ExportedSettings> 
 			addressBookEntries: await getUserAddressBookEntries(),
 			useTabsInsteadOfPopup: await getUseTabsInsteadOfPopup(),
 			metamaskCompatibilityMode: await getMetamaskCompatibilityMode(),
-			safeAppsCompatibilityMode: await getSafeAppsCompatibilityMode(),
+			safeAppsCompatibilityMode: await getGnosisSafeAppsCompatibilityMode(),
 		}
 	}
 }
@@ -360,6 +360,7 @@ export async function requireSettingsWithReadableNetwork(): Promise<Settings> {
 
 // Configuration editing can recover a missing selection without inheriting the dormant client's network or website approvals.
 export type ConfigurationComparisonSettings = Omit<Settings, 'websiteAccess' | 'activeRpcNetwork'> & {
+	readonly rpcConfigurationStatus: RpcConfigurationState['status']
 	readonly activeRpcNetwork: RpcNetwork | undefined
 }
 
@@ -367,5 +368,5 @@ export async function getSettingsForConfigurationChange(): Promise<Configuration
 	const { storedItems, rpcConfiguration, storageReadError } = await readSettingsStorage()
 	if (storageReadError !== undefined) throw storageReadError.error
 	const { websiteAccess: _websiteAccess, ...fields } = await getSettingsFieldsFromStorageItems(storedItems)
-	return { ...fields, activeRpcNetwork: 'activeRpcNetwork' in rpcConfiguration ? rpcConfiguration.activeRpcNetwork : undefined }
+	return { ...fields, rpcConfigurationStatus: rpcConfiguration.status, activeRpcNetwork: 'activeRpcNetwork' in rpcConfiguration ? rpcConfiguration.activeRpcNetwork : undefined }
 }

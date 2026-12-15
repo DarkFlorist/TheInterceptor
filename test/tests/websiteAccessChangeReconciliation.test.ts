@@ -327,7 +327,7 @@ test('unavailable RPC settings skip deferred access prompts without per-connecti
 	assert.equal(runtimeMessages.some((message) => typeof message === 'object' && message !== null && 'method' in message && message.method === 'popup_UnexpectedErrorOccured'), false)
 })
 
-test('reconciliation skips grant attempts when the network is readable but the RPC list is empty', async () => {
+test('an empty RPC list pauses grants until restoring entries reconciles approvals and tab blocks', async () => {
 	installBrowserMock()
 	const modules = await loadModules()
 	const websiteOrigin = 'https://approved.example'
@@ -340,10 +340,26 @@ test('reconciliation skips grant attempts when the network is readable but the R
 	const { port, messages } = createPort(socket.tabId)
 	const connection = { port, socket, websiteOrigin, approved: false, wantsToConnect: true }
 	const connections = new Map([[socket.tabId, { connections: { [modules.websiteSocketToString(socket)]: connection } }]])
+	spyOn(browser.declarativeNetRequest, 'getSessionRules').mockResolvedValue([{ id: 17, action: { type: 'block' }, condition: { tabIds: [socket.tabId] } }])
+	const updateRules = spyOn(browser.declarativeNetRequest, 'updateSessionRules')
 	await reconcileWebsiteApprovalAccesses(connections, settings)
 	assert.equal(grant.mock.calls.length, 0)
 	assert.equal(connection.approved, false)
 	assert.equal(messages.some((message) => message.method === 'connect'), false)
+	const { setNewRpcList } = await import('../../app/ts/background/popupMessageHandlers/settings.js')
+	const { simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
+	try {
+		updateRules.mockClear()
+		const other = { ...settings.activeRpcNetwork, chainId: 2n, httpsRpc: 'https://other.example' }
+		await setNewRpcList(simulationServicesOwner, connections, { method: 'popup_set_rpc_list', data: [other] })
+		assert.deepEqual((await modules.requireSettingsWithReadableNetwork()).activeRpcNetwork, settings.activeRpcNetwork)
+		assert.equal(connection.approved, true)
+		assert.equal(messages.filter((message) => message.method === 'connect').length, 1)
+		assert.deepEqual(updateRules.mock.calls, [[{ removeRuleIds: [17] }]])
+	} finally {
+		await waitForBackgroundTasks()
+		simulationServicesOwner.getCurrent().ethereum.setBlockPolling(false)
+	}
 })
 
 test.each(['endpoint', 'chain with different address policy', 'repeated endpoint changes'] as const)('reconciliation handles %s during grant admission', async change => {
