@@ -251,13 +251,16 @@ describe('Gnosis Safe transaction support', () => {
 			owners: encodeFunctionCall(GNOSIS_SAFE_ABI, 'getOwners', []).slice(0, 10),
 			threshold: encodeFunctionCall(GNOSIS_SAFE_ABI, 'getThreshold', []).slice(0, 10),
 		}
-		const createEthereum = (contractOwner = false, version = '1.4.1') => ({
+		// EIP-7702 delegation designator: 0xef0100 followed by the 20-byte delegate address.
+		const eip7702DelegatedOwnerCode = bytesFromHex('0xef010063c0c19a282a1b52b07dd5a65b58948a07dae32b')
+		const createEthereum = (ownerCodeKind: 'none' | 'contract' | 'eip7702-delegation' = 'none', version = '1.4.1') => ({
 			async getBlockNumber() {
 				return 123n
 			},
 			async getCode(address: bigint, blockTag: bigint | string) {
 				assert.equal(blockTag, 123n)
-				return address === 0x1234n || contractOwner ? new Uint8Array([1]) : new Uint8Array()
+				if (address === 0x1234n || ownerCodeKind === 'contract') return new Uint8Array([1])
+				return ownerCodeKind === 'eip7702-delegation' ? eip7702DelegatedOwnerCode : new Uint8Array()
 			},
 			async call(transaction: { readonly input: Uint8Array }, blockTag: bigint | string) {
 				assert.equal(blockTag, 123n)
@@ -285,13 +288,15 @@ describe('Gnosis Safe transaction support', () => {
 			validateGnosisSafeOwnerIsEoa(createEthereum(), 0x1234n, 0x9abcn),
 			(error) => isGnosisSafeOwnerValidationFailure(error) && /is not an owner of Gnosis Safe/u.test(error.message),
 		)
-		await assert.rejects(createGnosisSafeOwnerValidator(createEthereum(true), 0x1234n, snapshot).assertEoaOwner(owner), /supports EOA owners only/u)
+		await assert.rejects(createGnosisSafeOwnerValidator(createEthereum('contract'), 0x1234n, snapshot).assertEoaOwner(owner), /supports EOA owners only/u)
 		await assert.rejects(
-			validateGnosisSafeOwnerIsEoa(createEthereum(true), 0x1234n, owner),
+			validateGnosisSafeOwnerIsEoa(createEthereum('contract'), 0x1234n, owner),
 			(error) => isGnosisSafeOwnerValidationFailure(error) && /supports EOA owners only/u.test(error.message),
 		)
+		await assert.doesNotReject(createGnosisSafeOwnerValidator(createEthereum('eip7702-delegation'), 0x1234n, snapshot).assertEoaOwner(owner))
+		assert.deepEqual((await validateGnosisSafeOwnerIsEoa(createEthereum('eip7702-delegation'), 0x1234n, owner)).snapshot, snapshot)
 		await assert.rejects(
-			getGnosisSafeContractState(createEthereum(false, '2.0.0'), 0x1234n),
+			getGnosisSafeContractState(createEthereum('none', '2.0.0'), 0x1234n),
 			(error) => isGnosisSafeContractValidationFailure(error) && /version 2\.0\.0 is not supported/u.test(error.message),
 		)
 	})
