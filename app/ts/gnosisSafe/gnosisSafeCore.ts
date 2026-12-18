@@ -221,8 +221,8 @@ export function createGnosisSafeOwnerValidator(
 			validation = (async () => {
 				const ownerCode = await ethereum.getCode(owner, snapshot.blockNumber, undefined)
 				// An EIP-7702 delegated account reports a 23-byte delegation designator as its code, but it keeps its private key, and a Safe checks an owner's ECDSA signature with ecrecover alone, so it signs like any other EOA owner.
-				const isEip7702DelegatedEoa = getDelegateFromCode(ownerCode) !== undefined
-				if (ownerCode.length > 0 && !isEip7702DelegatedEoa) {
+				const isContractOwner = ownerCode.length > 0 && getDelegateFromCode(ownerCode) === undefined
+				if (isContractOwner) {
 					throw createGnosisSafeOwnerValidationFailure(`${ addressString(owner) } is a contract owner. This Gnosis Safe workflow currently supports EOA owners only.`)
 				}
 			})()

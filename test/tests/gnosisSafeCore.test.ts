@@ -253,13 +253,16 @@ describe('Gnosis Safe transaction support', () => {
 		}
 		// EIP-7702 delegation designator: 0xef0100 followed by the 20-byte delegate address.
 		const eip7702DelegatedOwnerCode = bytesFromHex('0xef010063c0c19a282a1b52b07dd5a65b58948a07dae32b')
-		const createEthereum = (ownerCodeKind: 'none' | 'contract' | 'eip7702-delegation' = 'none', version = '1.4.1') => ({
+		// Contract code that only resembles a designator: correct prefix, one byte short of the 23-byte length.
+		const designatorLikeContractCode = bytesFromHex('0xef010063c0c19a282a1b52b07dd5a65b58948a07dae3')
+		const createEthereum = (ownerCodeKind: 'none' | 'contract' | 'designator-like-contract' | 'eip7702-delegation' = 'none', version = '1.4.1') => ({
 			async getBlockNumber() {
 				return 123n
 			},
 			async getCode(address: bigint, blockTag: bigint | string) {
 				assert.equal(blockTag, 123n)
 				if (address === 0x1234n || ownerCodeKind === 'contract') return new Uint8Array([1])
+				if (ownerCodeKind === 'designator-like-contract') return designatorLikeContractCode
 				return ownerCodeKind === 'eip7702-delegation' ? eip7702DelegatedOwnerCode : new Uint8Array()
 			},
 			async call(transaction: { readonly input: Uint8Array }, blockTag: bigint | string) {
@@ -293,6 +296,7 @@ describe('Gnosis Safe transaction support', () => {
 			validateGnosisSafeOwnerIsEoa(createEthereum('contract'), 0x1234n, owner),
 			(error) => isGnosisSafeOwnerValidationFailure(error) && /supports EOA owners only/u.test(error.message),
 		)
+		await assert.rejects(createGnosisSafeOwnerValidator(createEthereum('designator-like-contract'), 0x1234n, snapshot).assertEoaOwner(owner), /supports EOA owners only/u)
 		await assert.doesNotReject(createGnosisSafeOwnerValidator(createEthereum('eip7702-delegation'), 0x1234n, snapshot).assertEoaOwner(owner))
 		assert.deepEqual((await validateGnosisSafeOwnerIsEoa(createEthereum('eip7702-delegation'), 0x1234n, owner)).snapshot, snapshot)
 		await assert.rejects(
