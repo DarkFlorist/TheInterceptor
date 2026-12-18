@@ -165,6 +165,7 @@ async function loadModules() {
 		getActiveAddresses: metadataUtils.getActiveAddresses,
 		GnosisSafeSignatureRequirementLabel: gnosisSafeVisualizer.GnosisSafeSignatureRequirementLabel,
 		signaturesTheSignerProvides: gnosisSafeVisualizer.signaturesTheSignerProvides,
+		SIGNATURE_ALONE_NOT_ENOUGH_NOTE: gnosisSafeVisualizer.SIGNATURE_ALONE_NOT_ENOUGH_NOTE,
 	}
 }
 
@@ -734,6 +735,6 @@ describe('Gnosis Safe stack simulation', () => {
 		const labelText = dom.document.body.textContent ?? ''
 		dom.restore()
 		assert.equal(labelText.includes('Needs 2 of 2 owner signatures'), true)
-		assert.equal(labelText.includes('Other owners must also sign before this can execute'), true)
+		assert.equal(labelText.includes(modules.SIGNATURE_ALONE_NOT_ENOUGH_NOTE), true)
 	})
 })
