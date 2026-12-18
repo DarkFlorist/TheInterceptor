@@ -51,6 +51,9 @@ const signerAccountReplyTimeoutError = {
 	message: 'Signer wallet did not respond to the account request.',
 }
 
+// A timed-out passive account request still returns the accounts the wallet last reported for the tab, so callers can tell an unanswered request apart from a wallet error.
+export const isSignerAccountReplyTimeout = (error: ErrorWithCodeAndOptionalData | undefined) => error === signerAccountReplyTimeoutError
+
 async function waitForSignerAccountReply(future: Future<ErrorWithCodeAndOptionalData | undefined>, timeoutMs: number) {
 	let timeout: ReturnType<typeof setTimeout> | undefined
 	try {
