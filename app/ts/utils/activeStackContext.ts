@@ -11,14 +11,14 @@ export type ActiveStackContext =
 
 export const SIMULATION_STACK_CONTEXT = { simulationMode: true } as const satisfies ActiveStackContext
 
-export function getSafeStackContext(activeSafeAddress: bigint | undefined, chainId: bigint): ActiveStackContext {
+export function getGnosisSafeStackContext(activeSafeAddress: bigint | undefined, chainId: bigint): ActiveStackContext {
 	return { simulationMode: false, activeSafeAddress, chainId }
 }
 
 export function getActiveStackContext(settings: Pick<Settings, 'simulationMode' | 'activeSigningSafeAddress' | 'activeRpcNetwork'>): ActiveStackContext {
 	return settings.simulationMode
 		? SIMULATION_STACK_CONTEXT
-		: getSafeStackContext(settings.activeSigningSafeAddress, settings.activeRpcNetwork.chainId)
+		: getGnosisSafeStackContext(settings.activeSigningSafeAddress, settings.activeRpcNetwork.chainId)
 }
 
 export function activeStackContextsEqual(first: ActiveStackContext, second: ActiveStackContext) {
@@ -41,4 +41,10 @@ export function operationBelongsToActiveStackContext(
 
 export function getOperationsForActiveStackContext(stack: InterceptorTransactionStack, context: ActiveStackContext) {
 	return stack.operations.filter((operation) => operationBelongsToActiveStackContext(operation, context))
+}
+
+// Whole-stack sharing intentionally transports SAFE proposals and owner signatures as well as simulations. Exported data grants no import consent: the recipient must review each new proposal in the packaged stack page.
+export function getOperationsForStackExport(stack: InterceptorTransactionStack, safeTransactionHashes: ReadonlySet<bigint>) {
+	return stack.operations.filter((operation) => operationBelongsToActiveStackContext(operation, SIMULATION_STACK_CONTEXT)
+		|| (operation.type === 'Transaction' && operation.preSimulationTransaction.safeTransaction !== undefined && safeTransactionHashes.has(operation.preSimulationTransaction.safeTransaction.safeTxHash)))
 }

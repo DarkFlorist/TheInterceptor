@@ -55,6 +55,7 @@ describe('package scripts', () => {
 		const scripts = getPackageScripts()
 
 		assert.equal(getScript(scripts, 'typecheck').split(' && ')[0], 'bun run check:recovery-dependency')
+		assert.equal(getScript(scripts, 'typecheck').includes('compile-shared'), false)
 		assert.deepEqual(getScript(scripts, 'test').split(' && '), [
 			'bun run check:recovery-dependency',
 			'bun run compile-contracts',
@@ -110,16 +111,16 @@ describe('package scripts', () => {
 		assert.equal(fs.existsSync(path.join(repositoryRoot, 'scripts', 'install-firefox.sh')), false)
 	})
 
-	test('provides the browser-level Safe co-signer handoff check', () => {
+	test('provides the browser-level Gnosis Safe co-signer handoff check', () => {
 		const scripts = getPackageScripts()
 
-		assert.equal(getScript(scripts, 'test:chrome-safe-cosigning-communication'), 'bun ./test/benchmarks/chromeSafeCoSigningCommunication.ts')
+		assert.equal(getScript(scripts, 'test:chrome-gnosis-safe-cosigning-communication'), 'bun ./test/benchmarks/chromeGnosisSafeCoSigningCommunication.ts')
 	})
 
 	test('provides the browser-level Firefox provider injection check', () => {
 		const scripts = getPackageScripts()
 
-		assert.equal(getScript(scripts, 'test:firefox-provider-injection'), 'bun ./test/benchmarks/firefoxProviderInjection.ts')
+		assert.equal(getScript(scripts, 'test:firefox-provider-injection'), 'bun ./test/benchmarks/providerInjection.ts --browser=firefox')
 	})
 
 	test('typescript is new enough for micro-eth-signer declarations', () => {
@@ -160,7 +161,7 @@ describe('package scripts', () => {
 			'bun run check:recovery-dependency',
 			'bun run compile-contracts',
 			'bun run clean-js-output',
-			'bun --bun tsc --project tsconfig.json',
+			'bun ./scripts/compile-typescript.mts tsconfig-app-build.json',
 		])
 		assert.equal(declaration, true)
 		assert.equal(declarationMap, true)
