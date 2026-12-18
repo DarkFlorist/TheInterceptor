@@ -1,6 +1,6 @@
 import * as assert from 'node:assert'
 import { afterEach, test } from 'bun:test'
-import { installBrowserMock } from './backgroundEthAccountsTestHarness.js'
+import { installLegacyBackgroundBrowserMock } from './backgroundEthAccountsTestHarness.js'
 import { runSettingsStorageTransaction } from '../../app/ts/background/settingsStorageTransaction.js'
 import { userAddressBookEntriesStorageWrite } from '../../app/ts/background/storageVariables.js'
 import { useTabsInsteadOfPopupStorageWrite } from '../../app/ts/background/settings.js'
@@ -17,7 +17,7 @@ afterEach(() => {
 
 // A combined import retains one generic commit boundary, without address-book-specific bookkeeping.
 test('mixed address-book and settings writes use one storage commit and preserve state on failure', async () => {
-	const { setStorageHooks } = installBrowserMock()
+	const { setStorageHooks } = installLegacyBackgroundBrowserMock()
 	clearStorageHooks = () => { setStorageHooks({}) }
 	const writes: unknown[] = []
 	setStorageHooks({ beforeSet: async (items) => { writes.push(items) } })
@@ -35,7 +35,7 @@ test('mixed address-book and settings writes use one storage commit and preserve
 })
 
 test('settings transactions serialize plans and release the lock after a failed commit', async () => {
-	const { setStorageHooks } = installBrowserMock()
+	const { setStorageHooks } = installLegacyBackgroundBrowserMock()
 	clearStorageHooks = () => { setStorageHooks({}) }
 	const events: string[] = []
 	const firstCommit = new Promise<void>((resolve) => { releasePendingCommit = resolve })

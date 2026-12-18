@@ -4,13 +4,13 @@ import * as assert from 'assert'
 import { afterEach, describe, mock, spyOn, test } from 'bun:test'
 import * as errors from '../../app/ts/utils/errors.js'
 import * as contentScriptsUpdating from '../../app/ts/utils/contentScriptsUpdating.js'
-import { confirmedSignerOwnership, createEthereumWithGetBlockCounter, createPort, installBrowserMock, loadModules } from './backgroundEthAccountsTestHarness.js'
+import { confirmedSignerOwnership, createEthereumWithGetBlockCounter, createPort, installLegacyBackgroundBrowserMock, loadModules } from './backgroundEthAccountsTestHarness.js'
 import { withSilencedConsole } from './consoleSilence.js'
 
-type SetUpOptions = { readonly browserMockOptions?: Parameters<typeof installBrowserMock>[0], readonly interceptorDisabled?: boolean }
+type SetUpOptions = { readonly browserMockOptions?: Parameters<typeof installLegacyBackgroundBrowserMock>[0], readonly interceptorDisabled?: boolean }
 
 async function setUpApprovedConnectionAndOtherTab({ browserMockOptions = {}, interceptorDisabled = false }: SetUpOptions = {}) {
-	const { reloadedTabIds, runtimeMessages } = installBrowserMock(browserMockOptions)
+	const { reloadedTabIds, runtimeMessages } = installLegacyBackgroundBrowserMock(browserMockOptions)
 	const modules = await loadModules()
 	const websiteOrigin = 'https://example.test'
 	const website = { websiteOrigin, icon: undefined, title: undefined }
@@ -100,7 +100,7 @@ afterEach(() => {
 })
 
 test('reports grant notification and block failures after reconciliation releases its lock', async () => {
-	installBrowserMock()
+	installLegacyBackgroundBrowserMock()
 	const modules = await loadModules()
 	const { reconcileWebsiteApprovalAccesses } = await importAccessManagement()
 	const websiteOrigin = 'https://grant-failure.test'
@@ -274,7 +274,7 @@ describe('website access registration and reconciliation', () => {
 
 
 for (const edit of ['approval', 'multi-approval', 'blocking', 'new-blocking-record', 'rolled-back-approval', 'unknown-outcome'] as const) test(`an unreadable post-write snapshot uses the committed authority scope for a ${ edit } edit`, async () => {
-	const { setStorageHooks } = installBrowserMock()
+	const { setStorageHooks } = installLegacyBackgroundBrowserMock()
 	const modules = await loadModules()
 	const { applyWebsiteAccessUpdate } = await import('../../app/ts/background/applyWebsiteAccessUpdate.js')
 	const origins = ['scope-a.test', 'scope-b.test']
@@ -312,7 +312,7 @@ for (const edit of ['approval', 'multi-approval', 'blocking', 'new-blocking-reco
 })
 
 test('unavailable RPC settings skip deferred access prompts without per-connection internal errors', async () => {
-	const { runtimeMessages } = installBrowserMock()
+	const { runtimeMessages } = installLegacyBackgroundBrowserMock()
 	const modules = await loadModules()
 	const settings = await modules.requireSettingsWithReadableNetwork()
 	await browser.storage.local.set({ activeRpcNetwork: 'corrupt' })
@@ -328,7 +328,7 @@ test('unavailable RPC settings skip deferred access prompts without per-connecti
 })
 
 test('an empty RPC list pauses grants until restoring entries reconciles approvals and tab blocks', async () => {
-	installBrowserMock()
+	installLegacyBackgroundBrowserMock()
 	const modules = await loadModules()
 	const websiteOrigin = 'https://approved.example'
 	await modules.updateWebsiteAccess(() => [{ website: { websiteOrigin, icon: undefined, title: undefined }, access: true, addressAccess: undefined }])
@@ -363,7 +363,7 @@ test('an empty RPC list pauses grants until restoring entries reconciles approva
 })
 
 test.each(['endpoint', 'chain with different address policy', 'repeated endpoint changes'] as const)('reconciliation handles %s during grant admission', async change => {
-	installBrowserMock()
+	installLegacyBackgroundBrowserMock()
 	const modules = await loadModules()
 	const { browserStorageLocalSet } = await import('../../app/ts/utils/storageUtils.js')
 	const { updateUserAddressBookEntries } = await import('../../app/ts/background/storageVariables.js')
