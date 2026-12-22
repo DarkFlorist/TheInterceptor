@@ -242,44 +242,77 @@ export type BrowserMockOptions = {
 
 const noReceiverError = () => new Error('Could not establish connection. Receiving end does not exist.')
 
-export function createBrowserMock(options: BrowserMockOptions = {}) {
-	const extensionId = options.extensionId ?? 'interceptor-test-extension'
-	const manifestVersion = options.manifestVersion ?? 3
-	const handlers: BrowserMockHandlers = {
-		runtimeMessage: () => undefined,
-		tabMessage: () => { throw noReceiverError() },
-		...options.handlers,
-	}
-	const calls: BrowserMockCalls = {
-		runtimeSendMessage: [],
-		tabsSendMessage: [],
-		tabsCreate: [],
-		tabsUpdate: [],
-		tabsRemove: [],
-		tabsReload: [],
-		tabsExecuteScript: [],
-		windowsCreate: [],
-		windowsUpdate: [],
-		windowsRemove: [],
-		action: [],
-		declarativeNetRequestUpdates: [],
-	}
+// One factory per API namespace. Each returns the namespace's api together with the calls it records, so a namespace can be created and tested on its own; createBrowserMock composes them.
+
+type PickCalls<Names extends keyof BrowserMockCalls> = Pick<BrowserMockCalls, Names>
+
+export function createMockRuntime({ extensionId, manifestVersion, handlers }: { readonly extensionId: string, readonly manifestVersion: 2 | 3, readonly handlers: Pick<BrowserMockHandlers, 'runtimeMessage'> }) {
+	const calls: PickCalls<'runtimeSendMessage'> = { runtimeSendMessage: [] }
 	const connections: MockPortPair[] = []
+	const runtimeOnMessage = createMockEvent<[message: unknown, sender: RuntimeMessageSender, sendResponse: SendResponse], unknown>()
+	const runtimeOnConnect = createMockEvent<[port: browser.runtime.Port]>()
+	let runtimeLastError: browser.runtime._LastError | undefined
+	const api = {
+		id: extensionId,
+		get lastError() { return runtimeLastError },
+		set lastError(lastError: browser.runtime._LastError | undefined) { runtimeLastError = lastError },
+		getManifest: () => ({ manifest_version: manifestVersion }),
+		getURL: (path: string) => `chrome-extension://${ extensionId }/${ path.replace(/^\//, '') }`,
+		sendMessage: async (message: unknown) => {
+			calls.runtimeSendMessage.push(message)
+			return await handlers.runtimeMessage(message)
+		},
+		connect: (connectInfo: browser.runtime._ConnectConnectInfo = {}) => {
+			const pair = createMockPortPair({ name: connectInfo.name ?? '', sender: { id: extensionId } })
+			connections.push(pair)
+			queueMicrotask(() => { runtimeOnConnect.dispatch(pair.receiver.port) })
+			return pair.connector.port
+		},
+		onMessage: runtimeOnMessage,
+		onConnect: runtimeOnConnect,
+	}
 
-	const storageOnChanged = createMockEvent<[changes: StorageChanges, areaName: StorageAreaName]>()
-	const localStorage = createMockStorageArea(options.storage?.local ?? {}, (changes) => { storageOnChanged.dispatch(changes, 'local') })
-	const sessionStorage = createMockStorageArea(options.storage?.session ?? {}, (changes) => { storageOnChanged.dispatch(changes, 'session') })
+	// Delivers a message to runtime.onMessage listeners like the browser: a listener answers by returning a promise, or by returning true and calling sendResponse later.
+	const dispatchRuntimeMessage = async (message: unknown, sender: RuntimeMessageSender = { id: extensionId }): Promise<unknown> => {
+		const response = Promise.withResolvers<unknown>()
+		let responded = false
+		const sendResponse: SendResponse = (value) => {
+			if (responded) return
+			responded = true
+			response.resolve(value)
+		}
+		const listenerResults = runtimeOnMessage.dispatch(message, sender, sendResponse)
+		const promisedResponses = listenerResults.filter((result) => result instanceof Promise)
+		if (responded || promisedResponses.length > 0 || listenerResults.includes(true)) return await Promise.race([response.promise, ...promisedResponses])
+		return undefined
+	}
 
+	return { api, calls, connections, dispatchRuntimeMessage }
+}
+
+function createMockStorage(initialItems: BrowserMockOptions['storage'] = {}) {
+	const onChanged = createMockEvent<[changes: StorageChanges, areaName: StorageAreaName]>()
+	const local = createMockStorageArea(initialItems.local ?? {}, (changes) => { onChanged.dispatch(changes, 'local') })
+	const session = createMockStorageArea(initialItems.session ?? {}, (changes) => { onChanged.dispatch(changes, 'session') })
+	return {
+		api: { local: local.area, session: session.area, onChanged },
+		readStorage: (area: StorageAreaName = 'local') => area === 'local' ? local.readAllItems() : session.readAllItems(),
+	}
+}
+
+// Like a browser, ids are never handed out twice: each counter only grows, so a removed tab or window id cannot come back for a later create.
+const createIdAllocator = (seededIds: Iterable<number>, firstCreatedId = 1) => {
+	let lastId = Math.max(firstCreatedId - 1, ...seededIds)
+	return () => {
+		lastId += 1
+		return lastId
+	}
+}
+
+// The open tabs and windows. browser.tabs and browser.windows both act on this state, for example closing a window removes its tabs.
+export function createMockTabWindowState(options: Pick<BrowserMockOptions, 'tabs' | 'windows' | 'firstCreatedIds'> = {}) {
 	const windows = new Map<number, MockWindow>((options.windows ?? [{ id: 1, focused: true }]).map((seed) => [seed.id, createWindow(seed)]))
 	const tabs = new Map<number, MockTab>((options.tabs ?? []).map((seed, index) => [seed.id, createTab(seed, index)]))
-	// Like a browser, ids are never handed out twice: each counter only grows, so a removed tab or window id cannot come back for a later create.
-	const createIdAllocator = (seededIds: Iterable<number>, firstCreatedId = 1) => {
-		let lastId = Math.max(firstCreatedId - 1, ...seededIds)
-		return () => {
-			lastId += 1
-			return lastId
-		}
-	}
 	const nextTabId = createIdAllocator(tabs.keys(), options.firstCreatedIds?.tab)
 	const nextWindowId = createIdAllocator(windows.keys(), options.firstCreatedIds?.window)
 	const getTab = (tabId: number) => {
@@ -317,21 +350,107 @@ export function createBrowserMock(options: BrowserMockOptions = {}) {
 		tabs.delete(tabId)
 		tabsOnRemoved.dispatch(tabId, { windowId: tab.windowId ?? 1, isWindowClosing })
 	}
+	return { windows, tabs, nextTabId, nextWindowId, getTab, getWindow, getFocusedWindow, setTab, setWindow, removeTab, tabsOnRemoved, tabsOnUpdated, windowsOnRemoved }
+}
 
-	const runtimeOnMessage = createMockEvent<[message: unknown, sender: RuntimeMessageSender, sendResponse: SendResponse], unknown>()
-	const runtimeOnConnect = createMockEvent<[port: browser.runtime.Port]>()
-	const dynamicRules = new Map<number, browser.declarativeNetRequest.Rule>()
-	const sessionRules = new Map<number, browser.declarativeNetRequest.Rule>()
-	const updateRules = (rules: Map<number, browser.declarativeNetRequest.Rule>, scope: 'dynamic' | 'session', updateOptions: browser.declarativeNetRequest._UpdateDynamicRulesOptions) => {
-		calls.declarativeNetRequestUpdates.push({ scope, options: updateOptions })
-		for (const ruleId of updateOptions.removeRuleIds ?? []) rules.delete(ruleId)
-		for (const rule of updateOptions.addRules ?? []) {
-			if (rules.has(rule.id)) throw new Error(`Rule with id ${ rule.id } does not have a unique ID.`)
-			rules.set(rule.id, rule)
-		}
+type MockTabWindowState = ReturnType<typeof createMockTabWindowState>
+
+export function createMockTabs({ tabs, nextTabId, getTab, getFocusedWindow, setTab, removeTab, tabsOnRemoved, tabsOnUpdated }: MockTabWindowState, handlers: Pick<BrowserMockHandlers, 'tabMessage'>) {
+	const calls: PickCalls<'tabsSendMessage' | 'tabsCreate' | 'tabsUpdate' | 'tabsRemove' | 'tabsReload' | 'tabsExecuteScript'> = { tabsSendMessage: [], tabsCreate: [], tabsUpdate: [], tabsRemove: [], tabsReload: [], tabsExecuteScript: [] }
+	const api = {
+		// The mock has no per-caller window, so currentWindow and lastFocusedWindow both mean the focused window.
+		query: async (queryInfo: browser.tabs._QueryQueryInfo = {}) => [...tabs.values()].filter((tab) => (queryInfo.active === undefined || tab.active === queryInfo.active)
+			&& (queryInfo.windowId === undefined || tab.windowId === queryInfo.windowId)
+			&& (queryInfo.lastFocusedWindow === undefined || (tab.windowId === getFocusedWindow()?.id) === queryInfo.lastFocusedWindow)
+			&& (queryInfo.currentWindow === undefined || (tab.windowId === getFocusedWindow()?.id) === queryInfo.currentWindow)
+			&& (queryInfo.status === undefined || tab.status === queryInfo.status)
+			&& (typeof queryInfo.url !== 'string' || tab.url === queryInfo.url)),
+		get: async (tabId: number) => getTab(tabId),
+		create: async (createProperties: browser.tabs._CreateCreateProperties) => {
+			calls.tabsCreate.push(createProperties)
+			const tab = createTab({ id: nextTabId(), url: createProperties.url, active: createProperties.active ?? true, windowId: createProperties.windowId ?? getFocusedWindow()?.id }, tabs.size)
+			setTab(tab)
+			return tab
+		},
+		update: async (tabId: number, updateProperties: browser.tabs._UpdateUpdateProperties) => {
+			calls.tabsUpdate.push({ tabId, updateProperties })
+			const previousTab = getTab(tabId)
+			const tab: MockTab = {
+				...previousTab,
+				url: updateProperties.url ?? previousTab.url,
+				active: updateProperties.active ?? previousTab.active,
+				highlighted: updateProperties.highlighted ?? previousTab.highlighted,
+				pinned: updateProperties.pinned ?? previousTab.pinned,
+			}
+			setTab(tab)
+			if (tab.url !== previousTab.url) tabsOnUpdated.dispatch(tabId, { url: tab.url }, tab)
+			return tab
+		},
+		remove: async (tabIds: number | readonly number[]) => {
+			for (const tabId of typeof tabIds === 'number' ? [tabIds] : tabIds) {
+				calls.tabsRemove.push(tabId)
+				removeTab(tabId, false)
+			}
+		},
+		reload: async (tabId: number) => {
+			calls.tabsReload.push(tabId)
+			getTab(tabId)
+		},
+		sendMessage: async (tabId: number, message: unknown) => {
+			calls.tabsSendMessage.push({ tabId, message })
+			return await handlers.tabMessage(tabId, message)
+		},
+		executeScript: async (tabId: number | undefined, details: browser.extensionTypes.InjectDetails) => {
+			calls.tabsExecuteScript.push({ tabId, details })
+			return []
+		},
+		onRemoved: tabsOnRemoved,
+		onUpdated: tabsOnUpdated,
 	}
-	const registeredContentScripts = new Map<string, browser.scripting.RegisteredContentScript>()
-	const selectContentScriptIds = (filter: browser.scripting.ContentScriptFilter | undefined) => filter?.ids ?? [...registeredContentScripts.keys()]
+	return { api, calls }
+}
+
+export function createMockWindows({ windows, tabs, nextTabId, nextWindowId, getWindow, getFocusedWindow, setTab, setWindow, removeTab, windowsOnRemoved }: MockTabWindowState) {
+	const calls: PickCalls<'windowsCreate' | 'windowsUpdate' | 'windowsRemove'> = { windowsCreate: [], windowsUpdate: [], windowsRemove: [] }
+	const api = {
+		get: async (windowId: number) => getWindow(windowId),
+		getAll: async () => [...windows.values()],
+		getCurrent: async () => {
+			const focusedWindow = getFocusedWindow()
+			if (focusedWindow === undefined) throw new Error('No current window')
+			return focusedWindow
+		},
+		create: async (createData: browser.windows._CreateCreateData = {}) => {
+			calls.windowsCreate.push(createData)
+			const createdWindow = createWindow({ id: nextWindowId(), focused: createData.focused ?? true, type: createData.type === 'popup' ? 'popup' : 'normal' })
+			setWindow(createdWindow)
+			const urls = typeof createData.url === 'string' ? [createData.url] : createData.url ?? []
+			const createdTabs = urls.map((url, index) => createTab({ id: nextTabId(), url, active: index === 0, windowId: createdWindow.id }, tabs.size + index))
+			for (const tab of createdTabs) setTab(tab)
+			return { ...createdWindow, tabs: createdTabs }
+		},
+		update: async (windowId: number, updateInfo: browser.windows._UpdateUpdateInfo) => {
+			calls.windowsUpdate.push({ windowId, updateInfo })
+			const previousWindow = getWindow(windowId)
+			const updatedWindow: MockWindow = { ...previousWindow, focused: updateInfo.focused ?? previousWindow.focused }
+			setWindow(updatedWindow)
+			return updatedWindow
+		},
+		remove: async (windowId: number) => {
+			calls.windowsRemove.push(windowId)
+			getWindow(windowId)
+			for (const tab of [...tabs.values()].filter((tab) => tab.windowId === windowId)) removeTab(tab.id, true)
+			windows.delete(windowId)
+			windowsOnRemoved.dispatch(windowId)
+		},
+		onRemoved: windowsOnRemoved,
+	}
+	return { api, calls }
+}
+
+// MV3 exposes browser.action and MV2 browser.browserAction; both record into one list so tests can assert the order across them.
+export function createMockActions() {
+	const calls: PickCalls<'action'> = { action: [] }
 	const createActionApi = (api: ActionApiName) => ({
 		// Chrome's MV3 action methods also accept a callback, which app/ts/background/backgroundUtils.ts passes to work around a Chromium bug.
 		setIcon: async (details: browser.action._SetIconDetails, callback?: () => void) => {
@@ -351,176 +470,97 @@ export function createBrowserMock(options: BrowserMockOptions = {}) {
 			callback?.()
 		},
 	})
+	return { action: createActionApi('action'), browserAction: createActionApi('browserAction'), calls }
+}
 
-	let runtimeLastError: browser.runtime._LastError | undefined
-	const browserApi = {
-		runtime: {
-			id: extensionId,
-			get lastError() { return runtimeLastError },
-			set lastError(lastError: browser.runtime._LastError | undefined) { runtimeLastError = lastError },
-			getManifest: () => ({ manifest_version: manifestVersion }),
-			getURL: (path: string) => `chrome-extension://${ extensionId }/${ path.replace(/^\//, '') }`,
-			sendMessage: async (message: unknown) => {
-				calls.runtimeSendMessage.push(message)
-				return await handlers.runtimeMessage(message)
-			},
-			connect: (connectInfo: browser.runtime._ConnectConnectInfo = {}) => {
-				const pair = createMockPortPair({ name: connectInfo.name ?? '', sender: { id: extensionId } })
-				connections.push(pair)
-				queueMicrotask(() => { runtimeOnConnect.dispatch(pair.receiver.port) })
-				return pair.connector.port
-			},
-			onMessage: runtimeOnMessage,
-			onConnect: runtimeOnConnect,
-		},
-		storage: {
-			local: localStorage.area,
-			session: sessionStorage.area,
-			onChanged: storageOnChanged,
-		},
-		tabs: {
-			// The mock has no per-caller window, so currentWindow and lastFocusedWindow both mean the focused window.
-			query: async (queryInfo: browser.tabs._QueryQueryInfo = {}) => [...tabs.values()].filter((tab) => (queryInfo.active === undefined || tab.active === queryInfo.active)
-				&& (queryInfo.windowId === undefined || tab.windowId === queryInfo.windowId)
-				&& (queryInfo.lastFocusedWindow === undefined || (tab.windowId === getFocusedWindow()?.id) === queryInfo.lastFocusedWindow)
-				&& (queryInfo.currentWindow === undefined || (tab.windowId === getFocusedWindow()?.id) === queryInfo.currentWindow)
-				&& (queryInfo.status === undefined || tab.status === queryInfo.status)
-				&& (typeof queryInfo.url !== 'string' || tab.url === queryInfo.url)),
-			get: async (tabId: number) => getTab(tabId),
-			create: async (createProperties: browser.tabs._CreateCreateProperties) => {
-				calls.tabsCreate.push(createProperties)
-				const tab = createTab({ id: nextTabId(), url: createProperties.url, active: createProperties.active ?? true, windowId: createProperties.windowId ?? getFocusedWindow()?.id }, tabs.size)
-				setTab(tab)
-				return tab
-			},
-			update: async (tabId: number, updateProperties: browser.tabs._UpdateUpdateProperties) => {
-				calls.tabsUpdate.push({ tabId, updateProperties })
-				const previousTab = getTab(tabId)
-				const tab: MockTab = {
-					...previousTab,
-					url: updateProperties.url ?? previousTab.url,
-					active: updateProperties.active ?? previousTab.active,
-					highlighted: updateProperties.highlighted ?? previousTab.highlighted,
-					pinned: updateProperties.pinned ?? previousTab.pinned,
-				}
-				setTab(tab)
-				if (tab.url !== previousTab.url) tabsOnUpdated.dispatch(tabId, { url: tab.url }, tab)
-				return tab
-			},
-			remove: async (tabIds: number | readonly number[]) => {
-				for (const tabId of typeof tabIds === 'number' ? [tabIds] : tabIds) {
-					calls.tabsRemove.push(tabId)
-					removeTab(tabId, false)
-				}
-			},
-			reload: async (tabId: number) => {
-				calls.tabsReload.push(tabId)
-				getTab(tabId)
-			},
-			sendMessage: async (tabId: number, message: unknown) => {
-				calls.tabsSendMessage.push({ tabId, message })
-				return await handlers.tabMessage(tabId, message)
-			},
-			executeScript: async (tabId: number | undefined, details: browser.extensionTypes.InjectDetails) => {
-				calls.tabsExecuteScript.push({ tabId, details })
-				return []
-			},
-			onRemoved: tabsOnRemoved,
-			onUpdated: tabsOnUpdated,
-		},
-		windows: {
-			get: async (windowId: number) => getWindow(windowId),
-			getAll: async () => [...windows.values()],
-			getCurrent: async () => {
-				const focusedWindow = getFocusedWindow()
-				if (focusedWindow === undefined) throw new Error('No current window')
-				return focusedWindow
-			},
-			create: async (createData: browser.windows._CreateCreateData = {}) => {
-				calls.windowsCreate.push(createData)
-				const createdWindow = createWindow({ id: nextWindowId(), focused: createData.focused ?? true, type: createData.type === 'popup' ? 'popup' : 'normal' })
-				setWindow(createdWindow)
-				const urls = typeof createData.url === 'string' ? [createData.url] : createData.url ?? []
-				const createdTabs = urls.map((url, index) => createTab({ id: nextTabId(), url, active: index === 0, windowId: createdWindow.id }, tabs.size + index))
-				for (const tab of createdTabs) setTab(tab)
-				return { ...createdWindow, tabs: createdTabs }
-			},
-			update: async (windowId: number, updateInfo: browser.windows._UpdateUpdateInfo) => {
-				calls.windowsUpdate.push({ windowId, updateInfo })
-				const previousWindow = getWindow(windowId)
-				const updatedWindow: MockWindow = { ...previousWindow, focused: updateInfo.focused ?? previousWindow.focused }
-				setWindow(updatedWindow)
-				return updatedWindow
-			},
-			remove: async (windowId: number) => {
-				calls.windowsRemove.push(windowId)
-				getWindow(windowId)
-				for (const tab of [...tabs.values()].filter((tab) => tab.windowId === windowId)) removeTab(tab.id, true)
-				windows.delete(windowId)
-				windowsOnRemoved.dispatch(windowId)
-			},
-			onRemoved: windowsOnRemoved,
-		},
-		action: createActionApi('action'),
-		browserAction: createActionApi('browserAction'),
-		declarativeNetRequest: {
-			getDynamicRules: async () => [...dynamicRules.values()],
-			getSessionRules: async () => [...sessionRules.values()],
-			updateDynamicRules: async (updateOptions: browser.declarativeNetRequest._UpdateDynamicRulesOptions) => { updateRules(dynamicRules, 'dynamic', updateOptions) },
-			updateSessionRules: async (updateOptions: browser.declarativeNetRequest._UpdateSessionRulesOptions) => { updateRules(sessionRules, 'session', updateOptions) },
-		},
-		scripting: {
-			registerContentScripts: async (scripts: readonly browser.scripting.RegisteredContentScript[]) => {
-				const duplicate = scripts.find((script) => registeredContentScripts.has(script.id))
-				if (duplicate !== undefined) throw new Error(`Duplicate script ID '${ duplicate.id }'`)
-				for (const script of scripts) registeredContentScripts.set(script.id, script)
-			},
-			getRegisteredContentScripts: async (filter?: browser.scripting.ContentScriptFilter) => selectContentScriptIds(filter).flatMap((id) => registeredContentScripts.get(id) ?? []),
-			updateContentScripts: async (scripts: readonly browser.scripting._UpdateContentScriptsScripts[]) => {
-				for (const script of scripts) {
-					const registeredScript = registeredContentScripts.get(script.id)
-					if (registeredScript === undefined) throw new Error(`Content script with ID '${ script.id }' does not exist.`)
-					registeredContentScripts.set(script.id, { ...registeredScript, ...script })
-				}
-			},
-			unregisterContentScripts: async (filter?: browser.scripting.ContentScriptFilter) => {
-				for (const id of selectContentScriptIds(filter)) registeredContentScripts.delete(id)
-			},
-		},
-		webNavigation: {
-			onCommitted: createMockEvent<[details: browser.webNavigation._OnCommittedDetails]>(),
-		},
-		webRequest: {
-			onBeforeRequest: createMockEvent<[details: browser.webRequest._OnBeforeRequestDetails], unknown>(),
-		},
-	}
-
-	// Delivers a message to runtime.onMessage listeners like the browser: a listener answers by returning a promise, or by returning true and calling sendResponse later.
-	const dispatchRuntimeMessage = async (message: unknown, sender: RuntimeMessageSender = { id: extensionId }): Promise<unknown> => {
-		const response = Promise.withResolvers<unknown>()
-		let responded = false
-		const sendResponse: SendResponse = (value) => {
-			if (responded) return
-			responded = true
-			response.resolve(value)
+export function createMockDeclarativeNetRequest() {
+	const calls: PickCalls<'declarativeNetRequestUpdates'> = { declarativeNetRequestUpdates: [] }
+	const dynamicRules = new Map<number, browser.declarativeNetRequest.Rule>()
+	const sessionRules = new Map<number, browser.declarativeNetRequest.Rule>()
+	const updateRules = (rules: Map<number, browser.declarativeNetRequest.Rule>, scope: 'dynamic' | 'session', updateOptions: browser.declarativeNetRequest._UpdateDynamicRulesOptions) => {
+		calls.declarativeNetRequestUpdates.push({ scope, options: updateOptions })
+		for (const ruleId of updateOptions.removeRuleIds ?? []) rules.delete(ruleId)
+		for (const rule of updateOptions.addRules ?? []) {
+			if (rules.has(rule.id)) throw new Error(`Rule with id ${ rule.id } does not have a unique ID.`)
+			rules.set(rule.id, rule)
 		}
-		const listenerResults = runtimeOnMessage.dispatch(message, sender, sendResponse)
-		const promisedResponses = listenerResults.filter((result) => result instanceof Promise)
-		if (responded || promisedResponses.length > 0 || listenerResults.includes(true)) return await Promise.race([response.promise, ...promisedResponses])
-		return undefined
 	}
+	const api = {
+		getDynamicRules: async () => [...dynamicRules.values()],
+		getSessionRules: async () => [...sessionRules.values()],
+		updateDynamicRules: async (updateOptions: browser.declarativeNetRequest._UpdateDynamicRulesOptions) => { updateRules(dynamicRules, 'dynamic', updateOptions) },
+		updateSessionRules: async (updateOptions: browser.declarativeNetRequest._UpdateSessionRulesOptions) => { updateRules(sessionRules, 'session', updateOptions) },
+	}
+	return { api, calls }
+}
+
+export function createMockScripting() {
+	const registeredContentScripts = new Map<string, browser.scripting.RegisteredContentScript>()
+	const selectContentScriptIds = (filter: browser.scripting.ContentScriptFilter | undefined) => filter?.ids ?? [...registeredContentScripts.keys()]
+	const api = {
+		registerContentScripts: async (scripts: readonly browser.scripting.RegisteredContentScript[]) => {
+			const duplicate = scripts.find((script) => registeredContentScripts.has(script.id))
+			if (duplicate !== undefined) throw new Error(`Duplicate script ID '${ duplicate.id }'`)
+			for (const script of scripts) registeredContentScripts.set(script.id, script)
+		},
+		getRegisteredContentScripts: async (filter?: browser.scripting.ContentScriptFilter) => selectContentScriptIds(filter).flatMap((id) => registeredContentScripts.get(id) ?? []),
+		updateContentScripts: async (scripts: readonly browser.scripting._UpdateContentScriptsScripts[]) => {
+			for (const script of scripts) {
+				const registeredScript = registeredContentScripts.get(script.id)
+				if (registeredScript === undefined) throw new Error(`Content script with ID '${ script.id }' does not exist.`)
+				registeredContentScripts.set(script.id, { ...registeredScript, ...script })
+			}
+		},
+		unregisterContentScripts: async (filter?: browser.scripting.ContentScriptFilter) => {
+			for (const id of selectContentScriptIds(filter)) registeredContentScripts.delete(id)
+		},
+	}
+	return { api, getRegisteredContentScripts: () => [...registeredContentScripts.values()] }
+}
+
+export function createBrowserMock(options: BrowserMockOptions = {}) {
+	const extensionId = options.extensionId ?? 'interceptor-test-extension'
+	const handlers: BrowserMockHandlers = {
+		runtimeMessage: () => undefined,
+		tabMessage: () => { throw noReceiverError() },
+		...options.handlers,
+	}
+	const runtime = createMockRuntime({ extensionId, manifestVersion: options.manifestVersion ?? 3, handlers })
+	const storage = createMockStorage(options.storage)
+	const tabWindowState = createMockTabWindowState(options)
+	const tabs = createMockTabs(tabWindowState, handlers)
+	const windows = createMockWindows(tabWindowState)
+	const actions = createMockActions()
+	const declarativeNetRequest = createMockDeclarativeNetRequest()
+	const scripting = createMockScripting()
+	const calls: BrowserMockCalls = { ...runtime.calls, ...tabs.calls, ...windows.calls, ...actions.calls, ...declarativeNetRequest.calls }
 
 	return {
-		browser: browserApi,
+		browser: {
+			runtime: runtime.api,
+			storage: storage.api,
+			tabs: tabs.api,
+			windows: windows.api,
+			action: actions.action,
+			browserAction: actions.browserAction,
+			declarativeNetRequest: declarativeNetRequest.api,
+			scripting: scripting.api,
+			webNavigation: {
+				onCommitted: createMockEvent<[details: browser.webNavigation._OnCommittedDetails]>(),
+			},
+			webRequest: {
+				onBeforeRequest: createMockEvent<[details: browser.webRequest._OnBeforeRequestDetails], unknown>(),
+			},
+		},
 		chrome: { runtime: { id: extensionId } },
 		handlers,
 		calls,
-		connections,
-		readStorage: (area: StorageAreaName = 'local') => area === 'local' ? localStorage.readAllItems() : sessionStorage.readAllItems(),
-		getTab: (tabId: number) => tabs.get(tabId),
-		getWindow: (windowId: number) => windows.get(windowId),
-		getRegisteredContentScripts: () => [...registeredContentScripts.values()],
-		dispatchRuntimeMessage,
+		connections: runtime.connections,
+		readStorage: storage.readStorage,
+		getTab: (tabId: number) => tabWindowState.tabs.get(tabId),
+		getWindow: (windowId: number) => tabWindowState.windows.get(windowId),
+		getRegisteredContentScripts: scripting.getRegisteredContentScripts,
+		dispatchRuntimeMessage: runtime.dispatchRuntimeMessage,
 	}
 }
 

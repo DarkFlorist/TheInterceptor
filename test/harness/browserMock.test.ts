@@ -2,7 +2,7 @@ import * as assert from 'node:assert'
 import { afterEach, describe, test } from 'bun:test'
 import { requireDefined } from './assertions.js'
 import { flushMicrotasks } from './async.js'
-import { createBrowserMock, createMockEvent, createMockPort, createMockPortPair, installBrowserMock, type StorageAreaName, type StorageChanges } from './browserMock.js'
+import { createBrowserMock, createMockActions, createMockDeclarativeNetRequest, createMockEvent, createMockPort, createMockPortPair, createMockRuntime, createMockScripting, createMockTabs, createMockTabWindowState, createMockWindows, installBrowserMock, type StorageAreaName, type StorageChanges } from './browserMock.js'
 
 describe('browser mock storage', () => {
 	test('get omits missing keys for every key form', async () => {
@@ -337,6 +337,45 @@ describe('browser mock extension APIs', () => {
 		await scripting.unregisterContentScripts()
 
 		assert.deepEqual(browserMock.getRegisteredContentScripts(), [])
+	})
+})
+
+describe('standalone browser mock namespaces', () => {
+	test('runtime works without the other namespaces', async () => {
+		const runtime = createMockRuntime({ extensionId: 'standalone', manifestVersion: 3, handlers: { runtimeMessage: (message) => message } })
+
+		assert.equal(await runtime.api.sendMessage('ping'), 'ping')
+		assert.deepEqual(runtime.calls.runtimeSendMessage, ['ping'])
+	})
+
+	test('tabs and windows share the state they are created with', async () => {
+		const state = createMockTabWindowState()
+		const tabs = createMockTabs(state, { tabMessage: () => undefined })
+		const windows = createMockWindows(state)
+
+		const popup = await windows.api.create({ url: 'popup.html', type: 'popup' })
+		assert.deepEqual((await tabs.api.query({ windowId: popup.id })).map((tab) => tab.url), ['popup.html'])
+		await windows.api.remove(popup.id)
+
+		assert.deepEqual(await tabs.api.query(), [])
+		assert.deepEqual(windows.calls.windowsRemove, [popup.id])
+		assert.deepEqual(tabs.calls.tabsRemove, [])
+	})
+
+	test('every instance of a namespace keeps its own state', async () => {
+		const actions = createMockActions()
+		const declarativeNetRequest = createMockDeclarativeNetRequest()
+		const scripting = createMockScripting()
+		await actions.action.setTitle({ title: 'The Interceptor' })
+		await declarativeNetRequest.api.updateSessionRules({ removeRuleIds: [1] })
+		await scripting.api.registerContentScripts([{ id: 'inpage' }])
+
+		assert.equal(actions.calls.action.length, 1)
+		assert.equal(declarativeNetRequest.calls.declarativeNetRequestUpdates.length, 1)
+		assert.deepEqual(scripting.getRegisteredContentScripts(), [{ id: 'inpage' }])
+		assert.deepEqual(createMockActions().calls.action, [])
+		assert.deepEqual(createMockDeclarativeNetRequest().calls.declarativeNetRequestUpdates, [])
+		assert.deepEqual(createMockScripting().getRegisteredContentScripts(), [])
 	})
 })
 
