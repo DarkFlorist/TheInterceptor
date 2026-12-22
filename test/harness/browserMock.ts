@@ -290,7 +290,7 @@ export function createMockRuntime({ extensionId, manifestVersion, handlers }: { 
 	return { api, calls, connections, dispatchRuntimeMessage }
 }
 
-function createMockStorage(initialItems: BrowserMockOptions['storage'] = {}) {
+export function createMockStorage(initialItems: BrowserMockOptions['storage'] = {}) {
 	const onChanged = createMockEvent<[changes: StorageChanges, areaName: StorageAreaName]>()
 	const local = createMockStorageArea(initialItems.local ?? {}, (changes) => { onChanged.dispatch(changes, 'local') })
 	const session = createMockStorageArea(initialItems.session ?? {}, (changes) => { onChanged.dispatch(changes, 'session') })

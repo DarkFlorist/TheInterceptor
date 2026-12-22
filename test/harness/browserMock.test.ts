@@ -2,7 +2,7 @@ import * as assert from 'node:assert'
 import { afterEach, describe, test } from 'bun:test'
 import { requireDefined } from './assertions.js'
 import { flushMicrotasks } from './async.js'
-import { createBrowserMock, createMockActions, createMockDeclarativeNetRequest, createMockEvent, createMockPort, createMockPortPair, createMockRuntime, createMockScripting, createMockTabs, createMockTabWindowState, createMockWindows, installBrowserMock, type StorageAreaName, type StorageChanges } from './browserMock.js'
+import { createBrowserMock, createMockActions, createMockDeclarativeNetRequest, createMockEvent, createMockPort, createMockPortPair, createMockRuntime, createMockScripting, createMockStorage, createMockTabs, createMockTabWindowState, createMockWindows, installBrowserMock, type StorageAreaName, type StorageChanges } from './browserMock.js'
 
 describe('browser mock storage', () => {
 	test('get omits missing keys for every key form', async () => {
@@ -346,6 +346,18 @@ describe('standalone browser mock namespaces', () => {
 
 		assert.equal(await runtime.api.sendMessage('ping'), 'ping')
 		assert.deepEqual(runtime.calls.runtimeSendMessage, ['ping'])
+	})
+
+	test('storage reports changes with their area', async () => {
+		const storage = createMockStorage()
+		const changedAreas: StorageAreaName[] = []
+		storage.api.onChanged.addListener((_changes, areaName) => { changedAreas.push(areaName) })
+
+		await storage.api.session.set({ stored: 1 })
+
+		assert.deepEqual(changedAreas, ['session'])
+		assert.deepEqual(storage.readStorage('session'), { stored: 1 })
+		assert.deepEqual(storage.readStorage(), {})
 	})
 
 	test('tabs and windows share the state they are created with', async () => {
