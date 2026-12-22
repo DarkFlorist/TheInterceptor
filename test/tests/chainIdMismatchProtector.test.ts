@@ -2,9 +2,7 @@ import { describe, test } from 'bun:test'
 import * as assert from 'node:assert'
 import { chainIdMismatch } from '../../app/ts/simulation/protectors/chainIdMismatch.js'
 import type { EthereumUnsignedTransaction } from '../../app/ts/types/wire-types.js'
-import { createMockEthereumClient, createTransaction, EOA_ADDRESS, NANOETH, nodeBackedSimulationState, SENDER_ADDRESS } from './protectorTestHarness.js'
-
-const { ethereum } = createMockEthereumClient()
+import { createTransaction, EOA_ADDRESS, MAINNET_CHAIN_ID, NANOETH, SENDER_ADDRESS } from './protectorTestHarness.js'
 
 const legacyTransactionWithoutChainId: EthereumUnsignedTransaction = {
 	type: 'legacy',
@@ -17,7 +15,7 @@ const legacyTransactionWithoutChainId: EthereumUnsignedTransaction = {
 	input: new Uint8Array(),
 }
 
-const runChainIdMismatch = async (transaction: EthereumUnsignedTransaction) => await chainIdMismatch(transaction, ethereum, undefined, nodeBackedSimulationState)
+const runChainIdMismatch = async (transaction: EthereumUnsignedTransaction) => await chainIdMismatch(transaction, { connectedChainId: MAINNET_CHAIN_ID })
 
 describe('chainIdMismatch protector', () => {
 	test('does not warn when the transaction targets the connected chain', async () => {
