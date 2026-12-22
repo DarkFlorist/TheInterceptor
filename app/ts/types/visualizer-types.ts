@@ -1,4 +1,4 @@
-import { SafeMessageReview } from './safeReview.js'
+import { GnosisSafeMessageReview } from './gnosisSafeReview.js'
 
 import * as funtypes from 'funtypes'
 import { EthereumAddress, EthereumBytes32, EthereumData, EthereumQuantity, EthereumSendableSignedTransaction, EthereumTimestamp, EthereumUnsignedTransaction } from './wire-types.js'
@@ -15,8 +15,8 @@ import { EthSimulateV1BlockHeader, EthSimulateV1CallResult, EthSimulateV1Params,
 import type { EditEnsNamedHashCallBack } from '../components/subcomponents/ens.js'
 import { EnrichedEthereumEventWithMetadata, EnrichedEthereumInputData } from './EnrichedEthereumData.js'
 import type { ReadonlySignal } from '@preact/signals'
-import { DecodedError, ErrorWithCodeAndOptionalData } from './error.js'
-import { SafeStackTransaction } from './safeTypes.js'
+import { DecodedError, ErrorWithCodeAndOptionalData, TransactionCreationError } from './error.js'
+import { GnosisSafeTransactionStacks, GnosisSafeStackTransaction } from './gnosisSafeTypes.js'
 
 export type TokenBalancesAfter = funtypes.Static<typeof TokenBalancesAfter>
 export const TokenBalancesAfter = funtypes.ReadonlyArray(funtypes.ReadonlyObject({
@@ -89,8 +89,28 @@ export const NonSimulatedAndVisualizedTransactionBase = funtypes.ReadonlyObject(
 	transactionStatus: funtypes.Literal('Failed To Simulate'),
 	error: DecodedError
 }).And(funtypes.ReadonlyPartial({
-	safeTransaction: SafeStackTransaction,
+	safeTransaction: GnosisSafeStackTransaction,
 	simulationOptions: TransactionSimulationOptions,
+}))
+
+// The chain state the protectors read for a simulated transaction besides its simulation result: whether an address had code where the transaction ran ('unverified' when that read failed), and the node's gas price. Recorded with the run, so an address-book re-label can run the protectors again without simulating.
+export type RecordedProtectorChainReads = funtypes.Static<typeof RecordedProtectorChainReads>
+export const RecordedProtectorChainReads = funtypes.ReadonlyObject({
+	addressCode: funtypes.ReadonlyArray(funtypes.ReadonlyObject({
+		address: EthereumAddress,
+		code: funtypes.Union(funtypes.Literal('present'), funtypes.Literal('absent'), funtypes.Literal('unverified')),
+	})),
+}).And(funtypes.ReadonlyPartial({
+	gasPrice: EthereumQuantity,
+}))
+
+// What a simulation run recorded of its lookups, kept with the stored run in background storage only: the sender delegations, the protector chain reads of each transaction, by block (none for a failed simulation, which runs no protectors), and every entry its address lookups resolved from the address book, bundled metadata or the chain. An address-book re-label replays it instead of making those lookups (storedRunVisualisation.ts). Popup reads and publications project it out before serialization.
+export type RecordedVisualisationLookups = funtypes.Static<typeof RecordedVisualisationLookups>
+export const RecordedVisualisationLookups = funtypes.ReadonlyObject({
+	protectorChainReads: funtypes.ReadonlyArray(funtypes.ReadonlyArray(RecordedProtectorChainReads)),
+	identifiedAddressBookEntries: funtypes.ReadonlyArray(AddressBookEntry),
+}).And(funtypes.ReadonlyPartial({
+	senderDelegations: funtypes.ReadonlyArray(funtypes.ReadonlyObject({ sender: EthereumAddress, delegationAddress: EthereumAddress })),
 }))
 
 export type SimulatedAndVisualizedTransactionBase = funtypes.Static<typeof SimulatedAndVisualizedTransactionBase>
@@ -110,7 +130,7 @@ export const SimulatedAndVisualizedTransactionBase = funtypes.Intersect(
 		quarantineReasons: funtypes.ReadonlyArray(funtypes.String),
 		events: funtypes.ReadonlyArray(EnrichedEthereumEventWithMetadata),
 	}).And(funtypes.ReadonlyPartial({
-		safeTransaction: SafeStackTransaction,
+		safeTransaction: GnosisSafeStackTransaction,
 		simulationOptions: TransactionSimulationOptions,
 	})),
 	funtypes.Union(
@@ -138,7 +158,7 @@ export const PreSimulationTransaction = funtypes.ReadonlyObject({
 	originalRequestParameters: funtypes.Union(SendTransactionParams, SendRawTransactionParams),
 	transactionIdentifier: EthereumQuantity,
 }).And(funtypes.ReadonlyPartial({
-	safeTransaction: SafeStackTransaction,
+	safeTransaction: GnosisSafeStackTransaction,
 	simulationOptions: TransactionSimulationOptions,
 }))
 
@@ -191,7 +211,7 @@ export const FailedToCreateWebsiteCreatedEthereumTransaction = funtypes.Readonly
 	originalRequestParameters: OriginalSendRequestParameters,
 	transactionIdentifier: EthereumQuantity,
 	success: funtypes.Literal(false),
-	error: ErrorWithCodeAndOptionalData
+	error: TransactionCreationError
 })
 
 export type WebsiteCreatedEthereumTransactionOrFailed = funtypes.Static<typeof WebsiteCreatedEthereumTransactionOrFailed>
@@ -208,7 +228,7 @@ export const SignedMessageTransaction = funtypes.ReadonlyObject({
 	messageIdentifier: EthereumQuantity,
 }).And(funtypes.ReadonlyPartial({
 	// Safe message review is normalized at admission and persisted independently of the transport envelope.
-	safeMessageReview: SafeMessageReview,
+	safeMessageReview: GnosisSafeMessageReview,
 	// Older persisted stacks predate the distinction between the active Safe and its simulation signer.
 	activeAddress: EthereumAddress,
 	// Full origin (`scheme://host[:port]`) of the requesting frame at request time, derived by getFrameOrigins together with `website.websiteOrigin`; it is not on `Website` because `websiteOrigin` is the scheme-less key that website access settings are persisted under. It is missing from records stored before it was recorded, from imported simulation stacks (importSimulationStack drops it because the extension never saw that frame) and when the frame had already disconnected, and getSiweQuarantineReasons then flags a sign-in message instead of comparing hosts alone.
@@ -494,8 +514,7 @@ export const isEmptySimulationAndVisualisationResults = (simulationAndVisualisat
 	isEmptyVisualizedSimulationState(simulationAndVisualisationResults.visualizedSimulationState)
 )
 
-export type CompleteVisualizedSimulation = funtypes.Static<typeof CompleteVisualizedSimulation>
-export const CompleteVisualizedSimulation = funtypes.ReadonlyObject({
+const CompleteVisualizedSimulationFields = funtypes.ReadonlyObject({
 	addressBookEntries: funtypes.ReadonlyArray(AddressBookEntry),
 	tokenPriceEstimates: funtypes.ReadonlyArray(TokenPriceEstimate),
 	tokenPriceQuoteToken: funtypes.Union(funtypes.Undefined, Erc20TokenEntry),
@@ -506,13 +525,36 @@ export const CompleteVisualizedSimulation = funtypes.ReadonlyObject({
 	simulationId: funtypes.Number,
 	visualizedSimulationState: VisualizedSimulationState,
 	numberOfAddressesMadeRich: funtypes.Number,
-})
+}).And(funtypes.ReadonlyPartial({
+	// How many address-book re-labels replaced this simulation id's metadata; absent, meaning 0, on a simulation's own result. A re-label keeps the simulation id, so this orders same-id results (predatesVisualisation).
+	metadataRevision: funtypes.Number,
+}))
+
+// Popup codecs reject replay records even if passed through an intermediate object.
+export type CompleteVisualizedSimulation = funtypes.Static<typeof CompleteVisualizedSimulation>
+export const CompleteVisualizedSimulation = CompleteVisualizedSimulationFields.And(funtypes.ReadonlyPartial({
+	recordedVisualisationLookups: funtypes.Never,
+}))
+
+// Stored writes must explicitly supply the lookups or specify that there are none. Display projections cannot satisfy this type.
+export type StoredCompleteVisualizedSimulation = funtypes.Static<typeof CompleteVisualizedSimulationFields> & {
+	readonly recordedVisualisationLookups: RecordedVisualisationLookups | undefined
+}
+
+// Older runs and passthrough states omit the lookups on disk.
+export const StoredCompleteVisualizedSimulationCodec = CompleteVisualizedSimulationFields.And(funtypes.ReadonlyPartial({
+	recordedVisualisationLookups: RecordedVisualisationLookups,
+}))
+
+export function toPopupVisualisation({ recordedVisualisationLookups: _recordedLookups, ...visualisation }: funtypes.Static<typeof StoredCompleteVisualizedSimulationCodec>): CompleteVisualizedSimulation {
+	return visualisation
+}
 
 export const createPassthroughCompleteVisualizedSimulation = (
 	simulationId = 0,
 	simulationResultState: SimulationResultState = 'corrupted',
 	numberOfAddressesMadeRich = 0,
-): CompleteVisualizedSimulation => ({
+): CompleteVisualizedSimulation & { readonly simulationState: PassthroughState } => ({
 	simulationUpdatingState: 'done',
 	simulationResultState,
 	simulationId,
@@ -604,4 +646,6 @@ export const InterceptorSimulationExport = funtypes.ReadonlyObject({
 	version: funtypes.Literal('1.0.0'),
 	eth_simulateV1: EthSimulateV1Params,
 	interceptorSimulateStack: InterceptorTransactionStack,
-})
+}).And(funtypes.ReadonlyPartial({
+	safeTransactionStacks: GnosisSafeTransactionStacks,
+}))

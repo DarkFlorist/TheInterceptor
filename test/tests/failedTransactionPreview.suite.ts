@@ -1,3 +1,4 @@
+import { encodeErrorString } from './errorDataFixtures.js'
 import { identifyAddressWith } from '../../app/ts/background/metadataUtils.js'
 import * as assert from 'assert'
 import { setSystemTime, test as testWithDefaultNetwork } from 'bun:test'
@@ -21,8 +22,8 @@ const successfulPopupVisualisation = { ...sharedSuccessfulPopupVisualisation, da
 	simulationState: { ...sharedSuccessfulPopupVisualisation.data.simulationState, rpcNetwork: previewRpcNetwork },
 } }
 const test = (name: string, run: () => Promise<void>) => testWithDefaultNetwork(name, async () => {
-	const { changeSimulationMode, getSettings } = await import('../../app/ts/background/settings.js')
-	await changeSimulationMode({ simulationMode: (await getSettings()).simulationMode, rpcNetwork: previewRpcNetwork })
+	const { changeSimulationMode, requireSettingsWithReadableNetwork } = await import('../../app/ts/background/settings.js')
+	await changeSimulationMode({ simulationMode: (await requireSettingsWithReadableNetwork()).simulationMode, rpcNetwork: previewRpcNetwork })
 	await run()
 })
 
@@ -810,3 +811,26 @@ for (const { scenario, createSimulator, refresh } of supersededFailurePreviewSce
 		})
 	}
 }
+
+
+test('uses the stack-row revert hint for an unformed transaction confirmation', async () => {
+	const transfer = await createUnformedUsdcTransfer(7n)
+	const error = { code: 3, message: 'execution reverted', data: encodeErrorString('STF') }
+	const result = await refreshUsdcTransferSimulation(simulator.ethereum, { ...transfer, error })
+	if (result?.statusCode !== 'success' || result.data.transactionToSimulate.success) throw new Error('Expected an unformed transaction confirmation')
+	assert.match(result.data.transactionCreationFailureReason ?? '', /^STF - possible Uniswap V3 error:/u)
+	assert.equal(result.data.transactionToSimulate.error.message, error.message)
+	assert.equal(result.data.transactionToSimulate.error.data, error.data)
+})
+
+test('uses the stack-row revert hint for a thrown confirmation RPC error', async () => {
+	const error = { code: 3, message: 'execution reverted', data: encodeErrorString('STF') }
+	const failingSimulator = createSimulatorWithRpcFailure((request) => request.method === 'eth_getBalance'
+		? new modules.JsonRpcResponseError({ jsonrpc: '2.0', id: 1, error })
+		: undefined)
+	const result = await refreshUsdcTransferSimulation(failingSimulator.ethereum, await createFormedUsdcTransfer(7n))
+	if (result?.statusCode !== 'failed') throw new Error('Expected a failed confirmation')
+	assert.match(result.data.error.decodedErrorMessage, /^STF - possible Uniswap V3 error:/u)
+	assert.equal(result.data.error.message, error.message)
+	assert.equal(result.data.error.data, error.data)
+})

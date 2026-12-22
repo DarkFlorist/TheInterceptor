@@ -251,11 +251,11 @@ describe('settings import', () => {
 	})
 
 	test('resets the simulation address and restores the opened page from version 1.3 exports', async () => {
-		const { defaultActiveAddresses, getPage, getSettings, importSettingsAndAddressBook } = await settingsModulePromise
+		const { defaultActiveAddresses, getPage, requireSettingsWithReadableNetwork, importSettingsAndAddressBook } = await settingsModulePromise
 
 		await importSettingsAndAddressBook(buildVersion13Import())
 
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 		assert.equal(settings.simulationMode, false)
 		assert.equal(settings.activeSimulationAddress, defaultActiveAddresses[0]?.address)
 		assert.equal(settings.activeSigningSafeAddress, undefined)
@@ -271,15 +271,15 @@ describe('settings import', () => {
 		assert.deepEqual(await getPage(), { page: 'Settings' })
 	})
 
-	test('round-trips Safe settings in version 1.6 exports', async () => {
+	test('round-trips Gnosis Safe settings in version 1.6 exports', async () => {
 		const signingSafeAddress = 0x4444444444444444444444444444444444444444n
 		const signerAddress = 0x4545454545454545454545454545454545454545n
-		const { changeSimulationMode, exportSettingsAndAddressBook, getSafeAppsCompatibilityMode, getSettings, getSigningAddressPreferences, importSettingsAndAddressBook, rememberSigningAddressPreference, setSafeAppsCompatibilityMode } = await settingsModulePromise
+		const { changeSimulationMode, exportSettingsAndAddressBook, getGnosisSafeAppsCompatibilityMode, requireSettingsWithReadableNetwork, getSigningAddressPreferences, importSettingsAndAddressBook, rememberSigningAddressPreference, setGnosisSafeAppsCompatibilityMode } = await settingsModulePromise
 		const { updateUserAddressBookEntries, getTabState } = await storageVariablesModulePromise
 		const { getSigningAddressSelectionTransition } = await signingAddressSelectionModulePromise
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Exported signing Safe',
+			name: 'Exported signing Gnosis Safe',
 			address: signingSafeAddress,
 			chainId: testRpcNetwork.chainId,
 			entrySource: 'User',
@@ -292,7 +292,7 @@ describe('settings import', () => {
 			activeSigningSafeAddress: signingSafeAddress,
 		})
 		await rememberSigningAddressPreference({ signerAddress, selection: 'safe', safeAddress: signingSafeAddress, chainId: testRpcNetwork.chainId })
-		await setSafeAppsCompatibilityMode(true)
+		await setGnosisSafeAppsCompatibilityMode(true)
 
 		const exportedSettings = await exportSettingsAndAddressBook()
 		assert.equal(exportedSettings.version, '1.6')
@@ -303,9 +303,9 @@ describe('settings import', () => {
 
 		browserMock.reset()
 		await importSettingsAndAddressBook(exportedSettings)
-		const importedSettings = await getSettings()
+		const importedSettings = await requireSettingsWithReadableNetwork()
 		assert.equal(importedSettings.activeSigningSafeAddress, signingSafeAddress)
-		assert.equal(await getSafeAppsCompatibilityMode(), true)
+		assert.equal(await getGnosisSafeAppsCompatibilityMode(), true)
 		assert.deepEqual(await getSigningAddressPreferences(), exportedSettings.settings.signingAddressPreferences)
 		const previousTabState = await getTabState(1)
 		const transition = await getSigningAddressSelectionTransition(importedSettings, previousTabState, {
@@ -314,17 +314,17 @@ describe('settings import', () => {
 			activeSigningAddress: signerAddress,
 		})
 		assert.equal(transition.shouldActivate, false)
-		assert.equal((await getSettings()).activeSigningSafeAddress, signingSafeAddress)
+		assert.equal((await requireSettingsWithReadableNetwork()).activeSigningSafeAddress, signingSafeAddress)
 	})
 
-	test('publishes imported Safe preferences only after their address book entry', async () => {
+	test('publishes imported Gnosis Safe preferences only after their address book entry', async () => {
 		const signingSafeAddress = 0x4646464646464646464646464646464646464646n
 		const signerAddress = 0x4747474747474747474747474747474747474747n
-		const { changeSimulationMode, exportSettingsAndAddressBook, getSettings, getSigningAddressPreferences, importSettingsAndAddressBook, rememberSigningAddressPreference } = await settingsModulePromise
+		const { changeSimulationMode, exportSettingsAndAddressBook, requireSettingsWithReadableNetwork, getSigningAddressPreferences, importSettingsAndAddressBook, rememberSigningAddressPreference } = await settingsModulePromise
 		const { updateUserAddressBookEntries } = await storageVariablesModulePromise
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Ordered import Safe',
+			name: 'Ordered import Gnosis Safe',
 			address: signingSafeAddress,
 			chainId: testRpcNetwork.chainId,
 			entrySource: 'User',
@@ -340,18 +340,18 @@ describe('settings import', () => {
 		const importPromise = importSettingsAndAddressBook(exportedSettings)
 		await addressBookWriteGate.started
 
-		assert.equal((await getSettings()).activeSigningSafeAddress, undefined)
+		assert.equal((await requireSettingsWithReadableNetwork()).activeSigningSafeAddress, undefined)
 		assert.deepEqual(await getSigningAddressPreferences(), [])
 		addressBookWriteGate.release()
 		await importPromise
-		assert.equal((await getSettings()).activeSigningSafeAddress, signingSafeAddress)
+		assert.equal((await requireSettingsWithReadableNetwork()).activeSigningSafeAddress, signingSafeAddress)
 		assert.deepEqual(await getSigningAddressPreferences(), [{ signerAddress, selection: 'safe', safeAddress: signingSafeAddress, chainId: testRpcNetwork.chainId }])
 	})
 
-	test('clears a pre-existing signing Safe when importing a legacy export', async () => {
+	test('clears a pre-existing signing Gnosis Safe when importing a legacy export', async () => {
 		const signingSafeAddress = 0x6666666666666666666666666666666666666666n
 		const signerAddress = 0x6767676767676767676767676767676767676767n
-		const { changeSimulationMode, getSettings, getSigningAddressPreferences, importSettingsAndAddressBook, rememberSigningAddressPreference } = await settingsModulePromise
+		const { changeSimulationMode, requireSettingsWithReadableNetwork, getSigningAddressPreferences, importSettingsAndAddressBook, rememberSigningAddressPreference } = await settingsModulePromise
 		const { getTabState } = await storageVariablesModulePromise
 		const { getSigningAddressSelectionTransition } = await signingAddressSelectionModulePromise
 		await changeSimulationMode({
@@ -368,7 +368,7 @@ describe('settings import', () => {
 				simulationMode: false,
 				addressBookEntries: [{
 					type: 'safe',
-					name: 'Legacy signing Safe',
+					name: 'Legacy signing Gnosis Safe',
 					address: signingSafeAddress,
 					chainId: testRpcNetwork.chainId,
 					entrySource: 'User',
@@ -380,7 +380,7 @@ describe('settings import', () => {
 
 		await importSettingsAndAddressBook(legacyExport)
 
-		const importedSettings = await getSettings()
+		const importedSettings = await requireSettingsWithReadableNetwork()
 		assert.equal(importedSettings.activeSigningSafeAddress, undefined)
 		assert.deepEqual(await getSigningAddressPreferences(), [])
 		const previousTabState = await getTabState(1)
@@ -393,14 +393,14 @@ describe('settings import', () => {
 		assert.deepEqual(transition.selection, { type: 'signer', address: signerAddress })
 	})
 
-	test('keeps experimental Safe Apps compatibility disabled for legacy imports', async () => {
-		const { getSafeAppsCompatibilityMode, importSettingsAndAddressBook, setSafeAppsCompatibilityMode } = await settingsModulePromise
-		assert.equal(await getSafeAppsCompatibilityMode(), false)
-		await setSafeAppsCompatibilityMode(true)
+	test('keeps experimental Gnosis Safe Apps compatibility disabled for legacy imports', async () => {
+		const { getGnosisSafeAppsCompatibilityMode, importSettingsAndAddressBook, setGnosisSafeAppsCompatibilityMode } = await settingsModulePromise
+		assert.equal(await getGnosisSafeAppsCompatibilityMode(), false)
+		await setGnosisSafeAppsCompatibilityMode(true)
 
 		await importSettingsAndAddressBook(buildVersion14Import(false, false))
 
-		assert.equal(await getSafeAppsCompatibilityMode(), false)
+		assert.equal(await getGnosisSafeAppsCompatibilityMode(), false)
 	})
 
 	test('serializes legacy preference clearing after an in-flight preference write', async () => {
@@ -421,12 +421,12 @@ describe('settings import', () => {
 	test('clears stale signing preferences when importing version 1.0', async () => {
 		const signingSafeAddress = 0x7070707070707070707070707070707070707070n
 		const signerAddress = 0x7171717171717171717171717171717171717171n
-		const { getSettings, getSigningAddressPreferences, importSettingsAndAddressBook, rememberSigningAddressPreference } = await settingsModulePromise
+		const { requireSettingsWithReadableNetwork, getSigningAddressPreferences, importSettingsAndAddressBook, rememberSigningAddressPreference } = await settingsModulePromise
 		const { getTabState, updateUserAddressBookEntries } = await storageVariablesModulePromise
 		const { getSigningAddressSelectionTransition } = await signingAddressSelectionModulePromise
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Pre-import signing Safe',
+			name: 'Pre-import signing Gnosis Safe',
 			address: signingSafeAddress,
 			chainId: testRpcNetwork.chainId,
 			entrySource: 'User',
@@ -437,7 +437,7 @@ describe('settings import', () => {
 
 		await importSettingsAndAddressBook(buildVersion10Import())
 
-		const importedSettings = await getSettings()
+		const importedSettings = await requireSettingsWithReadableNetwork()
 		assert.equal(importedSettings.activeSigningSafeAddress, undefined)
 		assert.deepEqual(await getSigningAddressPreferences(), [])
 		const previousTabState = await getTabState(1)
@@ -450,7 +450,7 @@ describe('settings import', () => {
 		assert.deepEqual(transition.selection, { type: 'signer', address: signerAddress })
 	})
 
-	test('resets a legacy version 1.4 unified address instead of inferring a signing Safe', async () => {
+	test('resets a legacy version 1.4 unified address instead of inferring a signing Gnosis Safe', async () => {
 		const safeAddress = 0x7777777777777777777777777777777777777777n
 		const legacyExport = buildVersion14Import(false, false)
 		if (legacyExport.version !== '1.4') throw new Error('Expected version 1.4 test settings')
@@ -460,14 +460,14 @@ describe('settings import', () => {
 				...legacyExport.settings,
 				activeSimulationAddress: safeAddress,
 				simulationMode: false,
-				addressBookEntries: [{ type: 'safe', name: 'Legacy Safe', address: safeAddress, chainId: 1n, entrySource: 'User', useAsActiveAddress: true }],
+				addressBookEntries: [{ type: 'safe', name: 'Legacy Gnosis Safe', address: safeAddress, chainId: 1n, entrySource: 'User', useAsActiveAddress: true }],
 			},
 		}
-		const { defaultActiveAddresses, getSettings, importSettingsAndAddressBook } = await settingsModulePromise
+		const { defaultActiveAddresses, requireSettingsWithReadableNetwork, importSettingsAndAddressBook } = await settingsModulePromise
 
 		await importSettingsAndAddressBook(signingSafeExport)
 
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 		assert.equal(settings.activeSimulationAddress, defaultActiveAddresses[0]?.address)
 		assert.equal(settings.activeSigningSafeAddress, undefined)
 	})
@@ -479,10 +479,11 @@ describe('settings import', () => {
 			simulationMode: false,
 			useSignersAddressAsActiveAddress: false,
 		})
-		const { defaultActiveAddresses, getSettings } = await settingsModulePromise
+		const { defaultActiveAddresses, requireSettingsWithReadableNetwork } = await settingsModulePromise
+		await browserStorageLocalSet({ activeRpcNetwork: testRpcNetwork, rpcEntries: [testRpcNetwork] })
 		const storageBeforeRead = await browser.storage.local.get()
-		const firstSettings = await getSettings()
-		const secondSettings = await getSettings()
+		const firstSettings = await requireSettingsWithReadableNetwork()
+		const secondSettings = await requireSettingsWithReadableNetwork()
 
 		assert.equal(firstSettings.activeSimulationAddress, defaultActiveAddresses[0]?.address)
 		assert.equal(secondSettings.activeSimulationAddress, defaultActiveAddresses[0]?.address)
@@ -493,10 +494,10 @@ describe('settings import', () => {
 	test('reads an explicitly stored independent simulation address without a schema marker', async () => {
 		const activeSimulationAddress = 0x7777777777777777777777777777777777777777n
 		await browserStorageLocalSet({ independentActiveSimulationAddress: activeSimulationAddress })
-		const { getSettings } = await settingsModulePromise
+		const { requireSettingsWithReadableNetwork } = await settingsModulePromise
 
-		const firstSettings = await getSettings()
-		const secondSettings = await getSettings()
+		const firstSettings = await requireSettingsWithReadableNetwork()
+		const secondSettings = await requireSettingsWithReadableNetwork()
 
 		assert.equal(firstSettings.activeSimulationAddress, activeSimulationAddress)
 		assert.equal(secondSettings.activeSimulationAddress, activeSimulationAddress)
@@ -545,7 +546,7 @@ describe('settings import', () => {
 	const preImportSigningPreference = { signerAddress: 0x9595959595959595959595959595959595959595n, selection: 'signer' as const, chainId: testRpcNetwork.chainId }
 
 	const storePreImportSettings = async () => {
-		const { changeSimulationMode, persistMetamaskCompatibilityMode, rememberSigningAddressPreference, setPage, setSafeAppsCompatibilityMode, setUseTabsInsteadOfPopup, updateWebsiteAccess } = await settingsModulePromise
+		const { changeSimulationMode, persistMetamaskCompatibilityMode, rememberSigningAddressPreference, setPage, setGnosisSafeAppsCompatibilityMode, setUseTabsInsteadOfPopup, updateWebsiteAccess } = await settingsModulePromise
 		const { updateUserAddressBookEntries } = await storageVariablesModulePromise
 		await updateUserAddressBookEntries(() => [{ type: 'contact', name: 'Pre-import contact', address: 0x9191919191919191919191919191919191919191n, entrySource: 'User', useAsActiveAddress: true }])
 		await changeSimulationMode({ simulationMode: false, rpcNetwork: testRpcNetwork, activeSimulationAddress: 0x9292929292929292929292929292929292929292n, activeSigningAddress: 0x9393939393939393939393939393939393939393n, activeSigningSafeAddress: 0x9494949494949494949494949494949494949494n })
@@ -553,7 +554,7 @@ describe('settings import', () => {
 		await updateWebsiteAccess(() => [{ website: { websiteOrigin: 'pre-import.example', icon: undefined, title: 'Pre-import' }, access: false }])
 		await setPage({ page: 'Home' })
 		await setUseTabsInsteadOfPopup(false)
-		await setSafeAppsCompatibilityMode(true)
+		await setGnosisSafeAppsCompatibilityMode(true)
 		await persistMetamaskCompatibilityMode(true)
 	}
 
@@ -591,27 +592,27 @@ describe('settings import', () => {
 				useSignersAddressAsActiveAddress: false,
 				websiteAccess: [],
 				simulationMode: false,
-				addressBookEntries: [{ type: 'safe', name: 'Version 1.5 signing Safe', address: version15SigningSafeAddress, chainId: testRpcNetwork.chainId, entrySource: 'User', useAsActiveAddress: true, safeSignerAddresses: [version15SigningPreference.signerAddress] }],
+				addressBookEntries: [{ type: 'safe', name: 'Version 1.5 signing Gnosis Safe', address: version15SigningSafeAddress, chainId: testRpcNetwork.chainId, entrySource: 'User', useAsActiveAddress: true, safeSignerAddresses: [version15SigningPreference.signerAddress] }],
 				useTabsInsteadOfPopup: false,
 				metamaskCompatibilityMode: false,
 			},
 		}
 		const assertResetsSigningState = async () => {
 			assert.deepEqual(await settings.getSigningAddressPreferences(), [])
-			assert.equal((await settings.getSettings()).activeSigningSafeAddress, undefined)
-			assert.equal(await settings.getSafeAppsCompatibilityMode(), false)
+			assert.equal((await settings.requireSettingsWithReadableNetwork()).activeSigningSafeAddress, undefined)
+			assert.equal(await settings.getGnosisSafeAppsCompatibilityMode(), false)
 		}
 		return [
 			{ exportedSettings: buildVersion10Import(), assertImportedValues: async () => {
 				await assertResetsSigningState()
-				assert.equal((await settings.getSettings()).activeSimulationAddress, settings.defaultActiveAddresses[0]?.address)
+				assert.equal((await settings.requireSettingsWithReadableNetwork()).activeSimulationAddress, settings.defaultActiveAddresses[0]?.address)
 				assert.equal(await settings.getMetamaskCompatibilityMode(), true, 'version 1.0 has no compatibility mode, so the stored one is kept')
 			} },
 			{ exportedSettings: version11Import, assertImportedValues: async () => {
 				await assertResetsSigningState()
-				assert.equal((await settings.getSettings()).activeSimulationAddress, settings.defaultActiveAddresses[0]?.address)
-				assert.deepEqual((await settings.getSettings()).activeRpcNetwork, testRpcNetwork)
-				assert.equal((await settings.getSettings()).simulationMode, true)
+				assert.equal((await settings.requireSettingsWithReadableNetwork()).activeSimulationAddress, settings.defaultActiveAddresses[0]?.address)
+				assert.deepEqual((await settings.requireSettingsWithReadableNetwork()).activeRpcNetwork, testRpcNetwork)
+				assert.equal((await settings.requireSettingsWithReadableNetwork()).simulationMode, true)
 				assert.equal(await settings.getUseTabsInsteadOfPopup(), true)
 				assert.equal(await settings.getMetamaskCompatibilityMode(), true, 'version 1.1 has no compatibility mode, so the stored one is kept')
 			} },
@@ -631,17 +632,17 @@ describe('settings import', () => {
 				assert.equal(await settings.getMetamaskCompatibilityMode(), false)
 			} },
 			{ exportedSettings: version15Import, assertImportedValues: async () => {
-				const importedSettings = await settings.getSettings()
+				const importedSettings = await settings.requireSettingsWithReadableNetwork()
 				assert.equal(importedSettings.activeSimulationAddress, version15SimulationAddress)
 				assert.equal(importedSettings.activeSigningSafeAddress, version15SigningSafeAddress)
 				assert.deepEqual(await settings.getSigningAddressPreferences(), [version15SigningPreference])
-				assert.equal(await settings.getSafeAppsCompatibilityMode(), false, 'version 1.5 has no Safe Apps compatibility, so it is reset')
+				assert.equal(await settings.getGnosisSafeAppsCompatibilityMode(), false, 'version 1.5 has no Gnosis Safe Apps compatibility, so it is reset')
 				assert.equal(await settings.getMetamaskCompatibilityMode(), false)
 				assert.deepEqual(await settings.getPage(), { page: 'Settings' })
 			} },
 			{ exportedSettings: await settings.exportSettingsAndAddressBook(), assertImportedValues: async () => {
 				assert.deepEqual(await settings.getSigningAddressPreferences(), [])
-				assert.equal(await settings.getSafeAppsCompatibilityMode(), false)
+				assert.equal(await settings.getGnosisSafeAppsCompatibilityMode(), false)
 				assert.equal(await settings.getMetamaskCompatibilityMode(), false)
 			} },
 		]
@@ -731,7 +732,7 @@ describe('settings import', () => {
 		inFlightWriteGate.release()
 		await Promise.all([inFlightAddressBookWrite, settingsImport, laterWebsiteAccessUpdate, laterPreferenceUpdate])
 
-		assert.deepEqual((await getUserAddressBookEntries()).map(({ name }) => name), ['Version 1.5 signing Safe'])
+		assert.deepEqual((await getUserAddressBookEntries()).map(({ name }) => name), ['Version 1.5 signing Gnosis Safe'])
 		assert.deepEqual((await getWebsiteAccess()).map(({ website }) => website.websiteOrigin), ['later.example'])
 		assert.deepEqual((await getSigningAddressPreferences()).map(({ signerAddress }) => signerAddress), [0xa3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3n, laterSignerAddress])
 	})

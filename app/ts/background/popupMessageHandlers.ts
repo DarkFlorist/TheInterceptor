@@ -1,3 +1,6 @@
+import { selectGnosisSafeStacksForExport } from './gnosisSafeStackHandlers.js'
+import { consumeImportedSafeProposalReview, createImportedSafeProposalReview } from './importedSafeProposalReview.js'
+import { isSamePendingRequestInstance } from '../utils/pendingRequestIdentity.js'
 import { backgroundTaskSupervisor } from './backgroundTasks.js'
 import { startPopupSimulationRefreshInBackground } from './popupSimulationRefreshQueue.js'
 import { identifyAddressWith, lookUpMetadataOnChain } from './metadataUtils.js'
@@ -5,16 +8,17 @@ import { getReviewedResultId } from './reviewedResult.js'
 import { type ConfirmTransactionSimulationRefresh, reserveConfirmTransactionSimulationRefresh, refreshConfirmTransactionSimulation } from './confirmTransactionSimulation.js'
 import { activateAddressSelection, changeActiveAddressAndChain } from './activeSettings.js'
 import { captureSimulationSnapshot, getUpdatedSimulationStackSnapshot, getUpdatedSimulationState, withFailedTransactionPreviewUnlessCancelled } from './simulationUpdating.js'
-import { getSettings, setUseTabsInsteadOfPopup, setPage, getMakeCurrentAddressRich, setSafeAppsCompatibilityMode, getPage, setPreSimulationBlockTimeManipulation, getPreSimulationBlockTimeManipulation, getFixedAddressRichList, getWebsiteAccess, updateMakeCurrentAddressRich, updateFixedMakeMeRichList } from './settings.js'
-import { getPendingTransactionsAndMessages, getTabState, getRpcList, getPrimaryRpcForChain, getRpcConnectionStatus, updateUserAddressBookEntries, getPopupVisualisationState, setIdsOfOpenedTabs, getIdsOfOpenedTabs, isSamePendingRequestInstance, updatePendingTransactionOrMessageInstance, addEnsLabelHash, addEnsNodeHash, updateInterceptorTransactionStack, getLatestUnexpectedError, getInterceptorTransactionStack, getChainChangeConfirmationPromise, getFetchSimulationStackRequestPromise, getPendingAccessRequests, updateTransactionState, getUserAddressBookEntries, getUserAddressBookEntriesForChainIdMorePreciseFirst, getSafeTransactionStacks } from './storageVariables.js'
+import { requireSettingsWithReadableNetwork, setUseTabsInsteadOfPopup, setPage, getMakeCurrentAddressRich, setGnosisSafeAppsCompatibilityMode, getPage, setPreSimulationBlockTimeManipulation, getPreSimulationBlockTimeManipulation, getFixedAddressRichList, getWebsiteAccess, updateMakeCurrentAddressRich, updateFixedMakeMeRichList } from './settings.js'
+import { getPendingTransactionsAndMessages, getTabState, getRpcConnectionStatus, updateUserAddressBookEntries, getPopupVisualisationForDisplay, setIdsOfOpenedTabs, getIdsOfOpenedTabs, updatePendingTransactionOrMessageInstance, addEnsLabelHash, addEnsNodeHash, updateInterceptorTransactionStack, getLatestUnexpectedError, getInterceptorTransactionStack, getChainChangeConfirmationPromise, getFetchSimulationStackRequestPromise, getPendingAccessRequests, updateTransactionState, getUserAddressBookEntries, getUserAddressBookEntriesForChainIdMorePreciseFirst, getGnosisSafeTransactionStacks, getTransactionStateSnapshot, updateTransactionStateWithResult } from './storageVariables.js'
+import { getPrimaryRpcForChain, getRpcList } from './rpcListStorage.js'
 import { parseEvents, parseInputData } from '../simulation/parsing.js'
-import type { ChangeActiveAddress, ModifyMakeMeRich, ChangePage, RemoveTransaction, RequestAccountsFromSigner, TransactionConfirmation, InterceptorAccess, ChangeInterceptorAccess, ChainChangeConfirmation, WatchAssetConfirmation, EnableSimulationMode, ChangeActiveChain, AddOrEditAddressBookEntry, GetAddressBookData, RemoveAddressBookEntry, InterceptorAccessRefresh, InterceptorAccessChangeAddress, Settings, ChangeSettings, UpdateHomePage, SimulateGovernanceContractExecution, ChangeAddOrModifyAddressWindowState, OpenWebPage, SetEnsNameForHash, ForceSetGasLimitForTransaction, ChangePreSimulationBlockTimeManipulation, SetTransactionOrMessageBlockTimeManipulator, FetchSimulationStackRequestConfirmation, ImportSimulationStack, PopupReadyAndListeningPage } from '../types/interceptor-messages.js'
-import { formEthSendTransaction, formSendRawTransaction, prepareUnformedSafeProposalAgain, beginPendingTransactionResolution, runWithPendingConfirmationLock, updateConfirmTransactionView, setGasLimitForTransaction, toPopupPendingTransactionOrSignableMessage, publishConfirmTransactionDialogPendingTransactions, buildConfirmTransactionDialogState } from './windows/confirmTransaction.js'
-import type { PendingTransactionSafeFlow, SimulatedPendingTransaction } from '../types/accessRequest.js'
-import { askForSignerAccountsFromSignerIfNotAvailable, getAddressMetadataForAccess, refreshSignerAccountsForTab, refreshSignerAccountsFromApprovedWebsitePorts, requestAddressChange, resolveInterceptorAccess, type SignerAccountRefreshOptions } from './windows/interceptorAccess.js'
+import type { ChangeActiveAddress, ModifyMakeMeRich, ChangePage, RemoveTransaction, RequestAccountsFromSigner, TransactionConfirmation, InterceptorAccess, ChangeInterceptorAccess, ChainChangeConfirmation, EnableSimulationMode, ChangeActiveChain, AddOrEditAddressBookEntry, GetAddressBookData, RemoveAddressBookEntry, InterceptorAccessRefresh, InterceptorAccessChangeAddress, Settings, ChangeSettings, UpdateHomePage, SimulateGovernanceContractExecution, ChangeAddOrModifyAddressWindowState, OpenWebPage, SetEnsNameForHash, ForceSetGasLimitForTransaction, ChangePreSimulationBlockTimeManipulation, SetTransactionOrMessageBlockTimeManipulator, FetchSimulationStackRequestConfirmation, ImportSimulationStack, PopupReadyAndListeningPage } from '../types/interceptor-messages.js'
+import { formEthSendTransaction, formSendRawTransaction, prepareUnformedGnosisSafeProposalAgain, beginPendingTransactionResolution, runWithPendingConfirmationLock, updateConfirmTransactionView, setGasLimitForTransaction, toPopupPendingTransactionOrSignableMessage, publishConfirmTransactionDialogPendingTransactions, buildConfirmTransactionDialogState } from './windows/confirmTransaction.js'
+import type { PendingTransactionGnosisSafeFlow, SimulatedPendingTransaction } from '../types/accessRequest.js'
+import { askForSignerAccountsFromSignerIfNotAvailable, getAddressMetadataForAccess, isSignerAccountReplyTimeout, refreshSignerAccountsForTab, refreshSignerAccountsFromApprovedWebsitePorts, requestAddressChange, resolveInterceptorAccess, type SignerAccountRefreshOptions } from './windows/interceptorAccess.js'
 import { resolveChainChange } from './windows/changeChain.js'
 import { changeActiveRpc } from './walletSwitch.js'
-import { reconcileCommittedWebsiteAccessOrFailClosed, startWebsiteAccessUiUpdateInBackground } from './accessManagement.js'
+import { reconcileCommittedAddressBookChange, startWebsiteAccessUiUpdateInBackground } from './accessManagement.js'
 import { applyWebsiteAccessUpdate } from './applyWebsiteAccessUpdate.js'
 import { withWebsiteAccessChanges } from './websiteAccessMutations.js'
 import { getActiveOrFirstSignerAddress, getHtmlFile, sendPopupMessageToOpenWindows } from './backgroundUtils.js'
@@ -36,16 +40,16 @@ import type { PublishRpcConnectionStatus } from './rpcSlowRequestTracking.js'
 import { craftPersonalSignPopupMessage } from './windows/personalSign.js'
 import { checkAndThrowRuntimeLastError, doesUniqueRequestIdentifiersMatch, silenceChromeUnCaughtPromise, updateTabIfExists, updateWindowIfExists } from '../utils/requests.js'
 import { assertNever, modifyObject } from '../utils/typescript.js'
-import type { VisualizedPersonalSignRequestSafeTx } from '../types/personal-message-definitions.js'
+import type { VisualizedPersonalSignRequestGnosisSafeTx } from '../types/personal-message-definitions.js'
 import type { TokenPriceService } from '../simulation/services/priceEstimator.js'
-import { getCurrentSimulationInput, getMetadataForSimulation, prepareSafeExecutionsForRpc, simulateGnosisSafeMetaTransaction, simulateGovernanceContractExecution, updateSimulationMetadata, visualizeSimulatorState } from './simulationUpdating.js'
+import { getCurrentSimulationInput, getMetadataForSimulation, prepareGnosisSafeExecutionsForRpc, simulateGnosisSafeMetaTransaction, simulateGovernanceContractExecution, updateSimulationMetadata, visualizeSimulatorState } from './simulationUpdating.js'
 import { getErrorMessage, reportUnexpectedError, isExpectedInfrastructureError } from '../utils/errors.js'
-import type { ImportSimulationStackReply, RequestAbiAndNameFromBlockExplorer, RequestIdentifyAddress, SetSafeSimulationSigner, UnexpectedErrorOccured } from '../types/interceptor-reply-messages.js'
+import type { ImportSimulationStackReply, RequestAbiAndNameFromBlockExplorer, RequestIdentifyAddress, SetGnosisSafeSimulationSigner, UnexpectedErrorOccured } from '../types/interceptor-reply-messages.js'
 import { getWebsiteCreatedEthereumTransactions } from '../simulation/services/SimulationModeEthereumClientService.js'
 import { refreshPopupVisualisationForOpenConsumer, type OpenConsumerVisualisationDependencies, updatePopupVisualisationIfNeeded } from './popupVisualisationUpdater.js'
 import { resolveFetchSimulationStackRequest } from './windows/fetchSimulationStack.js'
 import { updateChainChangeViewWithPendingRequest } from './windows/changeChain.js'
-import { resolveWatchAsset, updateWatchAssetViewWithPendingRequest } from './windows/watchAsset.js'
+import { updateWatchAssetViewWithPendingRequest } from './windows/watchAsset.js'
 import { updateInterceptorAccessViewWithPendingRequests } from './windows/interceptorAccess.js'
 import type { SimulationServicesOwner } from '../simulation/serviceLifecycle.js'
 import { updateFetchSimulationStackRequestWithPendingRequest } from './windows/fetchSimulationStack.js'
@@ -54,18 +58,19 @@ import { POPUP_PERFORMANCE_MARKS, markPerformance } from '../utils/popupPerforma
 import { bumpPopupRefreshGeneration } from './popupRefreshGeneration.js'
 import { updateRichListAddress } from '../utils/richList.js'
 import { serializeSimulateExecutionReply } from '../types/simulateExecutionReply.js'
-import { createSafeContractValidationFailure, getSafeContractSnapshot, validateSafeOwnerIsEoa } from '../safe/safeCore.js'
+import { createGnosisSafeContractValidationFailure, getGnosisSafeContractSnapshot, validateGnosisSafeOwnerIsEoa } from '../gnosisSafe/gnosisSafeCore.js'
 import { normalizeConsecutiveTimeManipulations } from '../utils/transactionStack.js'
-import { getCreatedSafeProposal, getPendingTransactionGasPayment, getPendingTransactionRefresh, getSafePendingFlow } from '../safe/safePendingFlow.js'
-import { admitImportedSimulationStackOperations } from './importedSimulationStack.js'
-import { getOperationsForActiveStackContext, SIMULATION_STACK_CONTEXT } from '../utils/activeStackContext.js'
+import { getCreatedGnosisSafeProposal, getPendingTransactionGasPayment, getPendingTransactionRefresh, getGnosisSafePendingFlow } from '../gnosisSafe/gnosisSafePendingFlow.js'
+import { admitImportedSimulationStack } from './importedSimulationStack.js'
+import { getOperationsForStackExport } from '../utils/activeStackContext.js'
+import { mergeImportedSafeProposals } from './importedSafeProposals.js'
 import { type ActiveAddressSelection, assertActiveAddressSelectionAllowed, getActiveAddressSelection, getWalletSelectedAccount } from '../utils/activeAddressSelection.js'
-export { importSafeStack, requestSafeStackExport, validateSafeTransactionStackForCurrentContract } from './safeStackHandlers.js'
+export { importGnosisSafeStack, requestGnosisSafeStackExport, validateGnosisSafeTransactionStackForCurrentContract } from './gnosisSafeStackHandlers.js'
 export { getLastKnownCurrentTabId } from './currentTab.js'
 export { exportSettings, importSettings, importSettingsAndRefresh, setNewRpcList, settingsOpened } from './popupMessageHandlers/settings.js'
 export { allowOrPreventAddressAccessForWebsite, blockOrAllowExternalRequests, disableInterceptor, removeWebsiteAccess, removeWebsiteAddressAccess, retrieveWebsiteAccess } from './popupMessageHandlers/websiteAccess.js'
 import { getLastKnownCurrentTabId } from './currentTab.js'
-import { getConfiguredSigningSafeForChain } from './signingAddressSelection.js'
+import { getConfiguredSigningGnosisSafeForChain } from './signingAddressSelection.js'
 import { setMetamaskCompatibilityMode } from './metamaskCompatibilityMode.js'
 
 type TimestampedPopupVisualisation = {
@@ -80,8 +85,8 @@ const getSimulationConductedTimestamp = (popupVisualisation: TimestampedPopupVis
 
 const formatCaughtErrorMessage = (error: unknown) => getErrorMessage(error) ?? 'Unknown error'
 
-const importSimulationStackSuccess = (): ImportSimulationStackReply => ({ type: 'ImportSimulationStackReply', ok: true })
-const importSimulationStackFailure = (message: string): ImportSimulationStackReply => ({ type: 'ImportSimulationStackReply', ok: false, message })
+const importSimulationStackSuccess = (): ImportSimulationStackReply => ({ type: 'ImportSimulationStackReply', state: 'committed' })
+const importSimulationStackFailure = (message: string): ImportSimulationStackReply => ({ type: 'ImportSimulationStackReply', state: 'error', message })
 
 function isInterceptorDisabledForWebsite(settings: Settings, websiteOrigin: string | undefined) {
 	if (websiteOrigin === undefined) return false
@@ -108,16 +113,21 @@ async function getWalletSelectedAddressBookEntry(tabState: TabState, chainId: bi
 	return (await getUserAddressBookEntriesForChainIdMorePreciseFirst(chainId)).find((entry) => entry.address === walletSelectedAccount)
 }
 
-type SafeSignerAccountRefresh = Awaited<ReturnType<typeof refreshSignerAccountsForTab>>
+type GnosisSafeSignerAccountRefresh = Awaited<ReturnType<typeof refreshSignerAccountsForTab>>
 
-export function getSafeSignerSelectionFromAccountRefresh(refreshResult: SafeSignerAccountRefresh) {
-	return {
-		selectedSigner: refreshResult?.error === undefined ? refreshResult?.accounts[0] : undefined,
-		verificationError: refreshResult?.error?.message ?? (refreshResult === undefined ? 'The connected signer wallet is unavailable.' : undefined),
-	}
+// Wallets such as Ambire queue every provider request, eth_accounts included, until the website's tab is visible, and the confirmation popup or tab usually hides it. Waiting longer only delays the click past the next block's re-simulation, so a Gnosis Safe confirmation waits briefly and then uses the accounts the wallet last reported.
+const GNOSIS_SAFE_CONFIRMATION_ACCOUNT_REPLY_TIMEOUT_MS = 1_000
+
+// An unanswered account request is not evidence of a different wallet selection: the wallet's accountsChanged events keep the last reported accounts current. Those accounts only choose the owner the signing request names; the returned owner signature is still verified against that owner before it is stored or forwarded.
+export function getGnosisSafeSignerSelectionFromAccountRefresh(refreshResult: GnosisSafeSignerAccountRefresh) {
+	if (refreshResult === undefined) return { selectedSigner: undefined, verificationError: 'The connected signer wallet is unavailable.' }
+	const [walletSelectedAccount] = refreshResult.accounts
+	if (refreshResult.error === undefined) return { selectedSigner: walletSelectedAccount, verificationError: undefined }
+	if (isSignerAccountReplyTimeout(refreshResult.error) && walletSelectedAccount !== undefined) return { selectedSigner: walletSelectedAccount, verificationError: undefined }
+	return { selectedSigner: undefined, verificationError: refreshResult.error.message }
 }
 
-export async function confirmDialog(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, confirmation: TransactionConfirmation) {
+export async function confirmDialog(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, confirmation: TransactionConfirmation, signerAccountRefreshOptions: SignerAccountRefreshOptions = { passiveReplyTimeoutMs: GNOSIS_SAFE_CONFIRMATION_ACCOUNT_REPLY_TIMEOUT_MS }) {
 	// Captured before the pending-request read and the Safe signer refresh below, so a simulation mode switch during either still refuses the signer forward.
 	const resolvePreparedConfirmation = beginPendingTransactionResolution()
 	const pending = confirmation.data.action === 'accept'
@@ -125,14 +135,15 @@ export async function confirmDialog(simulationServicesOwner: SimulationServicesO
 			doesUniqueRequestIdentifiersMatch(entry.uniqueRequestIdentifier, confirmation.data.uniqueRequestIdentifier)
 		)
 		: undefined
-	const refreshedSafeSignerSelection = pending !== undefined && getSafePendingFlow(pending) !== undefined
+	const refreshedSafeSignerSelection = pending !== undefined && getGnosisSafePendingFlow(pending) !== undefined
 		? await (async () => {
 			const refreshResult = await refreshSignerAccountsForTab(
 				websiteTabConnections,
 				pending.uniqueRequestIdentifier.requestSocket.tabId,
 				false,
+				signerAccountRefreshOptions,
 			)
-			return getSafeSignerSelectionFromAccountRefresh(refreshResult)
+			return getGnosisSafeSignerSelectionFromAccountRefresh(refreshResult)
 		})()
 		: undefined
 	// Wallet account refresh may outlive an RPC switch; resolution starts with the installed pair.
@@ -172,7 +183,7 @@ export async function popupReadyAndListening(ethereum: EthereumClientService, we
 		case 'confirmTransaction': {
 			const currentBlockNumber = await ethereum.getBlockNumber(undefined)
 			const rpcConnectionStatus = await getRpcConnectionStatus()
-			const visualizedSimulatorState = await getPopupVisualisationState()
+			const visualizedSimulatorState = await getPopupVisualisationForDisplay()
 			// The request may be replaced during the lookups; bootstrap carries only the queue stored after them.
 			const pendingTransactions = await getPendingTransactionsAndMessages()
 			const firstPendingTransaction = pendingTransactions[0]
@@ -220,10 +231,6 @@ export async function popupReadyAndListening(ethereum: EthereumClientService, we
 	}
 }
 
-export async function watchAssetDialog(websiteTabConnections: WebsiteTabConnections, confirmation: WatchAssetConfirmation) {
-	await resolveWatchAsset(websiteTabConnections, confirmation)
-}
-
 async function getSignerAccount() {
 	const tabId = await getLastKnownCurrentTabId()
 	const signerAccounts = tabId === undefined ? undefined : (await getTabState(tabId)).signerAccounts
@@ -235,7 +242,7 @@ export async function changeActiveAddress(simulationServicesOwner: SimulationSer
 		await refreshSignerAccountsFromApprovedWebsitePorts(websiteTabConnections, false)
 		sendCallbackToAllConfirmedSignerOwners(websiteTabConnections, { method: 'request_signer_chainId', result: [] })
 	}
-	const settings = await getSettings()
+	const settings = await requireSettingsWithReadableNetwork()
 	const signerAccount = await getSignerAccount()
 	const activeAddresses = await getActiveAddresses()
 	const signerAccounts = signerAccount === undefined ? [] : [signerAccount]
@@ -289,7 +296,7 @@ export async function modifyMakeMeRich(makeMeRichChange: ModifyMakeMeRich) {
 // These edits are already persisted. Access recovery still fails closed, but its failure must not suppress the address-book notification or leave a reply request unanswered.
 async function refreshAccessAfterSavedAddressBookEdit(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections) {
 	try {
-		const accessUpdate = await reconcileCommittedWebsiteAccessOrFailClosed(websiteTabConnections)
+		const accessUpdate = await reconcileCommittedAddressBookChange(websiteTabConnections)
 		startWebsiteAccessUiUpdateInBackground(simulationServicesOwner, websiteTabConnections, accessUpdate, true)
 		return undefined
 	} catch (error) {
@@ -298,7 +305,7 @@ async function refreshAccessAfterSavedAddressBookEdit(simulationServicesOwner: S
 	}
 }
 
-export async function removeAddressBookEntry(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, removeAddressBookEntry: RemoveAddressBookEntry) {
+export async function removeAddressBookEntry(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, scheduleAddressBookChanged: () => void, removeAddressBookEntry: RemoveAddressBookEntry) {
 	await updateUserAddressBookEntries((previousContacts) => previousContacts.filter((contact) =>
 		!(contact.address === removeAddressBookEntry.data.address
 		&& (contact.chainId === removeAddressBookEntry.data.chainId || (contact.chainId === undefined && removeAddressBookEntry.data.chainId === 1n))))
@@ -306,10 +313,10 @@ export async function removeAddressBookEntry(simulationServicesOwner: Simulation
 	if (removeAddressBookEntry.data.addressBookCategory === 'My Active Addresses' || removeAddressBookEntry.data.addressBookCategory === 'My Safes') {
 		await refreshAccessAfterSavedAddressBookEdit(simulationServicesOwner, websiteTabConnections)
 	}
-	await sendPopupMessageToOpenWindows({ method: 'popup_addressBookEntriesChanged' })
+	scheduleAddressBookChanged()
 }
 
-export async function addOrModifyAddressBookEntry(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, entry: AddOrEditAddressBookEntry) {
+export async function addOrModifyAddressBookEntry(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, scheduleAddressBookChanged: () => void, entry: AddOrEditAddressBookEntry) {
 	const { ethereum } = simulationServicesOwner.getCurrent()
 	try {
 		let entryToStore: AddressBookEntry = entry.data
@@ -324,9 +331,9 @@ export async function addOrModifyAddressBookEntry(simulationServicesOwner: Simul
 				}
 				const safeSimulationSignerAddress = entry.data.safeSimulationSignerAddress
 				if (safeSimulationSignerAddress === undefined) {
-					throw createSafeContractValidationFailure('Select a current Gnosis Safe owner for simulation.')
+					throw createGnosisSafeContractValidationFailure('Select a current Gnosis Safe owner for simulation.')
 				}
-				const { snapshot: { state: safeState } } = await validateSafeOwnerIsEoa(ethereum, entry.data.address, safeSimulationSignerAddress)
+				const { snapshot: { state: safeState } } = await validateGnosisSafeOwnerIsEoa(ethereum, entry.data.address, safeSimulationSignerAddress)
 				entryToStore = {
 					...entry.data,
 					safeSimulationSignerAddress,
@@ -355,11 +362,11 @@ export async function addOrModifyAddressBookEntry(simulationServicesOwner: Simul
 		// The entry is persisted, so open address-book views are notified even when the access refresh below fails and the save reports that failure.
 		try {
 			if (entryToStore.useAsActiveAddress) {
-				const accessUpdate = await reconcileCommittedWebsiteAccessOrFailClosed(websiteTabConnections)
+				const accessUpdate = await reconcileCommittedAddressBookChange(websiteTabConnections)
 				startWebsiteAccessUiUpdateInBackground(simulationServicesOwner, websiteTabConnections, accessUpdate, true)
 			}
 		} finally {
-			void sendPopupMessageToOpenWindows({ method: 'popup_addressBookEntriesChanged' })
+			scheduleAddressBookChanged()
 		}
 		return { type: 'AddOrModifyAddressBookEntryReply' as const, ok: true as const }
 	} catch(error) {
@@ -376,17 +383,18 @@ export async function addOrModifyAddressBookEntry(simulationServicesOwner: Simul
 	}
 }
 
-export async function setSafeSimulationSigner(
+export async function setGnosisSafeSimulationSigner(
 	simulationServicesOwner: SimulationServicesOwner,
 	websiteTabConnections: WebsiteTabConnections,
-	request: SetSafeSimulationSigner,
+	scheduleAddressBookChanged: () => void,
+	request: SetGnosisSafeSimulationSigner,
 ) {
 	const { ethereum } = simulationServicesOwner.getCurrent()
 	if (request.data.chainId !== ethereum.getChainId()) {
 		return {
 			type: 'SetSafeSimulationSignerReply' as const,
 			ok: false as const,
-			message: `Switch Interceptor to chain ${ request.data.chainId.toString() } before changing the Safe simulation signer.`,
+			message: `Switch Interceptor to chain ${ request.data.chainId.toString() } before changing the Gnosis Safe simulation signer.`,
 		}
 	}
 	const safeEntry = (await getUserAddressBookEntries()).find((entry) =>
@@ -395,11 +403,11 @@ export async function setSafeSimulationSigner(
 	if (safeEntry?.type !== 'safe') {
 		return { type: 'SetSafeSimulationSignerReply' as const, ok: false as const, message: 'The Gnosis Safe address-book entry no longer exists.' }
 	}
-	let validatedSafeState: Awaited<ReturnType<typeof validateSafeOwnerIsEoa>>['snapshot']['state']
+	let validatedSafeState: Awaited<ReturnType<typeof validateGnosisSafeOwnerIsEoa>>['snapshot']['state']
 	try {
 		const snapshot = request.data.safeSimulationSignerAddress === undefined
-			? await getSafeContractSnapshot(ethereum, safeEntry.address)
-			: (await validateSafeOwnerIsEoa(ethereum, safeEntry.address, request.data.safeSimulationSignerAddress)).snapshot
+			? await getGnosisSafeContractSnapshot(ethereum, safeEntry.address)
+			: (await validateGnosisSafeOwnerIsEoa(ethereum, safeEntry.address, request.data.safeSimulationSignerAddress)).snapshot
 		validatedSafeState = snapshot.state
 	} catch(error) {
 		await reportUnexpectedError(error, {
@@ -407,14 +415,14 @@ export async function setSafeSimulationSigner(
 			code: 'safe_simulation_signer_validation_failed',
 			displayMessage: request.data.safeSimulationSignerAddress === undefined
 				? 'Failed to refresh the Gnosis Safe owners.'
-				: 'Failed to validate the Safe simulation signer.',
+				: 'Failed to validate the Gnosis Safe simulation signer.',
 		})
 		return {
 			type: 'SetSafeSimulationSignerReply' as const,
 			ok: false as const,
 			message: getErrorMessage(error) ?? (request.data.safeSimulationSignerAddress === undefined
 				? 'Failed to refresh the Gnosis Safe owners.'
-				: 'The selected address is not a current wallet-signable Safe owner.'),
+				: 'The selected address is not a current wallet-signable Gnosis Safe owner.'),
 		}
 	}
 	let updatedEntry: AddressBookEntry | undefined
@@ -439,11 +447,11 @@ export async function setSafeSimulationSigner(
 	const accessRefreshError = updatedEntry.useAsActiveAddress
 		? await refreshAccessAfterSavedAddressBookEdit(simulationServicesOwner, websiteTabConnections)
 		: undefined
-	await sendPopupMessageToOpenWindows({ method: 'popup_addressBookEntriesChanged' })
+	scheduleAddressBookChanged()
 	if (accessRefreshError !== undefined) return {
 		type: 'SetSafeSimulationSignerReply' as const,
 		ok: false as const,
-		message: `The Safe simulation signer was saved, but website access could not be refreshed: ${ accessRefreshError }`,
+		message: `The Gnosis Safe simulation signer was saved, but website access could not be refreshed: ${ accessRefreshError }`,
 	}
 	return { type: 'SetSafeSimulationSignerReply' as const, ok: true as const }
 }
@@ -643,7 +651,7 @@ export async function refreshPopupConfirmTransactionSimulation(ethereum: Ethereu
 	switch (refresh.kind) {
 		case 'keepFailure': return
 		case 'prepareSafeProposal': return await runWithPendingConfirmationLock(async () => {
-			const prepared = await prepareUnformedSafeProposalAgain(ethereum, firstTxn, refresh.safeRequestContext)
+			const prepared = await prepareUnformedGnosisSafeProposalAgain(ethereum, firstTxn, refresh.safeRequestContext)
 			if (prepared === undefined) return
 			await simulateAndStoreRefreshedTransaction(ethereum, tokenPriceService, firstTxn, prepared.transactionToSimulate, prepared.preparedSafeProposal, simulationRefresh)
 		})
@@ -658,7 +666,7 @@ async function simulateAndStoreRefreshedTransaction(
 	tokenPriceService: TokenPriceService,
 	pending: SimulatedPendingTransaction,
 	transactionToSimulate: WebsiteCreatedEthereumTransactionOrFailed,
-	preparedSafeProposal: { readonly safeFlow: PendingTransactionSafeFlow, readonly approvalStatus: SimulatedPendingTransaction['approvalStatus'] } | undefined,
+	preparedSafeProposal: { readonly safeFlow: PendingTransactionGnosisSafeFlow, readonly approvalStatus: SimulatedPendingTransaction['approvalStatus'] } | undefined,
 	simulationRefresh: ConfirmTransactionSimulationRefresh,
 ) {
 	// Forming the transaction can yield to a newer refresh, such as one for a later gas edit, which this one must not cancel.
@@ -670,7 +678,7 @@ async function simulateAndStoreRefreshedTransaction(
 		pending.simulationMode,
 		pending.uniqueRequestIdentifier,
 		transactionToSimulate,
-		getCreatedSafeProposal(preparedSafeProposal?.safeFlow ?? pending.safeFlow),
+		getCreatedGnosisSafeProposal(preparedSafeProposal?.safeFlow ?? pending.safeFlow),
 		simulationRefresh,
 	)
 	if (refreshMessage === undefined) return
@@ -727,7 +735,7 @@ export async function enableSimulationMode(
 	params: EnableSimulationMode,
 	signerAccountRefreshOptions: SignerAccountRefreshOptions = {},
 ) {
-	const settings = await getSettings()
+	const settings = await requireSettingsWithReadableNetwork()
 	if (settings.simulationMode === params.data) return
 	// if we are on unsupported chain, force change to a supported one
 	if (settings.useSignersAddressAsActiveAddress || params.data === false) {
@@ -740,7 +748,7 @@ export async function enableSimulationMode(
 		if (!params.data) {
 			const targetChainId = networkToSwitch?.chainId ?? settings.activeRpcNetwork.chainId
 			const activeChainEntries = await getUserAddressBookEntriesForChainIdMorePreciseFirst(targetChainId)
-			const configuredSigningSafe = await getConfiguredSigningSafeForChain(
+			const configuredSigningSafe = await getConfiguredSigningGnosisSafeForChain(
 				settings.activeSigningSafeAddress,
 				targetChainId,
 				signerAccount === undefined ? [] : [signerAccount],
@@ -850,10 +858,10 @@ export async function requestNewHomeData(
 }
 
 export async function requestHomePageBootstrap(websiteTabConnections: WebsiteTabConnections, popupRefreshGeneration: number) {
-	const settingsPromise = silenceChromeUnCaughtPromise(getSettings())
+	const settingsPromise = silenceChromeUnCaughtPromise(requireSettingsWithReadableNetwork())
 	const rpcEntriesPromise = silenceChromeUnCaughtPromise(getRpcList())
 	const activeAddressesPromise = silenceChromeUnCaughtPromise(getActiveAddresses())
-	const safeTransactionStacksPromise = silenceChromeUnCaughtPromise(getSafeTransactionStacks())
+	const safeTransactionStacksPromise = silenceChromeUnCaughtPromise(getGnosisSafeTransactionStacks())
 	const tabId = await getLastKnownCurrentTabId()
 	const tabStatePromise = silenceChromeUnCaughtPromise(tabId === undefined ? getTabState(-1) : getTabState(tabId))
 	const settings = await settingsPromise
@@ -893,10 +901,10 @@ export async function refreshHomeData(
 	const newPopupRefreshGeneration = popupRefreshGeneration
 	markPerformance(POPUP_PERFORMANCE_MARKS.backgroundRefreshStart)
 	try {
-		const currentSettings = await getSettings()
+		const currentSettings = await requireSettingsWithReadableNetwork()
 		if (currentSettings.simulationMode) await updateSimulationMetadata(ethereum, requestAbortController)
 		if (refreshSimulation) await updatePopupVisualisationIfNeeded(ethereum, tokenPriceService, { skipIfUnchanged: true })
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 		if (settings.activeRpcNetwork.httpsRpc !== undefined) await makeSureInterceptorIsNotSleeping(ethereum, publishRpcConnectionStatus)
 		const updatedPage = await buildHomePageUpdate(ethereum, websiteTabConnections, {
 			requestAbortController,
@@ -919,7 +927,7 @@ export async function changeSettings(simulationServicesOwner: SimulationServices
 	if (parsedRequest.data.useTabsInsteadOfPopup !== undefined) await setUseTabsInsteadOfPopup(parsedRequest.data.useTabsInsteadOfPopup)
 	if (parsedRequest.data.metamaskCompatibilityMode !== undefined) await setMetamaskCompatibilityMode(websiteTabConnections, parsedRequest.data.metamaskCompatibilityMode)
 	if (parsedRequest.data.safeAppsCompatibilityMode !== undefined) {
-		await setSafeAppsCompatibilityMode(parsedRequest.data.safeAppsCompatibilityMode)
+		await setGnosisSafeAppsCompatibilityMode(parsedRequest.data.safeAppsCompatibilityMode)
 	}
 	return await requestNewHomeData(simulationServicesOwner.getCurrent().ethereum, websiteTabConnections, false, true, requestAbortController, bumpPopupRefreshGeneration())
 }
@@ -937,7 +945,7 @@ export async function simulateGovernanceContractExecutionOnPass(ethereum: Ethere
 	return reply
 }
 
-export async function simulateGnosisSafeTransactionOnPass(ethereum: EthereumClientService, tokenPriceService: TokenPriceService, gnosisSafeMessage: VisualizedPersonalSignRequestSafeTx) {
+export async function simulateGnosisSafeTransactionOnPass(ethereum: EthereumClientService, tokenPriceService: TokenPriceService, gnosisSafeMessage: VisualizedPersonalSignRequestGnosisSafeTx) {
 	const gnosisTransactionExecutionVisualisation = await simulateGnosisSafeMetaTransaction(gnosisSafeMessage, await getCurrentSimulationInput(), ethereum, tokenPriceService)
 	const reply = {
 		method: 'popup_simulateExecutionReply' as const,
@@ -1031,26 +1039,29 @@ export async function openWebPage(parsedRequest: OpenWebPage) {
 	await browser.tabs.create({ url: parsedRequest.data.url, active: true })
 }
 
-export async function setEnsNameForHash(parsedRequest: SetEnsNameForHash) {
+export async function setEnsNameForHash(scheduleAddressBookChanged: () => void, parsedRequest: SetEnsNameForHash) {
 	if (parsedRequest.data.type === 'labelHash') {
 		await addEnsLabelHash(parsedRequest.data.name)
 	} else {
 		await addEnsNodeHash(parsedRequest.data.name)
 	}
-	await sendPopupMessageToOpenWindows({ method: 'popup_addressBookEntriesChanged' })
+	scheduleAddressBookChanged()
 }
 
 export async function forceSetGasLimitForTransaction(ethereum: EthereumClientService, tokenPriceService: TokenPriceService, parsedRequest: ForceSetGasLimitForTransaction) {
 	await setGasLimitForTransaction(parsedRequest.data.transactionIdentifier, parsedRequest.data.gasLimit)
 	await startPopupSimulationRefreshInBackground({ ethereum, tokenPriceService, invalidateOldState: true })
 	// Published after the local invalidation above with the cached block, so the dialog shows the edited gas limit with the invalidated visualisation instead of waiting for RPC work. Stack-only edits have no pending request to show.
-	const pending = await getPendingTransactionsAndMessages()
-	if (pending.length > 0) {
-		const dialog = await buildConfirmTransactionDialogState(ethereum, { simulationMode: 'activeSettings', blockNumberSource: { kind: 'cached' } })
-		// Requests can resolve or be replaced during the builder's storage reads.
-		await publishConfirmTransactionDialogPendingTransactions(await getPendingTransactionsAndMessages(), dialog)
+	try {
+		const pending = await getPendingTransactionsAndMessages()
+		if (pending.length > 0) {
+			const dialog = await buildConfirmTransactionDialogState(ethereum, { simulationMode: 'activeSettings', blockNumberSource: { kind: 'cached' } })
+			// Requests can resolve or be replaced during the builder's storage reads.
+			await publishConfirmTransactionDialogPendingTransactions(await getPendingTransactionsAndMessages(), dialog)
+		}
+	} finally {
+		backgroundTaskSupervisor.start({ source: 'popup_forceSetGasLimitForTransaction', details: parsedRequest.data }, async () => await refreshPopupConfirmTransactionSimulation(ethereum, tokenPriceService))
 	}
-	backgroundTaskSupervisor.start({ source: 'popup_forceSetGasLimitForTransaction', details: parsedRequest.data }, async () => await refreshPopupConfirmTransactionSimulation(ethereum, tokenPriceService))
 }
 
 export async function changePreSimulationBlockTimeManipulation(ethereum: EthereumClientService, tokenPriceService: TokenPriceService, parsedRequest: ChangePreSimulationBlockTimeManipulation) {
@@ -1123,7 +1134,7 @@ export async function requestMakeMeRichList(ethereumClientService: EthereumClien
 
 export const requestActiveAddresses = async () => ({ method: 'popup_requestActiveAddresses' as const, activeAddresses: await getActiveAddresses() })
 
-export const requestSimulationMode = async () => ({ method: 'popup_requestSimulationMode' as const, simulationMode: (await getSettings()).simulationMode })
+export const requestSimulationMode = async () => ({ method: 'popup_requestSimulationMode' as const, simulationMode: (await requireSettingsWithReadableNetwork()).simulationMode })
 
 export const requestLatestUnexpectedError = async () => ({ method: 'popup_requestLatestUnexpectedError' as const, latestUnexpectedError: await getLatestUnexpectedError() })
 
@@ -1162,11 +1173,11 @@ async function buildHomePageUpdate(
 		popupRefreshGeneration: number
 	}
 ): Promise<UpdateHomePage> {
-	const settingsPromise = silenceChromeUnCaughtPromise(getSettings())
+	const settingsPromise = silenceChromeUnCaughtPromise(requireSettingsWithReadableNetwork())
 	const rpcConnectionStatusPromise = silenceChromeUnCaughtPromise(getRpcConnectionStatus())
 	const rpcEntriesPromise = silenceChromeUnCaughtPromise(getRpcList())
 	const preSimulationBlockTimeManipulationPromise = silenceChromeUnCaughtPromise(getPreSimulationBlockTimeManipulation())
-	const visualizedSimulatorStatePromise: Promise<CompleteVisualizedSimulation> = silenceChromeUnCaughtPromise(getPopupVisualisationState())
+	const visualizedSimulatorStatePromise: Promise<CompleteVisualizedSimulation> = silenceChromeUnCaughtPromise(getPopupVisualisationForDisplay())
 	const activeAddressesPromise = silenceChromeUnCaughtPromise(getActiveAddresses())
 	const latestUnexpectedErrorPromise = silenceChromeUnCaughtPromise(getLatestUnexpectedError())
 	const richDataPromise = silenceChromeUnCaughtPromise(
@@ -1174,7 +1185,7 @@ async function buildHomePageUpdate(
 			? requestMakeMeRichList(ethereum, requestAbortController)
 			: settingsPromise.then(async (currentSettings) => await getCachedRichData(currentSettings.activeRpcNetwork.chainId))
 	)
-	const hasSafeTransactionsToExportPromise = silenceChromeUnCaughtPromise(getSafeTransactionStacks().then((stacks) => stacks.some((stack) =>
+	const hasSafeTransactionsToExportPromise = silenceChromeUnCaughtPromise(getGnosisSafeTransactionStacks().then((stacks) => stacks.some((stack) =>
 		stack.chainId === ethereum.getChainId() && stack.transactions.length > 0
 	)))
 	const tabId = await getLastKnownCurrentTabId()
@@ -1182,7 +1193,7 @@ async function buildHomePageUpdate(
 	let settings = await settingsPromise
 	let tabState = await tabStatePromise
 	tabState = await refreshSignerAccountsForTabIfNeeded(websiteTabConnections, tabId, tabState, shouldRefreshSignerAccounts)
-	if (shouldRefreshSignerAccounts) settings = await getSettings()
+	if (shouldRefreshSignerAccounts) settings = await requireSettingsWithReadableNetwork()
 	const activeSigningAddress = tabId === undefined ? undefined : (await getActiveAddressForCurrentPopupSignerState(settings, websiteTabConnections, tabId))?.address
 	const walletSelectedAddressBookEntry = await getWalletSelectedAddressBookEntry(tabState, settings.activeRpcNetwork.chainId)
 	const interceptorDisabled = isInterceptorDisabledForWebsite(settings, tabState.website?.websiteOrigin)
@@ -1233,16 +1244,14 @@ export async function reportUnexpectedErrorInWindow(parsedRequest: UnexpectedErr
 }
 
 export async function requestInterceptorSimulationInput(ethereumClientService: EthereumClientService) {
-	const stack = await getInterceptorTransactionStack()
-	if (!(await getSettings()).simulationMode) {
-		return {
-			method: 'popup_requestInterceptorSimulationInput' as const,
-			ok: false as const,
-			message: 'Simulation stack export is available only in simulation mode.',
-		}
-	}
-	const simulationStack = modifyObject(stack, { operations: getOperationsForActiveStackContext(stack, SIMULATION_STACK_CONTEXT) })
-	const simulationInput = await prepareSafeExecutionsForRpc(await getCurrentSimulationInput(), ethereumClientService)
+	const { interceptorTransactionStack: stack, safeTransactionStacks: storedSafeStacks } = await getTransactionStateSnapshot()
+	const selection = selectGnosisSafeStacksForExport(ethereumClientService, storedSafeStacks)
+	// Whole-stack sharing fails atomically: silently omitting SAFE proposals/signatures would produce an incomplete backup. Remove the reported SAFE conflict or reduce the stack before retrying.
+	if (!selection.ok) return { method: 'popup_requestInterceptorSimulationInput' as const, ...selection }
+	const safeTransactionStacks = selection.stacks
+	const safeHashes = new Set(safeTransactionStacks.flatMap((safeStack) => safeStack.transactions.map((transaction) => transaction.safeTxHash)))
+	const simulationStack = modifyObject(stack, { operations: getOperationsForStackExport(stack, safeHashes) })
+	const simulationInput = await prepareGnosisSafeExecutionsForRpc(await getCurrentSimulationInput(), ethereumClientService)
 	const currentBlockNumberPromise = silenceChromeUnCaughtPromise(ethereumClientService.getBlockNumber(undefined))
 	const eth_simulateV1 = await ethereumClientService.ethSimulateV1Input(toSimulationStateInputMinimalData(simulationInput), await currentBlockNumberPromise, undefined)
 
@@ -1261,16 +1270,18 @@ export async function requestInterceptorSimulationInput(ethereumClientService: E
 				version: '1.0.0',
 				eth_simulateV1,
 				interceptorSimulateStack,
+				safeTransactionStacks,
 			})
 		, null, '\t')
 	}
 }
 
-export async function importSimulationStack(ethereum: EthereumClientService, tokenPriceService: TokenPriceService, parsedRequest: ImportSimulationStack): Promise<ImportSimulationStackReply> {
+export async function importSimulationStack(ethereum: EthereumClientService, tokenPriceService: TokenPriceService, parsedRequest: ImportSimulationStack, reviewOwner?: string): Promise<ImportSimulationStackReply> {
 	if (parsedRequest.data.version !== '1.0.0') return importSimulationStackFailure('Only simulation stack export version 1.0.0 is supported.')
-	if (parsedRequest.data.interceptorSimulateStack.operations.length === 0) return importSimulationStackSuccess()
-	const admission = admitImportedSimulationStackOperations(parsedRequest.data.interceptorSimulateStack.operations)
+	if (parsedRequest.data.interceptorSimulateStack.operations.length === 0 && (parsedRequest.data.safeTransactionStacks?.length ?? 0) === 0) return importSimulationStackSuccess()
+	const admission = await admitImportedSimulationStack(ethereum, parsedRequest.data)
 	if (!admission.admitted) return importSimulationStackFailure(admission.rejection)
+	const validatedSafeProposals = admission.validatedSafeProposals
 
 	const importedStackBytes = estimateSerializedStateBytes(InterceptorTransactionStack, parsedRequest.data.interceptorSimulateStack)
 	console.info(`[simulation-stack import] received ${ parsedRequest.data.interceptorSimulateStack.operations.length } operations (${ formatEstimatedBytes(importedStackBytes) }).`)
@@ -1281,22 +1292,59 @@ export async function importSimulationStack(ethereum: EthereumClientService, tok
 		return websiteData ?? website
 	}
 
-	let updatedStack: InterceptorTransactionStack
+	let reviewApproval: ReturnType<typeof consumeImportedSafeProposalReview>
 	try {
-		updatedStack = await updateInterceptorTransactionStack((prevStack: InterceptorTransactionStack) => {
-			const newOperations = [...prevStack.operations, ...admission.operations]
-			// generate new ids for operations to prevent duplicated ids
-			return { operations: normalizeConsecutiveTimeManipulations(newOperations.map((operation) => {
-				switch(operation.type) {
-					case 'Message': return modifyObject(operation, { signedMessageTransaction: modifyObject(operation.signedMessageTransaction, { messageIdentifier: generate256BitRandomBigInt(), website: updateWebsiteDetails(operation.signedMessageTransaction.website) }) })
-					case 'TimeManipulation': return operation
-					case 'Transaction': return modifyObject(operation, { preSimulationTransaction: modifyObject(operation.preSimulationTransaction, { transactionIdentifier: generate256BitRandomBigInt(), website: updateWebsiteDetails(operation.preSimulationTransaction.website) }) })
-					default: return assertNever(operation)
-				}
-			})) }
-		})
+		reviewApproval = consumeImportedSafeProposalReview(parsedRequest.data, parsedRequest.reviewToken, reviewOwner)
 	} catch (error) {
-		return importSimulationStackFailure(`Failed to store the imported simulation stack (${ formatEstimatedBytes(importedStackBytes) }): ${ formatCaughtErrorMessage(error) }`)
+		return importSimulationStackFailure(`Cannot confirm SAFE import review: ${ formatCaughtErrorMessage(error) }`)
+	}
+	const prepareOperations = (operations: InterceptorTransactionStack['operations']) => {
+		// Generate fresh identifiers for incoming operations; keep existing stack identifiers stable.
+		return { operations: normalizeConsecutiveTimeManipulations(operations.map((operation) => {
+			switch(operation.type) {
+				case 'Message': return modifyObject(operation, { signedMessageTransaction: modifyObject(operation.signedMessageTransaction, { messageIdentifier: generate256BitRandomBigInt(), website: updateWebsiteDetails(operation.signedMessageTransaction.website) }) })
+				case 'TimeManipulation': return operation
+				case 'Transaction': return modifyObject(operation, { preSimulationTransaction: modifyObject(operation.preSimulationTransaction, { transactionIdentifier: generate256BitRandomBigInt(), website: updateWebsiteDetails(operation.preSimulationTransaction.website) }) })
+				default: return assertNever(operation)
+			}
+		})) }
+	}
+	const importedOperations = prepareOperations(admission.operations).operations
+	let updatedStack: InterceptorTransactionStack
+	if (parsedRequest.data.safeTransactionStacks === undefined) {
+		try {
+			updatedStack = await updateInterceptorTransactionStack((prevStack) => ({ operations: normalizeConsecutiveTimeManipulations([...prevStack.operations, ...importedOperations]) }))
+		} catch (error) {
+			return importSimulationStackFailure(`Failed to store the imported simulation stack (${ formatEstimatedBytes(importedStackBytes) }): ${ formatCaughtErrorMessage(error) }`)
+		}
+	} else {
+		type MergeOutcome = ReturnType<typeof mergeImportedSafeProposals> | { readonly kind: 'rejected', readonly message: string }
+		let outcome: MergeOutcome
+		try {
+			outcome = await updateTransactionStateWithResult<MergeOutcome>((previous) => {
+				// Draft errors are not storage failures. Return them without committing while holding the same state lock.
+				let merged: ReturnType<typeof mergeImportedSafeProposals>
+				try {
+					merged = mergeImportedSafeProposals(previous, validatedSafeProposals, importedOperations, reviewApproval)
+				} catch (error) {
+					return { commit: false, result: { kind: 'rejected', message: formatCaughtErrorMessage(error) } }
+				}
+				if (merged.kind === 'review-required') return { commit: false, result: merged }
+				const state = { ...merged.state, interceptorTransactionStack: { operations: normalizeConsecutiveTimeManipulations(merged.state.interceptorTransactionStack.operations) } }
+				return { commit: true, state, result: { kind: 'ready', state } }
+			})
+		} catch (error) {
+			return importSimulationStackFailure(`Failed to store the imported simulation stack (${ formatEstimatedBytes(importedStackBytes) }): ${ formatCaughtErrorMessage(error) }`)
+		}
+		if (outcome.kind === 'rejected') return importSimulationStackFailure(`Cannot merge imported SAFE proposals: ${ outcome.message }`)
+		if (outcome.kind === 'review-required') {
+			try {
+				return { type: 'ImportSimulationStackReply', state: 'review-required', message: 'Review these imported SAFE proposals before adding them to your stack.', review: createImportedSafeProposalReview(parsedRequest.data, outcome.stacks, reviewOwner) }
+			} catch (error) {
+				return importSimulationStackFailure(`Cannot start SAFE import review: ${ formatCaughtErrorMessage(error) }`)
+			}
+		}
+		updatedStack = outcome.state.interceptorTransactionStack
 	}
 
 	const updatedStackBytes = estimateSerializedStateBytes(InterceptorTransactionStack, updatedStack)
@@ -1317,7 +1365,7 @@ export async function requestCompleteVisualizedSimulation(ethereum: EthereumClie
 }
 
 export async function requestSimulationMetadata(ethereumClientService: EthereumClientService) {
-	const settings = await getSettings()
+	const settings = await requireSettingsWithReadableNetwork()
 	const simulationState = settings.simulationMode ? await getUpdatedSimulationState(ethereumClientService, await captureSimulationSnapshot()) : { kind: 'passthrough' as const }
 	if (simulationState.kind === 'passthrough' || simulationState.value.success === false) return {
 		method: 'popup_requestSimulationMetadata' as const,

@@ -1,11 +1,14 @@
 import * as assert from 'assert'
 import { encodeFunctionReturn } from '../../app/ts/utils/abiRuntime.js'
+import { encodeErrorString } from './errorDataFixtures.js'
+import { getFailureReasonForDisplay } from '../../app/ts/simulation/failureReasons.js'
+import { GNOSIS_SAFE_CALL_REVERTED_MESSAGE } from '../../app/ts/gnosisSafe/gnosisSafeExecutionFailure.js'
 import { h, render } from 'preact'
 import { act } from 'preact/test-utils'
 import { afterEach, describe, test } from 'bun:test'
 import { clickRenderedElement, findRenderedElement, installDateMock, installDomMock, type RenderedTreeNode } from './domMock.js'
-import { createSafeTx, getSafeTxSigningHashes } from '../../app/ts/safe/safeCore.js'
-import { getSafeTxHash } from '../../app/ts/utils/eip712.js'
+import { createGnosisSafeTx, getGnosisSafeTxSigningHashes } from '../../app/ts/gnosisSafe/gnosisSafeCore.js'
+import { getGnosisSafeTxHash } from '../../app/ts/utils/eip712.js'
 import { bytes32String } from '../../app/ts/utils/bigint.js'
 import { getNativeTokenErc20 } from '../../app/ts/background/metadataUtils.js'
 import { getReviewedResultId } from '../../app/ts/background/reviewedResult.js'
@@ -41,6 +44,7 @@ function createBrowserMock() {
 				if (message?.method === 'popup_isMainPopupWindowOpen') {
 					return { method: 'popup_isMainPopupWindowOpen', data: { isOpen: true } }
 				}
+				if (isRecord(message) && message.method === 'popup_requestRpcList') return { method: 'popup_requestRpcList', rpcEntries: [] }
 				if (message?.method === 'popup_readyAndListening') return readyAndListeningReply()
 				if (message?.method === 'popup_confirmDialog') await confirmDialogHandler?.(message)
 				return undefined
@@ -234,6 +238,7 @@ function makePendingTransaction(simulationConductedTimestamp: Date, value?: bigi
 				simulationStartedTimestamp: created,
 				uniqueRequestIdentifier: { requestId: 1, requestSocket: { tabId: 1, connectionName: 0n } },
 				transactionToSimulate,
+				transactionCreationFailureReason: 'simulation failed',
 				signerName: 'NoSignerDetected' as const,
 				confirmationRunId: { lifetime: 'fixture', sequence: 1 },
 				error: {
@@ -252,11 +257,11 @@ function makePendingTransaction(simulationConductedTimestamp: Date, value?: bigi
 	return pendingTransaction
 }
 
-const SAFE_SIGNING_REQUEST_CARD_TITLE = 'Gnosis Safe signing request (EIP-712)'
+const GNOSIS_SAFE_SIGNING_REQUEST_CARD_TITLE = 'Gnosis Safe signing request (EIP-712)'
 
-function makeSafeProposal<T extends ReturnType<typeof makePendingTransaction> | ReturnType<typeof makeSimulatedPendingTransaction>>(pending: T) {
+function makeGnosisSafeProposal<T extends ReturnType<typeof makePendingTransaction> | ReturnType<typeof makeSimulatedPendingTransaction>>(pending: T) {
 	const transaction = pending.originalRequestParameters.params[0]
-	const safeTx = createSafeTx(1n, pending.activeAddress, {
+	const safeTx = createGnosisSafeTx(1n, pending.activeAddress, {
 		to: transaction.to,
 		value: transaction.value ?? 0n,
 		input: transaction.input,
@@ -269,7 +274,7 @@ function makeSafeProposal<T extends ReturnType<typeof makePendingTransaction> | 
 			safeVersion: '1.4.1' as const,
 			threshold: 1n,
 			reviewedSafeState: { version: '1.4.1' as const, nonce: 3n, owners: [transaction.to], threshold: 1n },
-			safeTxHash: BigInt(getSafeTxHash(safeTx)),
+			safeTxHash: BigInt(getGnosisSafeTxHash(safeTx)),
 			safeTx,
 			executionGasLimit: 21_000n,
 		} },
@@ -282,7 +287,7 @@ function makeSimulatedPendingTransaction(value: bigint, outcome: SimulatedTransa
 	const failed = makePendingTransaction(new Date('2024-01-01T00:00:05.000Z'), value)
 	const requested = failed.originalRequestParameters.params[0]
 	const rpcNetwork = { name: 'Ethereum Mainnet', chainId: 1n, httpsRpc: 'https://rpc.example', currencyName: 'Ether', currencyTicker: 'ETH', primary: true, minimized: false }
-	const safeEntry = { type: 'contact' as const, name: 'Test Safe', address: failed.activeAddress, entrySource: 'User' as const, chainId: 1n }
+	const safeEntry = { type: 'contact' as const, name: 'Test Gnosis Safe', address: failed.activeAddress, entrySource: 'User' as const, chainId: 1n }
 	const recipientEntry = { type: 'contact' as const, name: 'Recipient', address: requested.to, entrySource: 'User' as const, chainId: 1n }
 	const transaction = {
 		type: '1559' as const,
@@ -336,7 +341,7 @@ function makeSimulatedPendingTransaction(value: bigint, outcome: SimulatedTransa
 				uniqueRequestIdentifier: failed.uniqueRequestIdentifier,
 				transactionToSimulate,
 				signerName: 'NoSignerDetected' as const,
-				confirmationRunId: { lifetime: 'fixture', sequence: 2 },
+				confirmationRunId: { lifetime: 'fixture', sequence: 1 },
 				addressBookEntries: [safeEntry, recipientEntry, getNativeTokenErc20(rpcNetwork)],
 				tokenPriceEstimates: [],
 				namedTokenIds: [],
@@ -359,6 +364,33 @@ function makeSimulatedPendingTransaction(value: bigint, outcome: SimulatedTransa
 					}],
 				},
 			},
+		},
+	}
+}
+
+// Mirrors the background, which persists the raw gas estimation error and derives the displayed reason when it builds the popup visualisation.
+function makeRevertedGasEstimationPendingTransaction(revertReason: string, requestId: number) {
+	const simulated = makeSimulatedPendingTransaction(0n)
+	const uniqueRequestIdentifier = { ...simulated.uniqueRequestIdentifier, requestId }
+	const transactionIdentifier = BigInt(requestId)
+	const gasEstimationError = { code: -32000, message: 'execution reverted', data: encodeErrorString(revertReason) }
+	const transactionToSimulate = {
+		website: simulated.website,
+		created: simulated.created,
+		originalRequestParameters: simulated.originalRequestParameters,
+		transactionIdentifier,
+		success: false as const,
+		error: gasEstimationError,
+	}
+	return {
+		...simulated,
+		uniqueRequestIdentifier,
+		transactionIdentifier,
+		transactionOrMessageCreationStatus: 'FailedToSimulate' as const,
+		transactionToSimulate,
+		popupVisualisation: {
+			...simulated.popupVisualisation,
+			data: { ...simulated.popupVisualisation.data, uniqueRequestIdentifier, transactionToSimulate, transactionCreationFailureReason: getFailureReasonForDisplay([], gasEstimationError) },
 		},
 	}
 }
@@ -496,7 +528,7 @@ async function tickSendAnyway(dom: RenderedDom) {
 
 const { UpdateConfirmTransactionDialogPendingTransactions } = await import('../../app/ts/types/interceptor-messages.js')
 const { serialize } = await import('../../app/ts/types/wire-types.js')
-const { ConfirmTransaction, CONFIRM_TRANSACTION_BOOTSTRAP_HANDSHAKE_TIMEOUT_MS, CONFIRM_TRANSACTION_BOOTSTRAP_MAX_ATTEMPTS, CONFIRM_TRANSACTION_BOOTSTRAP_MAX_RETRY_DELAY_MS, CONFIRM_TRANSACTION_BOOTSTRAP_RETRY_DELAY_MS } = await import('../../app/ts/components/pages/ConfirmTransaction.js')
+const { ConfirmTransaction, CONFIRM_TRANSACTION_BOOTSTRAP_MAX_ATTEMPTS, CONFIRM_TRANSACTION_BOOTSTRAP_MAX_RETRY_DELAY_MS, CONFIRM_TRANSACTION_BOOTSTRAP_RETRY_DELAY_MS, getConfirmTransactionBootstrapRetryDelay } = await import('../../app/ts/components/pages/ConfirmTransaction.js')
 // The background sends the popup its copies of stored requests, stamped with their reviewed-result ids.
 const { toPopupPendingTransactionOrSignableMessage } = await import('../../app/ts/background/windows/confirmTransaction.js')
 async function dispatchPendingTransactions(browser: ReturnType<typeof createBrowserMock>, pendingTransactionAndSignableMessages: readonly PendingTransactionOrSignableMessage[]) {
@@ -511,15 +543,13 @@ async function dispatchPendingTransactions(browser: ReturnType<typeof createBrow
 	})
 }
 
-// Runs every timer immediately while recording the requested delays, so retry backoff can be exercised without waiting for it.
+// Runs timers on the next turn so handshake retries do not have to wait through backoff.
 function runTimersImmediately() {
 	const originalSetTimeout = globalThis.setTimeout
-	const requestedDelays: number[] = []
-	Reflect.set(globalThis, 'setTimeout', (callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
-		requestedDelays.push(delay ?? 0)
+	Reflect.set(globalThis, 'setTimeout', (callback: (...args: unknown[]) => void, _delay?: number, ...args: unknown[]) => {
 		return originalSetTimeout(callback, 0, ...args)
 	})
-	return { requestedDelays, restore: () => { Reflect.set(globalThis, 'setTimeout', originalSetTimeout) } }
+	return { restore: () => { Reflect.set(globalThis, 'setTimeout', originalSetTimeout) } }
 }
 
 // Lets queued timers, messages and renders run until the condition holds or the turns run out.
@@ -581,11 +611,11 @@ describe('ConfirmTransaction', () => {
 		for (const dom of [...mountedPopups]) await unmountConfirmTransaction(dom)
 	})
 
-	test('shows the proposal notice only for the classifier-selected Safe proposal flow', async () => {
+	test('shows the proposal notice only for the classifier-selected Gnosis Safe proposal flow', async () => {
 		const dom = installDomMock()
 		const browser = createBrowserMock()
 		const pending = makePendingTransaction(new Date('2024-01-01T00:00:05.000Z'))
-		const safeTx = createSafeTx(1n, pending.activeAddress, {
+		const safeTx = createGnosisSafeTx(1n, pending.activeAddress, {
 			to: pending.originalRequestParameters.params[0].to,
 			value: 0n,
 			input: new Uint8Array(),
@@ -598,7 +628,7 @@ describe('ConfirmTransaction', () => {
 				safeVersion: '1.4.1' as const,
 				threshold: 1n,
 				reviewedSafeState: { version: '1.4.1' as const, nonce: 3n, owners: [pending.originalRequestParameters.params[0].to], threshold: 1n },
-				safeTxHash: BigInt(getSafeTxHash(safeTx)),
+				safeTxHash: BigInt(getGnosisSafeTxHash(safeTx)),
 				safeTx,
 				executionGasLimit: 21_000n,
 			} },
@@ -631,11 +661,11 @@ describe('ConfirmTransaction', () => {
 		dom.restore()
 	})
 
-	test('enables Add unsigned only for a Safe proposal whose simulated result succeeds without quarantine', async () => {
+	test('enables Add unsigned only for a Gnosis Safe proposal whose simulated result succeeds without quarantine', async () => {
 		const dom = installDomMock()
 		const browser = createBrowserMock()
-		const withSafeProposal = (pending: ReturnType<typeof makeSimulatedPendingTransaction>) => {
-			const safeTx = createSafeTx(1n, pending.activeAddress, { to: pending.originalRequestParameters.params[0].to, value: 0n, input: new Uint8Array() }, 3n)
+		const withGnosisSafeProposal = (pending: ReturnType<typeof makeSimulatedPendingTransaction>) => {
+			const safeTx = createGnosisSafeTx(1n, pending.activeAddress, { to: pending.originalRequestParameters.params[0].to, value: 0n, input: new Uint8Array() }, 3n)
 			return {
 				...pending,
 				simulationMode: false,
@@ -645,7 +675,7 @@ describe('ConfirmTransaction', () => {
 					safeVersion: '1.4.1' as const,
 					threshold: 1n,
 					reviewedSafeState: { version: '1.4.1' as const, nonce: 3n, owners: [pending.originalRequestParameters.params[0].to], threshold: 1n },
-					safeTxHash: BigInt(getSafeTxHash(safeTx)),
+					safeTxHash: BigInt(getGnosisSafeTxHash(safeTx)),
 					safeTx,
 					executionGasLimit: 21_000n,
 				} },
@@ -658,14 +688,14 @@ describe('ConfirmTransaction', () => {
 		const succeeded = makeSimulatedPendingTransaction(0n)
 		await renderConfirmTransaction(dom)
 
-		await dispatchPendingTransactions(browser, [withSafeProposal(succeeded)])
+		await dispatchPendingTransactions(browser, [withGnosisSafeProposal(succeeded)])
 		assert.equal(isAddUnsignedEnabled(), true, 'a succeeding, non-quarantined result can be added unsigned')
-		await dispatchPendingTransactions(browser, [withSafeProposal(makeSimulatedPendingTransaction(0n, revertedOutcome))])
+		await dispatchPendingTransactions(browser, [withGnosisSafeProposal(makeSimulatedPendingTransaction(0n, revertedOutcome))])
 		assert.equal(isAddUnsignedEnabled(), false, 'a failing result cannot be added unsigned')
-		await dispatchPendingTransactions(browser, [withSafeProposal(makeSimulatedPendingTransaction(0n, { transactionStatus: 'Transaction Succeeded', quarantine: true, quarantineReasons: ['The recipient is a known scam address.'] }))])
+		await dispatchPendingTransactions(browser, [withGnosisSafeProposal(makeSimulatedPendingTransaction(0n, { transactionStatus: 'Transaction Succeeded', quarantine: true, quarantineReasons: ['The recipient is a known scam address.'] }))])
 		assert.equal(isAddUnsignedEnabled(), false, 'a quarantined result cannot be added unsigned')
 		const missingResult = { ...succeeded, popupVisualisation: { ...succeeded.popupVisualisation, data: { ...succeeded.popupVisualisation.data, visualizedSimulationState: { success: true as const, visualizedBlocks: [] } } } }
-		await dispatchPendingTransactions(browser, [withSafeProposal(missingResult)])
+		await dispatchPendingTransactions(browser, [withGnosisSafeProposal(missingResult)])
 		assert.equal(isAddUnsignedEnabled(), false, 'a proposal without a located result cannot be added unsigned')
 
 		await unmountConfirmTransaction(dom)
@@ -697,13 +727,13 @@ describe('ConfirmTransaction', () => {
 		dom.restore()
 	})
 
-	test('shows the EIP-712 signing request for a Safe proposal so it can be compared with a hardware signer', async () => {
+	test('shows the EIP-712 signing request for a Gnosis Safe proposal so it can be compared with a hardware signer', async () => {
 		const dom = installDomMock()
 		const browser = createBrowserMock()
 		const pending = makePendingTransaction(new Date('2024-01-01T00:00:05.000Z'), 1_250_000_000_000_000_000n)
-		const proposal = makeSafeProposal(pending)
+		const proposal = makeGnosisSafeProposal(pending)
 		const safeTx = proposal.safeFlow.safeTransaction.safeTx
-		const findSigningRequestCardHeader = () => findRenderedElement(dom.document.body, (node) => node.tagName === 'HEADER' && node.textContent?.includes(SAFE_SIGNING_REQUEST_CARD_TITLE) === true)
+		const findSigningRequestCardHeader = () => findRenderedElement(dom.document.body, (node) => node.tagName === 'HEADER' && node.textContent?.includes(GNOSIS_SAFE_SIGNING_REQUEST_CARD_TITLE) === true)
 
 		await renderConfirmTransaction(dom)
 		const dispatchPending = async (pendingTransaction: typeof proposal) => await act(() => {
@@ -722,9 +752,9 @@ describe('ConfirmTransaction', () => {
 
 		await dispatchPending(proposal)
 		const cardHeader = findSigningRequestCardHeader()
-		assert.notEqual(cardHeader, undefined, 'expected the Safe signing request card for a proposal')
+		assert.notEqual(cardHeader, undefined, 'expected the Gnosis Safe signing request card for a proposal')
 		if (cardHeader === undefined) throw new Error('unreachable')
-		const { domainHash, messageHash } = getSafeTxSigningHashes(safeTx)
+		const { domainHash, messageHash } = getGnosisSafeTxSigningHashes(safeTx)
 		assert.equal(dom.document.body.textContent?.includes(domainHash), false, 'the hashes are collapsed until the card is opened')
 
 		await act(async () => { await clickRenderedElement(cardHeader) })
@@ -745,17 +775,17 @@ describe('ConfirmTransaction', () => {
 			...proposal,
 			safeFlow: { kind: 'directExecution' as const, safeExecutionOriginalRequestParameters: proposal.originalRequestParameters },
 		})
-		assert.equal(findSigningRequestCardHeader(), undefined, 'direct Safe executions are signed as normal transactions and have no EIP-712 request')
+		assert.equal(findSigningRequestCardHeader(), undefined, 'direct Gnosis Safe executions are signed as normal transactions and have no EIP-712 request')
 
 		await unmountConfirmTransaction(dom)
 		dom.restore()
 	})
 
-	test('shows the EIP-712 signing request with the simulated network for a successfully simulated Safe proposal', async () => {
+	test('shows the EIP-712 signing request with the simulated network for a successfully simulated Gnosis Safe proposal', async () => {
 		const dom = installDomMock()
 		const browser = createBrowserMock()
-		const proposal = makeSafeProposal(makeSimulatedPendingTransaction(1_250_000_000_000_000_000n))
-		const { domainHash, messageHash } = getSafeTxSigningHashes(proposal.safeFlow.safeTransaction.safeTx)
+		const proposal = makeGnosisSafeProposal(makeSimulatedPendingTransaction(1_250_000_000_000_000_000n))
+		const { domainHash, messageHash } = getGnosisSafeTxSigningHashes(proposal.safeFlow.safeTransaction.safeTx)
 
 		await renderConfirmTransaction(dom)
 		await act(() => {
@@ -771,8 +801,8 @@ describe('ConfirmTransaction', () => {
 				}),
 			})
 		})
-		const cardHeader = findRenderedElement(dom.document.body, (node) => node.tagName === 'HEADER' && node.textContent?.includes(SAFE_SIGNING_REQUEST_CARD_TITLE) === true)
-		assert.notEqual(cardHeader, undefined, 'expected the Safe signing request card below the simulated transaction')
+		const cardHeader = findRenderedElement(dom.document.body, (node) => node.tagName === 'HEADER' && node.textContent?.includes(GNOSIS_SAFE_SIGNING_REQUEST_CARD_TITLE) === true)
+		assert.notEqual(cardHeader, undefined, 'expected the Gnosis Safe signing request card below the simulated transaction')
 		if (cardHeader === undefined) throw new Error('unreachable')
 		await act(async () => { await clickRenderedElement(cardHeader) })
 
@@ -783,7 +813,7 @@ describe('ConfirmTransaction', () => {
 		assert.equal(renderedText.includes('Chain: Ethereum Mainnet (1)'), true)
 		assert.equal(renderedText.includes('Value: 1.25ETH'), true, renderedText)
 		assert.equal(renderedText.includes('Value (attoeth)1250000000000000000'), true)
-		assert.equal(renderedText.includes('Gnosis Safe: Test Safe'), true, 'address-book entries from the simulation name the Safe')
+		assert.equal(renderedText.includes('Gnosis Safe: Test Gnosis Safe'), true, 'address-book entries from the simulation name the Gnosis Safe')
 		assert.equal(renderedText.includes('To: Recipient'), true)
 
 		await unmountConfirmTransaction(dom)
@@ -793,10 +823,10 @@ describe('ConfirmTransaction', () => {
 	test('keeps the Gnosis Safe gas label, creation time and simulation time in one wrapping card footer', async () => {
 		const dom = installDomMock()
 		const browser = createBrowserMock()
-		const safeExecution = makeSimulatedPendingTransaction(1_250_000_000_000_000_000n, { transactionStatus: 'Transaction Succeeded' }, { requiredChainId: 1n, executeThroughSafe: true })
+		const gnosisSafeExecution = makeSimulatedPendingTransaction(1_250_000_000_000_000_000n, { transactionStatus: 'Transaction Succeeded' }, { requiredChainId: 1n, executeThroughSafe: true })
 
 		await renderConfirmTransaction(dom)
-		await dispatchPendingTransactions(browser, [safeExecution])
+		await dispatchPendingTransactions(browser, [gnosisSafeExecution])
 		const hasClass = (node: RenderedTreeNode, className: string) => node.attributes?.class?.split(/\s+/u).includes(className) === true
 		const footer = findRenderedElement(dom.document.body, (node) => hasClass(node, 'transaction-card-footer'))
 		if (footer === undefined) throw new Error('expected the transaction card footer below the simulated transaction')
@@ -907,44 +937,20 @@ describe('ConfirmTransaction', () => {
 		dom.restore()
 	})
 
-	test('names failed transaction addresses and shows calldata parsed with the recipient ABI', async () => {
+	test('shows the visualised gas estimation failure reason in the current card and the stacked header', async () => {
 		const dom = installDomMock()
 		const clock = installDateMock('2024-01-01T00:00:10.000Z')
 		const browser = createBrowserMock()
-		const pending = makePendingTransaction(new Date('2024-01-01T00:00:05.000Z'))
-		const { from: senderAddress, to: tokenAddress } = pending.originalRequestParameters.params[0]
-		const supplierAddress = 0x3333333333333333333333333333333333333333n
-		const failedTransactionPreview = {
-			addressBookEntries: [
-				{ type: 'contact' as const, name: 'Invoice Payer', address: senderAddress, entrySource: 'User' as const },
-				{ type: 'ERC20' as const, name: 'USD Coin', symbol: 'USDC', decimals: 6n, address: tokenAddress, entrySource: 'DarkFloristMetadata' as const },
-				{ type: 'contact' as const, name: 'Supplier', address: supplierAddress, entrySource: 'User' as const },
-			],
-			parsedInputData: {
-				type: 'Parsed' as const,
-				input: new Uint8Array(),
-				name: 'transfer',
-				args: [
-					{ paramName: 'dst', typeValue: { type: 'address' as const, value: supplierAddress } },
-					{ paramName: 'wad', typeValue: { type: 'unsignedInteger' as const, value: 2_500_000n } },
-				],
-			},
-		}
-		const pendingWithPreview = {
-			...pending,
-			popupVisualisation: { ...pending.popupVisualisation, data: { ...pending.popupVisualisation.data, failedTransactionPreview } },
-		}
 
-		await act(() => {
-			render(h(ConfirmTransaction, {}), dom.document.body)
-		})
+		await renderConfirmTransaction(dom)
+
 		await act(() => {
 			browser.dispatch({
 				role: 'all',
 				...serialize(UpdateConfirmTransactionDialogPendingTransactions, {
 					method: 'popup_update_confirm_transaction_dialog_pending_transactions',
 					data: {
-						pendingTransactionAndSignableMessages: [toPopupPendingTransactionOrSignableMessage(pendingWithPreview)],
+						pendingTransactionAndSignableMessages: [makeRevertedGasEstimationPendingTransaction('STF', 1), makeRevertedGasEstimationPendingTransaction('SPL', 2)].map(toPopupPendingTransactionOrSignableMessage),
 						currentBlockNumber: 123n,
 						rpcConnectionStatus: undefined,
 					},
@@ -952,12 +958,100 @@ describe('ConfirmTransaction', () => {
 			})
 		})
 
-		const renderedText = dom.document.body.textContent ?? ''
-		assert.equal(renderedText.includes('Invoice Payer'), true, renderedText)
-		assert.equal(renderedText.includes('USD Coin'), true, renderedText)
-		assert.equal(renderedText.includes('transfer('), true, renderedText)
-		assert.equal(renderedText.includes('Supplier'), true, renderedText)
-		assert.equal(renderedText.includes('No ABI available'), false, renderedText)
+		const stfReason = 'STF - possible Uniswap V3 error: Token transfer from the sender via safeTransferFrom failed'
+		const splReason = 'SPL - possible Uniswap V3 error: The swap price limit is on the wrong side of the current price'
+		const stackedHeader = findRenderedElement(dom.document.body, (node) => node.tagName === 'HEADER' && node.textContent?.includes(splReason) === true)
+		const text = dom.document.body.textContent ?? ''
+		assert.equal(text.includes('Gas estimation error'), true)
+		assert.equal(text.includes(stfReason), true)
+		assert.notEqual(stackedHeader, undefined)
+		assert.equal(stackedHeader?.textContent?.includes(stfReason), false)
+
+		await unmountConfirmTransaction(dom)
+		clock.restore()
+		dom.restore()
+	})
+
+	test('shows the gas estimation failure reason instead of the simulation error when both failed', async () => {
+		const dom = installDomMock()
+		const clock = installDateMock('2024-01-01T00:00:10.000Z')
+		const browser = createBrowserMock()
+
+		await renderConfirmTransaction(dom)
+
+		const failedPendingTransaction = makePendingTransaction(new Date('2024-01-01T00:00:05.000Z'))
+		const transactionToSimulate = { ...failedPendingTransaction.transactionToSimulate, error: { code: -32000, message: 'execution reverted', data: encodeErrorString('STF') } }
+		const stfReason = getFailureReasonForDisplay([], transactionToSimulate.error)
+		const pendingTransaction = {
+			...failedPendingTransaction,
+			transactionToSimulate,
+			popupVisualisation: {
+				...failedPendingTransaction.popupVisualisation,
+				data: {
+					...failedPendingTransaction.popupVisualisation.data,
+					transactionToSimulate,
+					transactionCreationFailureReason: stfReason,
+					error: { code: -32000, message: 'eth_simulateV1 rejected the stack', decodedErrorMessage: 'eth_simulateV1 rejected the stack' },
+				},
+			},
+		}
+		await act(() => {
+			browser.dispatch({
+				role: 'all',
+				...serialize(UpdateConfirmTransactionDialogPendingTransactions, {
+					method: 'popup_update_confirm_transaction_dialog_pending_transactions',
+					data: {
+						pendingTransactionAndSignableMessages: [pendingTransaction].map(toPopupPendingTransactionOrSignableMessage),
+						currentBlockNumber: 123n,
+						rpcConnectionStatus: undefined,
+					},
+				}),
+			})
+		})
+
+		const text = dom.document.body.textContent ?? ''
+		assert.equal(stfReason.startsWith('STF - possible Uniswap V3 error'), true)
+		assert.equal(text.includes('Gas estimation error'), true)
+		assert.equal(text.includes(stfReason), true)
+		assert.equal(text.includes('eth_simulateV1 rejected the stack'), false)
+
+		await unmountConfirmTransaction(dom)
+		clock.restore()
+		dom.restore()
+	})
+
+	test('shows the Gnosis Safe\'s GS013 explanation of a stored gas estimation failure instead of the bare GS013 its revert data decodes to', async () => {
+		const dom = installDomMock()
+		const clock = installDateMock('2024-01-01T00:00:10.000Z')
+		const browser = createBrowserMock()
+
+		await renderConfirmTransaction(dom)
+
+		// Stored without transactionCreationFailureReason, so the popup derives it from the field the Safe layer wrote on the estimate error.
+		const failedPendingTransaction = makePendingTransaction(new Date('2024-01-01T00:00:05.000Z'))
+		const transactionToSimulate = { ...failedPendingTransaction.transactionToSimulate, error: { code: 3, message: 'execution reverted: GS013', data: encodeErrorString('GS013'), safeCallRevertedMessage: GNOSIS_SAFE_CALL_REVERTED_MESSAGE } }
+		const { transactionCreationFailureReason: _storedReason, ...dataWithoutReason } = failedPendingTransaction.popupVisualisation.data
+		const pendingTransaction = {
+			...failedPendingTransaction,
+			transactionToSimulate,
+			popupVisualisation: { ...failedPendingTransaction.popupVisualisation, data: { ...dataWithoutReason, transactionToSimulate } },
+		}
+		await act(() => {
+			browser.dispatch({
+				role: 'all',
+				...serialize(UpdateConfirmTransactionDialogPendingTransactions, {
+					method: 'popup_update_confirm_transaction_dialog_pending_transactions',
+					data: {
+						pendingTransactionAndSignableMessages: [pendingTransaction].map(toPopupPendingTransactionOrSignableMessage),
+						currentBlockNumber: 123n,
+						rpcConnectionStatus: undefined,
+					},
+				}),
+			})
+		})
+
+		const text = dom.document.body.textContent ?? ''
+		assert.equal(text.includes(GNOSIS_SAFE_CALL_REVERTED_MESSAGE), true)
 
 		await unmountConfirmTransaction(dom)
 		clock.restore()
@@ -1013,6 +1107,61 @@ describe('ConfirmTransaction', () => {
 		clock.restore()
 		dom.restore()
 	})
+	test('names failed transaction addresses and shows calldata parsed with the recipient ABI', async () => {
+		const dom = installDomMock()
+		const clock = installDateMock('2024-01-01T00:00:10.000Z')
+		const browser = createBrowserMock()
+		const pending = makePendingTransaction(new Date('2024-01-01T00:00:05.000Z'))
+		const { from: senderAddress, to: tokenAddress } = pending.originalRequestParameters.params[0]
+		const supplierAddress = 0x3333333333333333333333333333333333333333n
+		const failedTransactionPreview = {
+			addressBookEntries: [
+				{ type: 'contact' as const, name: 'Invoice Payer', address: senderAddress, entrySource: 'User' as const },
+				{ type: 'ERC20' as const, name: 'USD Coin', symbol: 'USDC', decimals: 6n, address: tokenAddress, entrySource: 'DarkFloristMetadata' as const },
+				{ type: 'contact' as const, name: 'Supplier', address: supplierAddress, entrySource: 'User' as const },
+			],
+			parsedInputData: {
+				type: 'Parsed' as const,
+				input: new Uint8Array(),
+				name: 'transfer',
+				args: [
+					{ paramName: 'dst', typeValue: { type: 'address' as const, value: supplierAddress } },
+					{ paramName: 'wad', typeValue: { type: 'unsignedInteger' as const, value: 2_500_000n } },
+				],
+			},
+		}
+		const pendingWithPreview = {
+			...pending,
+			popupVisualisation: { ...pending.popupVisualisation, data: { ...pending.popupVisualisation.data, failedTransactionPreview } },
+		}
+
+		await renderConfirmTransaction(dom)
+		await act(() => {
+			browser.dispatch({
+				role: 'all',
+				...serialize(UpdateConfirmTransactionDialogPendingTransactions, {
+					method: 'popup_update_confirm_transaction_dialog_pending_transactions',
+					data: {
+						pendingTransactionAndSignableMessages: [pendingWithPreview].map(toPopupPendingTransactionOrSignableMessage),
+						currentBlockNumber: 123n,
+						rpcConnectionStatus: undefined,
+					},
+				}),
+			})
+		})
+
+		const renderedText = dom.document.body.textContent ?? ''
+		assert.equal(renderedText.includes('Invoice Payer'), true, renderedText)
+		assert.equal(renderedText.includes('USD Coin'), true, renderedText)
+		assert.equal(renderedText.includes('transfer('), true, renderedText)
+		assert.equal(renderedText.includes('Supplier'), true, renderedText)
+		assert.equal(renderedText.includes('No ABI available'), false, renderedText)
+
+		await unmountConfirmTransaction(dom)
+		clock.restore()
+		dom.restore()
+	})
+
 	test('keeps the send-anyway override across per-block re-simulations and clears it when the acknowledged failure or request changes', async () => {
 		const dom = installDomMock()
 		const browser = createBrowserMock()
@@ -1071,7 +1220,18 @@ describe('ConfirmTransaction', () => {
 		dom.restore()
 	})
 
-	test('keeps retrying the bootstrap handshake with capped backoff after the storage first paint until the background copy makes a signature request confirmable', async () => {
+	test('backs off confirmation bootstrap retries and keeps the remaining delays at the cap', () => {
+		const retryDelays = Array.from({ length: CONFIRM_TRANSACTION_BOOTSTRAP_MAX_ATTEMPTS }, (_, attempt) => getConfirmTransactionBootstrapRetryDelay(attempt))
+		assert.equal(retryDelays[0], CONFIRM_TRANSACTION_BOOTSTRAP_RETRY_DELAY_MS)
+		const firstCappedRetry = retryDelays.indexOf(CONFIRM_TRANSACTION_BOOTSTRAP_MAX_RETRY_DELAY_MS)
+		assert.ok(firstCappedRetry > 1)
+		assert.ok(retryDelays.slice(0, firstCappedRetry).some((delay) => delay > CONFIRM_TRANSACTION_BOOTSTRAP_RETRY_DELAY_MS && delay < CONFIRM_TRANSACTION_BOOTSTRAP_MAX_RETRY_DELAY_MS))
+		const cappedDelays = retryDelays.slice(firstCappedRetry)
+		assert.ok(cappedDelays.length >= 3)
+		assert.ok(cappedDelays.every((delay) => delay === CONFIRM_TRANSACTION_BOOTSTRAP_MAX_RETRY_DELAY_MS))
+	})
+
+	test('retries after the storage first paint until the background copy makes a signature request confirmable', async () => {
 		const dom = installDomMock()
 		const browser = createBrowserMock()
 		const timers = runTimersImmediately()
@@ -1092,12 +1252,6 @@ describe('ConfirmTransaction', () => {
 
 			assert.equal(readyHandshakes, emptyHandshakesBeforeReady + 1, 'the handshake is retried past the rapid attempts until the background copy arrives')
 			assert.equal(isConfirmEnabled(dom), true, 'the bootstrapped background copy makes the request confirmable without a push update')
-			const retryDelays = timers.requestedDelays.filter((delay) => delay >= CONFIRM_TRANSACTION_BOOTSTRAP_RETRY_DELAY_MS && delay !== CONFIRM_TRANSACTION_BOOTSTRAP_HANDSHAKE_TIMEOUT_MS)
-			assert.equal(retryDelays.some((delay) => delay > CONFIRM_TRANSACTION_BOOTSTRAP_RETRY_DELAY_MS && delay < CONFIRM_TRANSACTION_BOOTSTRAP_MAX_RETRY_DELAY_MS), true, 'later retries back off')
-			const firstCappedRetry = retryDelays.indexOf(CONFIRM_TRANSACTION_BOOTSTRAP_MAX_RETRY_DELAY_MS)
-			assert.notEqual(firstCappedRetry, -1, 'the backoff reaches the cap')
-			assert.deepEqual(retryDelays.slice(firstCappedRetry), retryDelays.slice(firstCappedRetry).map(() => CONFIRM_TRANSACTION_BOOTSTRAP_MAX_RETRY_DELAY_MS), 'the backoff stays at the cap')
-			assert.equal(retryDelays.length - firstCappedRetry >= 3, true, 'several retries run at the cap')
 		} finally {
 			try {
 				await unmountConfirmTransaction(dom)
@@ -1312,6 +1466,7 @@ describe('ConfirmTransaction', () => {
 		// A new block re-simulates the request while the approval still waits for its window.
 		await updatePendingTransactionOrMessageInstance(reviewed, async (pending) => ({ ...pending, popupVisualisation: refreshed.popupVisualisation }))
 		await dispatchPendingTransactions(browser, await getPendingTransactionsAndMessages())
+		assert.equal(findRenderedElement(dom.document.body, (node) => getRenderedProp(node, 'data-confirmation-review-changed') !== undefined), undefined, 'an in-flight transport is not a completed accept attempt')
 		windowReleased.resolve()
 		const { accept, resolution } = await acceptReachedBackground.promise
 		await act(async () => { await resolution })
@@ -1323,8 +1478,35 @@ describe('ConfirmTransaction', () => {
 		assert.deepEqual((await getInterceptorTransactionStack()).operations, [], 'nothing was added to the simulation')
 		assert.deepEqual(accept, { method: 'popup_confirmDialog', data: { uniqueRequestIdentifier: reviewed.uniqueRequestIdentifier, action: 'accept', reviewedResultId: getReviewedResultId(reviewedAsStored), forceSend: true } }, 'the accept names the clicked result')
 		assert.equal(isSendAnywayTicked(dom), false, 'the refreshed result needs a new acknowledgement')
+		await settleUntil(() => findRenderedElement(dom.document.body, (node) => getRenderedProp(node, 'data-confirmation-review-changed') !== undefined) !== undefined)
+		assert.equal(dom.document.body.textContent?.includes('The simulation changed while you were confirming.'), true)
 
 		await unmountConfirmTransaction(dom)
 		dom.restore()
 	})
+
+	test('failed confirmation delivery does not announce an acceptance refusal for a newer background copy', async () => {
+		const dom = installDomMock()
+		const browser = createBrowserMock()
+		const { browserStorageLocalSet2 } = await import('../../app/ts/utils/storageUtils.js')
+		const reviewed = makeSimulatedPendingTransaction(0n)
+		const updated = makeSimulatedPendingTransaction(0n, revertedOutcome)
+		try {
+			await browserStorageLocalSet2({ pendingTransactionsAndMessages: [reviewed] })
+			browser.setConfirmDialogHandler(async () => {
+				await dispatchPendingTransactions(browser, [updated])
+				throw new Error('background unavailable')
+			})
+			await renderConfirmTransaction(dom)
+			await dispatchPendingTransactions(browser, [reviewed])
+			await settleUntil(() => isConfirmEnabled(dom))
+			const button = findConfirmButton(dom)
+			assert.ok(button)
+			await act(async () => { await clickRenderedElement(button) })
+			await settleUntil(() => dom.document.body.textContent?.includes('Failed to confirm transaction: background unavailable') === true)
+			assert.equal(dom.document.body.textContent?.includes('Failed to confirm transaction: background unavailable'), true)
+			assert.equal(findRenderedElement(dom.document.body, (node) => getRenderedProp(node, 'data-confirmation-review-changed') !== undefined), undefined)
+		} finally { await unmountConfirmTransaction(dom); dom.restore() }
+	})
+
 })

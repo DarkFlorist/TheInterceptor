@@ -1,8 +1,8 @@
 name: CI Agent
 
 on:
-  issue_comment:
-    types: [created]
+  pull_request_target:
+    types: [labeled]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -18,18 +18,18 @@ on:
         required: false
         type: string
 
+# `pull-requests: write` submits the review and removes the trigger label and every selector label.
+# `contents: read` checks out the repository and fetches the base commit.
 permissions:
   pull-requests: write
   contents: read
-  checks: write
 
 jobs:
   ci-agent:
-    # if triggered by an issue_comment, the issue must be a Pull Request comment and the commentor must be semi-trusted (not internet rando)
-    if: github.event_name != 'issue_comment' || (github.event.issue.pull_request && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"]'), github.event.comment.author_association))
+    if: github.event_name != 'pull_request_target' || github.event.action != 'labeled' || github.event.label.name == 'Review Start'
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/zoltu/ci-docker-agent:v11@sha256:9eeac22c424ab6d92fefbfa0bd065fbe7151aa210155750b5dba8eb12b00b2b1
+      image: ghcr.io/zoltu/ci-docker-agent:v12@sha256:275bbecbf0eb05d85760519e056d4030db3766ff2877ab3dce2a23732a3c1b79
       options: --user root
     steps:
       # Intentionally checks out the base branch; PR diff is fetched via GitHub API
@@ -41,15 +41,16 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_API_URL: ${{ github.api_url }}
-          PR_NUMBER: ${{ github.event.inputs.pr_number || github.event.issue.number || github.event.pull_request.number }}
+          PR_NUMBER: ${{ github.event.inputs.pr_number || github.event.pull_request.number }}
           REPO: ${{ github.repository }}
-          COMMENT_BODY: ${{ github.event.comment.body }}
+          # GitHub sets this only for labeled events, so opened and manual runs leave it empty.
+          TRIGGER_LABEL: ${{ github.event.label.name }}
           BASE_COMMIT: ${{ github.event.inputs.base_commit }}
           HEAD_COMMIT: ${{ github.event.inputs.head_commit }}
           AI_API_URL: ${{ vars.AI_API_URL }}
           AI_MODEL: ${{ vars.AI_MODEL }}
           AI_API_KEY: ${{ secrets.AI_API_KEY }}
-          AI_MAX_TOKENS: 250000
+          AI_MAX_TOKENS: 100000
 
       - name: Upload debug traces
         if: always()
