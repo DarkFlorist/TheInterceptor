@@ -16,12 +16,13 @@ import { useExecutionSimulation } from '../../hooks/useExecutionSimulation.js'
 // The signer provides at most one signature, and none when it is not an owner.
 export const signaturesTheSignerProvides = (requirement: GnosisSafeSignatureRequirement) => requirement.signerIsOwner ? 1n : 0n
 
-// The outcome only happens once the Safe has enough owner signatures, so say how many it needs, and when the signer's own signature is not enough, that others must sign too. Without a requirement (the Safe did not answer its owner reads) nothing is shown.
+// The outcome only happens once the Safe has enough owner signatures, so say how many it needs, and when the signer's own signature is not enough on its own, say so. Signatures other owners already gave are not counted: off-chain ones (for example in the Safe Transaction Service) are not part of the signing request, and on-chain approveHash approvals are intentionally not read here either, so the note must not claim that more owners still have to sign: this signature may be the last one needed. Without a requirement (the Safe did not answer its owner reads) nothing is shown.
+export const SIGNATURE_ALONE_NOT_ENOUGH_NOTE = 'This signature alone cannot execute this transaction. The Interceptor cannot see signatures that other owners may have already given.'
 export function GnosisSafeSignatureRequirementLabel({ requirement }: { requirement: GnosisSafeSignatureRequirement | undefined }) {
 	if (requirement === undefined) return <></>
 	return <div class = 'gnosis-safe-outcome-panel__signatures'>
 		<p class = 'paragraph'>Needs { requirement.threshold.toString() } of { requirement.ownerCount.toString() } owner signatures</p>
-		{ requirement.threshold > signaturesTheSignerProvides(requirement) ? <ErrorComponent warning = { true } text = 'Other owners must also sign before this can execute' containerStyle = { { margin: '0px' } }/> : <></> }
+		{ requirement.threshold > signaturesTheSignerProvides(requirement) ? <ErrorComponent warning = { true } text = { SIGNATURE_ALONE_NOT_ENOUGH_NOTE } containerStyle = { { margin: '0px' } }/> : <></> }
 	</div>
 }
 
