@@ -3,7 +3,7 @@ import { waitForBackgroundTasks } from './backgroundTasksTestHarness.js'
 import { createTestSimulationServicesOwner } from './backgroundEthAccountsTestHarness.js'
 import * as assert from 'assert'
 import { afterEach, describe, test } from 'bun:test'
-import { getWalletSwitchRequestId, confirmedSignerOwnership, createDeferredValue, createEthereumWithGetBlockCounter, createPort, installBrowserMock, loadModules, waitForPortMessageCount } from './backgroundEthAccountsTestHarness.js'
+import { getWalletSwitchRequestId, confirmedSignerOwnership, createDeferredValue, createEthereumWithGetBlockCounter, createPort, installLegacyBackgroundBrowserMock, loadModules, waitForPortMessageCount } from './backgroundEthAccountsTestHarness.js'
 
 afterEach(waitForBackgroundTasks)
 
@@ -12,7 +12,7 @@ describe('popup settings changes', () => {
 	const described = (description: string) => ({ servicesToken, description })
 
 	for (const firstSucceeded of [true, false]) test(`keeps overlapping refresh outcomes independent (first=${ firstSucceeded })`, async () => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		const { createPopupSimulationRefresher } = await import('../../app/ts/background/popupSimulationRefreshQueue.js')
 		const first = createDeferredValue<boolean>()
 		const last = createDeferredValue<boolean>()
@@ -32,7 +32,7 @@ describe('popup settings changes', () => {
 
 	for (const change of ['same', 'target', 'services', 'unknown target', 'force'] as const) {
 		test(`shares only refresh work that covers the requested target, services and invalidation (${ change })`, async () => {
-			installBrowserMock()
+			installLegacyBackgroundBrowserMock()
 			const { createPopupSimulationRefresher } = await import('../../app/ts/background/popupSimulationRefreshQueue.js')
 			const release = createDeferredValue<boolean>()
 			const started = createDeferredValue<void>()
@@ -65,7 +65,7 @@ describe('popup settings changes', () => {
 	}
 
 	test('identifies each installed service pair with one stable token', async () => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		const { createPopupSimulationRefresher } = await import('../../app/ts/background/popupSimulationRefreshQueue.js')
 		const { identify } = createPopupSimulationRefresher<string>()
 		const services = createEthereumWithGetBlockCounter({ count: 0 })
@@ -77,7 +77,7 @@ describe('popup settings changes', () => {
 	})
 
 	test('queued requests hold a service token, never the services', async () => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		const { createPopupSimulationRefresher } = await import('../../app/ts/background/popupSimulationRefreshQueue.js')
 		const { identify, toQueued } = createPopupSimulationRefresher<string>()
 		const services = createEthereumWithGetBlockCounter({ count: 0 })
@@ -88,7 +88,7 @@ describe('popup settings changes', () => {
 	})
 
 	test('the updater describes a prepared refresh as plain data and an execute closure', async () => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		await loadModules()
 		const { preparePopupVisualisationRefresh } = await import('../../app/ts/background/popupVisualisationUpdater.js')
 		const services = createEthereumWithGetBlockCounter({ count: 0 })
@@ -103,7 +103,7 @@ describe('popup settings changes', () => {
 	})
 
 	test('supersedes queued B with the latest A and carries forward invalidation', async () => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		const { createPopupSimulationRefresher } = await import('../../app/ts/background/popupSimulationRefreshQueue.js')
 		const release = createDeferredValue<boolean>()
 		const started = createDeferredValue<void>()
@@ -123,7 +123,7 @@ describe('popup settings changes', () => {
 	})
 
 	test('merges invalidation for equivalent work before it starts', async () => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		const { createPopupSimulationRefresher } = await import('../../app/ts/background/popupSimulationRefreshQueue.js')
 		const { refresh } = createPopupSimulationRefresher<string>()
 		const request = { target: described('A'), execute: async (invalidateOldState: boolean) => invalidateOldState }
@@ -133,7 +133,7 @@ describe('popup settings changes', () => {
 	})
 
 	test('rejects only the failed entry and continues queued work and retries', async () => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		const { createPopupSimulationRefresher } = await import('../../app/ts/background/popupSimulationRefreshQueue.js')
 		const release = createDeferredValue<void>()
 		const started = createDeferredValue<void>()
@@ -153,7 +153,7 @@ describe('popup settings changes', () => {
 	})
 
 	test('coordinates settings changes across dispatchers without blocking wallet replies or reads', async () => {
-		const { runtimeMessages } = installBrowserMock()
+		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
 		const { PopupSettingsChangeStatus } = await import('../../app/ts/types/interceptor-messages.js')
 		const statuses = () => runtimeMessages.flatMap(message => { const parsed = PopupSettingsChangeStatus.safeParse(message); return parsed.success ? [parsed.value.data] : [] })
 		const { changeSimulationMode, requireSettingsWithReadableNetwork, saveCurrentTabId, websiteSocketToString } = await loadModules()
@@ -215,7 +215,7 @@ describe('popup settings changes', () => {
 	})
 
 	test('skips work when reselecting the current mode or RPC', async () => {
-		const { runtimeMessages } = installBrowserMock()
+		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
 		const { changeSimulationMode, requireSettingsWithReadableNetwork } = await loadModules()
 		const { enableSimulationMode } = await import('../../app/ts/background/popupMessageHandlers.js')
 		const { changeActiveRpc } = await import('../../app/ts/background/walletSwitch.js')
@@ -229,7 +229,7 @@ describe('popup settings changes', () => {
 	})
 
 	for (const simulationMode of [true, false]) test(`saves active RPC metadata without resetting services in ${ simulationMode ? 'simulation' : 'signing' } mode`, async () => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		const { changeSimulationMode, requireSettingsWithReadableNetwork, saveCurrentTabId, websiteSocketToString } = await loadModules()
 		const { changeActiveRpc } = await import('../../app/ts/background/walletSwitch.js')
 		const { popupChangeActiveRpc } = await import('../../app/ts/background/popupMessageHandlers.js')
@@ -254,7 +254,7 @@ describe('popup settings changes', () => {
 	})
 
 	for (const simulationMode of [true, false]) for (const reselect of [true, false]) test(`local RPC selection persists the chain preference (simulation=${ simulationMode }, reselect=${ reselect })`, async () => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		const { changeSimulationMode, requireSettingsWithReadableNetwork } = await loadModules()
 		const { changeActiveRpc } = await import('../../app/ts/background/walletSwitch.js')
 		const { setRpcListAndNotifyPages } = await import('../../app/ts/background/rpcList.js')
@@ -271,7 +271,7 @@ describe('popup settings changes', () => {
 	})
 
 	test('activation installs services once without exposing a potentially superseded snapshot', async () => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		const { changeSimulationMode, requireSettingsWithReadableNetwork } = await loadModules()
 		const { activateAddressSelection } = await import('../../app/ts/background/activeSettings.js')
 		await changeSimulationMode({ simulationMode: true })
@@ -295,7 +295,7 @@ describe('popup settings changes', () => {
 	})
 
 	test('publishes a saved mode before slow permission work finishes', async () => {
-		const { runtimeMessages } = installBrowserMock()
+		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
 		const { changeSimulationMode, changeActiveAddressAndChain, updateWebsiteAccess } = await loadModules()
 		const { MessageToPopup } = await import('../../app/ts/types/interceptor-messages.js')
 		await changeSimulationMode({ simulationMode: false })
@@ -324,7 +324,7 @@ describe('popup settings changes', () => {
 	})
 
 	test('installs the selected RPC service before publishing its settings', async () => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		const { changeSimulationMode, changeActiveAddressAndChain, requireSettingsWithReadableNetwork } = await loadModules()
 		const { MessageToPopup } = await import('../../app/ts/types/interceptor-messages.js')
 		await changeSimulationMode({ simulationMode: true })
@@ -349,7 +349,7 @@ describe('popup settings changes', () => {
 	})
 
 	test('RPC-list preference edits preserve an exact selection among entries sharing an endpoint', async () => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		const { requireSettingsWithReadableNetwork, changeSimulationMode } = await loadModules()
 		const { setNewRpcList } = await import('../../app/ts/background/popupMessageHandlers/settings.js')
 		const { createSimulationServicesOwner } = await import('../../app/ts/simulation/serviceLifecycle.js')
@@ -372,7 +372,7 @@ describe('popup settings changes', () => {
 	})
 
 	for (const source of ['list', 'editor'] as const) test(`RPC metadata edits via ${ source } replace installed metadata and refresh without changing captured clients`, async () => {
-		const { runtimeMessages } = installBrowserMock()
+		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
 		const { requireSettingsWithReadableNetwork, changeActiveAddressAndChain } = await loadModules()
 		const { setNewRpcList } = await import('../../app/ts/background/popupMessageHandlers/settings.js')
 		const { createSimulationServicesOwner } = await import('../../app/ts/simulation/serviceLifecycle.js')
@@ -409,7 +409,7 @@ describe('popup settings changes', () => {
 	})
 
 	test('refreshes when persisted network selection is unchanged but installed services must be replaced', async () => {
-		const { runtimeMessages } = installBrowserMock()
+		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
 		const { requireSettingsWithReadableNetwork, activateAddressSelection } = await loadModules()
 		const network = (await requireSettingsWithReadableNetwork()).activeRpcNetwork
 		if (network.httpsRpc === undefined) throw new Error('Expected a configured RPC')
@@ -428,7 +428,7 @@ describe('popup settings changes', () => {
 	})
 
 	for (const recovery of ['RPC selection', 'settings import'] as const) test(`an unavailable active RPC can be repaired through ${ recovery } without default-network authority`, async () => await withSilencedConsole(async () => {
-		const { runtimeMessages } = installBrowserMock()
+		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
 		const modules = await loadModules()
 		const initial = await modules.requireSettingsWithReadableNetwork()
 		const { popupMessageHandler } = await import('../../app/ts/background/popupMessageRouting.js')
@@ -456,7 +456,7 @@ describe('popup settings changes', () => {
 	}))
 
 	test('rich changes request a visualization refresh immediately and unchanged values skip it', async () => {
-		const { runtimeMessages } = installBrowserMock()
+		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
 		const { requireSettingsWithReadableNetwork } = await loadModules()
 		const { dispatchPopupMessage } = await import('../../app/ts/background/popupMessageDispatcher.js')
 		const services = createEthereumWithGetBlockCounter({ count: 0 })
@@ -480,7 +480,7 @@ describe('popup settings changes', () => {
 	})
 
 	for (const refreshOutcome of ['unavailable', 'available'] as const) test(`rich changes reply from the awaited refresh outcome (${ refreshOutcome })`, async () => {
-		const { runtimeMessages } = installBrowserMock()
+		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
 		const { requireSettingsWithReadableNetwork } = await loadModules()
 		const { dispatchPopupMessage } = await import('../../app/ts/background/popupMessageDispatcher.js')
 		const { setStoredPopupVisualisationState } = await import('../../app/ts/background/storageVariables.js')
@@ -507,7 +507,7 @@ describe('popup settings changes', () => {
 
 	for (const outcome of ['accept', 'reject', 'safe', 'metadata after chain event', 'unavailable simulation'] as const) {
 		test(`preserves RPC preferences until a popup wallet switch is accepted (${ outcome })`, async () => {
-			installBrowserMock()
+			installLegacyBackgroundBrowserMock()
 			const { changeSimulationMode, requireSettingsWithReadableNetwork, websiteSocketToString, updateTabState, updateUserAddressBookEntries, saveCurrentTabId } = await loadModules()
 			const { popupChangeActiveRpc } = await import('../../app/ts/background/popupMessageHandlers.js')
 			const { walletSwitchEthereumChainReply, signerChainChanged } = await import('../../app/ts/background/providerMessageHandlers.js')
@@ -569,7 +569,7 @@ describe('popup settings changes', () => {
 	}
 
 	for (const crossChain of [true, false]) test(`dapp RPC changes preserve the selected Gnosis Safe chain (crossChain=${ crossChain })`, async () => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		const { changeSimulationMode, requireSettingsWithReadableNetwork, websiteSocketToString, updateTabState, updateUserAddressBookEntries } = await loadModules()
 		const { changeActiveRpc, isSignerChainChangePending } = await import('../../app/ts/background/walletSwitch.js')
 		const { setRpcListAndNotifyPages } = await import('../../app/ts/background/rpcList.js')
@@ -605,7 +605,7 @@ describe('popup settings changes', () => {
 	})
 
 	for (const matchesDispatchedToken of [true, false]) test(`early reply deadline ownership matches the dispatched signer token (${ matchesDispatchedToken })`, async () => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		const { changeSimulationMode, requireSettingsWithReadableNetwork, websiteSocketToString } = await loadModules()
 		const { changeActiveRpc, applyWalletSwitchReply } = await import('../../app/ts/background/walletSwitch.js')
 		await changeSimulationMode({ simulationMode: false })
@@ -643,7 +643,7 @@ describe('popup settings changes', () => {
 
 	for (const outcome of ['timeout', 'reply', 'failure'] as const) {
 		test(`wallet deadline releases a silent request but does not expire a received reply (${ outcome })`, async () => {
-			installBrowserMock()
+			installLegacyBackgroundBrowserMock()
 			const { changeSimulationMode, requireSettingsWithReadableNetwork, websiteSocketToString } = await loadModules()
 			const { changeActiveRpc, applyWalletSwitchReply } = await import('../../app/ts/background/walletSwitch.js')
 			const { getConfirmedSignerStateToken } = await import('../../app/ts/background/signerStateOwnership.js')
@@ -727,7 +727,7 @@ describe('popup settings changes', () => {
 	for (const outcome of ['acceptance', 'rejection', 'endpoint mismatch'] as const) {
 		const accept = outcome !== 'rejection'
 		test(`waits for the matching wallet network ${ outcome }`, async () => {
-			installBrowserMock()
+			installLegacyBackgroundBrowserMock()
 			const { changeSimulationMode, requireSettingsWithReadableNetwork, websiteSocketToString } = await loadModules()
 			const { changeActiveRpc, applyWalletSwitchReply } = await import('../../app/ts/background/walletSwitch.js')
 			await changeSimulationMode({ simulationMode: false })
@@ -764,7 +764,7 @@ describe('popup settings changes', () => {
 })
 
 for (const operation of ['add', 'edit', 'remove'] as const) test(`RPC editor ${ operation } repairs an unreadable active selection through the list command`, async () => await withSilencedConsole(async () => {
-	installBrowserMock()
+	installLegacyBackgroundBrowserMock()
 	const modules = await loadModules()
 	const { getActiveRpcNetworkForConfigurationEditing } = await import('../../app/ts/background/settings.js')
 	const { setNewRpcList } = await import('../../app/ts/background/popupMessageHandlers/settings.js')
@@ -794,7 +794,7 @@ for (const operation of ['add', 'edit', 'remove'] as const) test(`RPC editor ${ 
 }))
 
 test('RPC editing propagates a storage failure instead of treating it as an absent selection', async () => {
-	const { setStorageHooks } = installBrowserMock()
+	const { setStorageHooks } = installLegacyBackgroundBrowserMock()
 	const { getActiveRpcNetworkForConfigurationEditing } = await import('../../app/ts/background/settings.js')
 	const failure = new Error('Selection storage unavailable')
 	setStorageHooks({ afterGet: async () => { throw failure } })
