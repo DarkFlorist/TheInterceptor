@@ -16,6 +16,8 @@ import { EthSimulateV1Result } from '../../app/ts/types/ethSimulate-types.js'
 import { encodeFunctionCall, encodeFunctionReturn } from '../../app/ts/utils/abiRuntime.js'
 import { Erc20ABI } from '../../app/ts/utils/abi.js'
 import { NEW_BLOCK_ABORT } from '../../app/ts/utils/constants.js'
+import { encodeErrorString } from './errorDataFixtures.js'
+import { getReviewedResultId } from '../../app/ts/background/reviewedResult.js'
 
 const zeroAddress = '0x0000000000000000000000000000000000000000'
 const recipientAddress = '0x0000000000000000000000000000000000000002'
@@ -119,7 +121,7 @@ const createEip7702TransactionParsingRequestHandler = () => ({
 	},
 })
 
-const createFailedGasEstimationRequestHandler = (balance: bigint | Error, tokenBalance?: bigint) => {
+const createFailedGasEstimationRequestHandler = (balance: bigint | Error, tokenBalance?: bigint, revertReturnData = new Uint8Array()) => {
 	const baseHandler = createEip7702TransactionParsingRequestHandler()
 	const balanceOfSelector = encodeFunctionCall(Erc20ABI, 'balanceOf', [recipientAddress]).slice(0, 10)
 	return {
@@ -149,7 +151,7 @@ const createFailedGasEstimationRequestHandler = (balance: bigint | Error, tokenB
 					}
 					return {
 						status: 'failure' as const,
-						returnData: new Uint8Array(),
+						returnData: revertReturnData,
 						gasUsed: 21_000n,
 						error: { code: -32000, message: 'execution reverted', data: undefined },
 					}
@@ -269,6 +271,39 @@ function installBrowserMock() {
 
 function makeSimulatedPendingRawTransaction(transactionToSimulate: WebsiteCreatedEthereumTransaction) {
 	const uniqueRequestIdentifier = { requestId: 1, requestSocket: { tabId: 1, connectionName: 0n } }
+	const { transaction, signedTransaction } = transactionToSimulate
+	if (signedTransaction === undefined) throw new Error('Expected raw transaction to carry the original signed transaction')
+	const addressBookEntry = (name: string, address: bigint) => ({ type: 'contact' as const, name, address, entrySource: 'User' as const, chainId: rpcNetwork.chainId })
+	// The background refuses an accept for a transaction without a simulated result, so the stored request carries a successful one; the popup display fields are not under test.
+	const visualizedTransaction = {
+		website: transactionToSimulate.website,
+		created: transactionToSimulate.created,
+		parsedInputData: { type: 'NonParsed' as const, input: transaction.input },
+		transactionIdentifier: transactionToSimulate.transactionIdentifier,
+		originalRequestParameters: transactionToSimulate.originalRequestParameters,
+		tokenBalancesAfter: [],
+		tokenPriceEstimates: [],
+		tokenPriceQuoteToken: undefined,
+		gasSpent: transaction.gas,
+		realizedGasPrice: 1n,
+		quarantine: false,
+		quarantineReasons: [],
+		events: [],
+		transactionStatus: 'Transaction Succeeded' as const,
+		transaction: {
+			type: '1559' as const,
+			from: addressBookEntry('Sender', transaction.from),
+			to: transaction.to === null ? undefined : addressBookEntry('Recipient', transaction.to),
+			value: transaction.value,
+			input: transaction.input,
+			rpcNetwork,
+			hash: signedTransaction.hash,
+			gas: transaction.gas,
+			nonce: transaction.nonce,
+			maxFeePerGas: 2n,
+			maxPriorityFeePerGas: 1n,
+		},
+	}
 	const pendingTransaction: PendingTransactionOrSignableMessageType = {
 		type: 'Transaction',
 		transactionOrMessageCreationStatus: 'Simulated',
@@ -278,10 +313,12 @@ function makeSimulatedPendingRawTransaction(transactionToSimulate: WebsiteCreate
 		simulationMode: true,
 		activeAddress: transactionToSimulate.transaction.from,
 		created: transactionToSimulate.created,
+		instanceId: 'raw pending transaction',
 		transactionIdentifier: transactionToSimulate.transactionIdentifier,
 		transactionToSimulate,
 		website: transactionToSimulate.website,
 		approvalStatus: { status: 'WaitingForUser' },
+		safeFlow: { kind: 'ordinary' },
 		popupVisualisation: {
 			statusCode: 'success',
 			data: {
@@ -291,6 +328,7 @@ function makeSimulatedPendingRawTransaction(transactionToSimulate: WebsiteCreate
 				uniqueRequestIdentifier,
 				transactionToSimulate,
 				signerName: 'NoSignerDetected',
+				confirmationRunId: { lifetime: 'fixture', sequence: 1 },
 				addressBookEntries: [],
 				tokenPriceEstimates: [],
 				tokenPriceQuoteToken: undefined,
@@ -307,7 +345,11 @@ function makeSimulatedPendingRawTransaction(transactionToSimulate: WebsiteCreate
 				},
 				visualizedSimulationState: {
 					success: true,
-					visualizedBlocks: [],
+					visualizedBlocks: [{
+						simulatedAndVisualizedTransactions: [visualizedTransaction],
+						visualizedPersonalSignRequests: [],
+						blockTimeManipulation: { type: 'AddToTimestamp', deltaToAdd: 0n, deltaUnit: 'Seconds' },
+					}],
 				},
 			},
 		},
@@ -347,7 +389,7 @@ async function assertAcceptPreservesRawSignedTransaction(signedTransactionBytes:
 			new EthereumClientService(createEip7702TransactionParsingRequestHandler(), async () => undefined, async () => undefined, rpcNetwork),
 			{} as never,
 			browserMock.websiteTabConnections,
-			{ method: 'popup_confirmDialog', data: { uniqueRequestIdentifier: pendingTransaction.uniqueRequestIdentifier, action: 'accept' } },
+			{ method: 'popup_confirmDialog', data: { uniqueRequestIdentifier: pendingTransaction.uniqueRequestIdentifier, action: 'accept', reviewedResultId: getReviewedResultId(pendingTransaction), forceSend: false } },
 		)
 
 		const [postedMessage] = browserMock.postedMessages
@@ -544,12 +586,14 @@ describe('EIP-7702 rescue transaction parsing', () => {
 			const insufficientBalanceTransaction = await createTransaction(10n ** 18n)
 			assert.equal(insufficientBalanceTransaction.success, false)
 			if (insufficientBalanceTransaction.success === true) throw new Error('transaction creation unexpectedly succeeded')
-			assert.equal(insufficientBalanceTransaction.error.message, 'Insufficient ETH balance. Available: 1 ETH. Attempting to send: 2 ETH.')
+			assert.equal(insufficientBalanceTransaction.error.insufficientBalanceMessage, 'Insufficient ETH balance. Available: 1 ETH. Attempting to send: 2 ETH.')
+			assert.equal(insufficientBalanceTransaction.error.message, 'execution reverted')
 
 			const unrelatedFailureTransaction = await createTransaction(3n * 10n ** 18n)
 			assert.equal(unrelatedFailureTransaction.success, false)
 			if (unrelatedFailureTransaction.success === true) throw new Error('transaction creation unexpectedly succeeded')
 			assert.equal(unrelatedFailureTransaction.error.message, 'execution reverted')
+			assert.equal(unrelatedFailureTransaction.error.insufficientBalanceMessage, undefined)
 
 			const tokenTransferParams = SendTransactionParams.parse({
 				method: 'eth_sendTransaction',
@@ -624,7 +668,47 @@ describe('EIP-7702 rescue transaction parsing', () => {
 			)
 			assert.equal(insufficientTokenBalanceTransaction.success, false)
 			if (insufficientTokenBalanceTransaction.success === true) throw new Error('transaction creation unexpectedly succeeded')
-			assert.equal(insufficientTokenBalanceTransaction.error.message, 'Insufficient USDC balance. Available: 1 USDC. Attempting to send: 2 USDC.')
+			assert.equal(insufficientTokenBalanceTransaction.error.insufficientBalanceMessage, 'Insufficient USDC balance. Available: 1 USDC. Attempting to send: 2 USDC.')
+			assert.equal(insufficientTokenBalanceTransaction.error.message, 'execution reverted')
+		} finally {
+			browserMock.restore()
+		}
+	})
+
+	test('formEthSendTransaction persists raw gas estimation errors with only an explicit insufficient balance override', async () => {
+		const browserMock = installBrowserMock()
+		try {
+			const { formEthSendTransaction } = await import('../../app/ts/background/windows/confirmTransaction.js')
+			const sender = 0x0000000000000000000000000000000000000001n
+			const createTransaction = async (input: `0x${ string }`, to: string, revertReason: string, tokenBalance?: bigint) => await formEthSendTransaction(
+				new EthereumClientService(createFailedGasEstimationRequestHandler(3n * 10n ** 18n, tokenBalance, stringToUint8Array(encodeErrorString(revertReason))), async () => undefined, async () => undefined, rpcNetwork),
+				undefined,
+				sender,
+				{ websiteOrigin: 'test', icon: undefined, title: undefined },
+				SendTransactionParams.parse({
+					method: 'eth_sendTransaction',
+					params: [{ from: `0x${ sender.toString(16).padStart(40, '0') }`, to, value: '0x0', input }],
+				}),
+				new Date('2024-01-01T00:00:00.000Z'),
+				1n,
+				true,
+			)
+
+			const uniswapFailureTransaction = await createTransaction('0x', recipientAddress, 'STF')
+			assert.equal(uniswapFailureTransaction.success, false)
+			if (uniswapFailureTransaction.success === true) throw new Error('transaction creation unexpectedly succeeded')
+			assert.deepEqual(uniswapFailureTransaction.error, { code: -32000, message: 'execution reverted', data: encodeErrorString('STF') })
+
+			const usdcTransferInput = encodeFunctionCall(Erc20ABI, 'transfer', [recipientAddress, 2_000_000n])
+			const insufficientTokenBalanceTransaction = await createTransaction(usdcTransferInput, '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', 'ERC20: transfer amount exceeds balance', 1_000_000n)
+			assert.equal(insufficientTokenBalanceTransaction.success, false)
+			if (insufficientTokenBalanceTransaction.success === true) throw new Error('transaction creation unexpectedly succeeded')
+			assert.deepEqual(insufficientTokenBalanceTransaction.error, {
+				code: -32000,
+				message: 'execution reverted',
+				data: encodeErrorString('ERC20: transfer amount exceeds balance'),
+				insufficientBalanceMessage: 'Insufficient USDC balance. Available: 1 USDC. Attempting to send: 2 USDC.',
+			})
 		} finally {
 			browserMock.restore()
 		}

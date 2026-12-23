@@ -1,3 +1,5 @@
+import { withSilencedConsole } from './consoleSilence.js'
+import { waitForBackgroundTasks } from './backgroundTasksTestHarness.js'
 import { notifyWebsiteLifecycle } from '../../app/ts/background/websiteLifecycle.js'
 import type { WebsiteTabConnections } from '../../app/ts/types/user-interface-types.js'
 import * as assert from 'assert'
@@ -6,7 +8,7 @@ import { addressString, confirmedSignerOwnership, createDeferredValue, createEth
 
 const lifecycle = (connections: WebsiteTabConnections) => connections.lifecycle
 
-async function refreshSafeAppsPorts(connections: WebsiteTabConnections) {
+async function refreshGnosisSafeAppsPorts(connections: WebsiteTabConnections) {
 	notifyWebsiteLifecycle(lifecycle(connections)?.accessReconciled)
 	await new Promise((resolve) => setTimeout(resolve, 0))
 }
@@ -14,7 +16,7 @@ async function refreshSafeAppsPorts(connections: WebsiteTabConnections) {
 describe('background eth_accounts', () => {
 	test('confirms a persisted popup address before slow permission work completes', async () => {
 		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
-		const { changeActiveAddress, changeSimulationMode, getSettings, updateUserAddressBookEntries, updateWebsiteAccess } = await loadModules()
+		const { changeActiveAddress, changeSimulationMode, requireSettingsWithReadableNetwork, updateUserAddressBookEntries, updateWebsiteAccess } = await loadModules()
 		const { MessageToPopup } = await import('../../app/ts/types/interceptor-messages.js')
 		const previousAddress = 1n
 		const nextAddress = 2n
@@ -40,7 +42,7 @@ describe('background eth_accounts', () => {
 		try {
 			await permissionWorkStarted.promise
 			assert.equal(completed, false)
-			assert.equal((await getSettings()).activeSimulationAddress, nextAddress)
+			assert.equal((await requireSettingsWithReadableNetwork()).activeSimulationAddress, nextAddress)
 			const committed = runtimeMessages.map((message) => MessageToPopup.safeParse(message)).find((parsed) => parsed.success && parsed.value.method === 'popup_settingsUpdated')
 			assert.ok(committed?.success && committed.value.method === 'popup_settingsUpdated')
 			if (committed?.success && committed.value.method === 'popup_settingsUpdated') {
@@ -62,15 +64,15 @@ describe('background eth_accounts', () => {
 		}
 	})
 
-	test('disabled Safe Apps has no lifecycle work, reads, or port traffic', async () => {
+	test('disabled Gnosis Safe Apps has no lifecycle work, reads, or port traffic', async () => {
 		installLegacyBackgroundBrowserMock()
-		const { initializeSafeAppsCompatibility, websiteSocketToString } = await loadModules()
+		const { initializeGnosisSafeAppsCompatibility, websiteSocketToString } = await loadModules()
 		const socket = { tabId: 1, connectionName: 0n }
 		const { port, messages } = createPort(socket.tabId)
 		const connections = new Map([[socket.tabId, { ...confirmedSignerOwnership(socket), connections: {
 			[websiteSocketToString(socket)]: { port, socket, websiteOrigin: 'app.example', approved: true, wantsToConnect: true },
 		} }]])
-		const dispose = await initializeSafeAppsCompatibility(connections)
+		const dispose = await initializeGnosisSafeAppsCompatibility(connections)
 		const read = spyOn(browser.storage.local, 'get')
 		try {
 			notifyWebsiteLifecycle(lifecycle(connections)?.approvalChanged, socket, true)
@@ -85,20 +87,20 @@ describe('background eth_accounts', () => {
 		} finally { read.mockRestore(); dispose() }
 	})
 
-	test('Safe Apps settings activate and dispose the coordinator for existing ports', async () => {
+	test('Gnosis Safe Apps settings activate and dispose the coordinator for existing ports', async () => {
 		installLegacyBackgroundBrowserMock()
-		const { initializeSafeAppsCompatibility, setSafeAppsCompatibilityMode, websiteSocketToString } = await loadModules()
+		const { initializeGnosisSafeAppsCompatibility, setGnosisSafeAppsCompatibilityMode, websiteSocketToString } = await loadModules()
 		const socket = { tabId: 1, connectionName: 0n }
 		const { port, messages } = createPort(socket.tabId)
 		const connections = new Map([[socket.tabId, { ...confirmedSignerOwnership(socket), connections: {
 			[websiteSocketToString(socket)]: { port, socket, websiteOrigin: 'app.example', approved: false, wantsToConnect: false },
 		} }]])
-		const dispose = await initializeSafeAppsCompatibility(connections)
+		const dispose = await initializeGnosisSafeAppsCompatibility(connections)
 		try {
 			assert.deepEqual(messages, [])
-			await setSafeAppsCompatibilityMode(true)
+			await setGnosisSafeAppsCompatibilityMode(true)
 			await waitForPortMessageCount(messages, 'safe_apps_compatibility', 1)
-			await setSafeAppsCompatibilityMode(false)
+			await setGnosisSafeAppsCompatibilityMode(false)
 			assert.equal(messages.filter((message) => message.method === 'safe_apps_compatibility').length, 2)
 			const read = spyOn(browser.storage.local, 'get')
 			try {
@@ -108,29 +110,29 @@ describe('background eth_accounts', () => {
 				assert.equal(read.mock.calls.length, 0)
 				assert.equal(messages.length, 2)
 			} finally { read.mockRestore() }
-			await setSafeAppsCompatibilityMode(true)
+			await setGnosisSafeAppsCompatibilityMode(true)
 			await waitForPortMessageCount(messages, 'safe_apps_compatibility', 3)
 		} finally { dispose() }
 	})
 
 	test('optional lifecycle observers do not block or fail strict access reconciliation', async () => {
 		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
-		const { updateWebsiteApprovalAccesses, getSettings } = await loadModules()
+		const { updateWebsiteApprovalAccesses, requireSettingsWithReadableNetwork } = await loadModules()
 		const connections = Object.assign(new Map(), { lifecycle: { accessReconciled: () => { throw new Error('Observer failed') } } })
-		assert.equal(typeof await updateWebsiteApprovalAccesses(undefined, connections, await getSettings(), false, true), 'number')
+		assert.equal(typeof await updateWebsiteApprovalAccesses(undefined, connections, await requireSettingsWithReadableNetwork(), false), 'number')
 		await new Promise((resolve) => setTimeout(resolve, 0))
 		assert.equal(runtimeMessages.some((message) => typeof message === 'object' && message !== null && 'method' in message && message.method === 'popup_UnexpectedErrorOccured'), true)
 	})
 
 	test('async lifecycle callback rejection is reported without delaying access reconciliation', async () => {
 		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
-		const { updateWebsiteApprovalAccesses, getSettings } = await loadModules()
+		const { updateWebsiteApprovalAccesses, requireSettingsWithReadableNetwork } = await loadModules()
 		const releaseCallback = createDeferredValue<undefined>()
 		const connections = Object.assign(new Map(), { lifecycle: { accessReconciled: async () => {
 			await releaseCallback.promise
 			throw new Error('Async observer failed')
 		} } })
-		assert.equal(typeof await updateWebsiteApprovalAccesses(undefined, connections, await getSettings(), false, true), 'number')
+		assert.equal(typeof await updateWebsiteApprovalAccesses(undefined, connections, await requireSettingsWithReadableNetwork(), false), 'number')
 		releaseCallback.resolve(undefined)
 		await new Promise((resolve) => setTimeout(resolve, 0))
 		assert.equal(runtimeMessages.some((message) => typeof message === 'object' && message !== null && 'method' in message && message.method === 'popup_UnexpectedErrorOccured'), true)
@@ -138,20 +140,20 @@ describe('background eth_accounts', () => {
 
 	test('access reconciliation invokes only the explicitly supplied connection callbacks', async () => {
 		installLegacyBackgroundBrowserMock()
-		const { updateWebsiteApprovalAccesses, getSettings } = await loadModules()
+		const { updateWebsiteApprovalAccesses, requireSettingsWithReadableNetwork } = await loadModules()
 		const calls: string[] = []
 		const first = Object.assign(new Map(), { lifecycle: { accessReconciled: () => { calls.push('first') } } })
 		const second = Object.assign(new Map(), { lifecycle: { accessReconciled: () => { calls.push('second') } } })
-		const settings = await getSettings()
-		await updateWebsiteApprovalAccesses(undefined, first, settings, false, true)
+		const settings = await requireSettingsWithReadableNetwork()
+		await updateWebsiteApprovalAccesses(undefined, first, settings, false)
 		assert.deepEqual(calls, ['first'])
-		await updateWebsiteApprovalAccesses(undefined, new Map(), settings, false, true)
+		await updateWebsiteApprovalAccesses(undefined, new Map(), settings, false)
 		assert.deepEqual(calls, ['first'])
-		await updateWebsiteApprovalAccesses(undefined, second, settings, false, true)
+		await updateWebsiteApprovalAccesses(undefined, second, settings, false)
 		assert.deepEqual(calls, ['first', 'second'])
 	})
 
-	test('refreshes the cached signing visualization when selecting another Safe on the same chain', async () => {
+	test('refreshes the cached signing visualization when selecting another Gnosis Safe on the same chain', async () => {
 		installLegacyBackgroundBrowserMock()
 		const messages: unknown[] = []
 		Object.defineProperty(browser.runtime, 'sendMessage', {
@@ -164,7 +166,7 @@ describe('background eth_accounts', () => {
 				return undefined
 			},
 		})
-		const { changeActiveAddressAndChain, changeSimulationMode, getSettings } = await loadModules()
+		const { changeActiveAddressAndChain, changeSimulationMode, requireSettingsWithReadableNetwork } = await loadModules()
 		const firstSafe = 0x1010101010101010101010101010101010101010n
 		const secondSafe = 0x2020202020202020202020202020202020202020n
 		await changeSimulationMode({ simulationMode: false, activeSigningSafeAddress: firstSafe })
@@ -177,13 +179,13 @@ describe('background eth_accounts', () => {
 			promptForAccessesIfNeeded: false,
 		})
 
-		assert.equal((await getSettings()).activeSigningSafeAddress, secondSafe)
+		assert.equal((await requireSettingsWithReadableNetwork()).activeSigningSafeAddress, secondSafe)
 		assert.equal(messages.some((message) =>
 			typeof message === 'object' && message !== null && 'method' in message && message.method === 'popup_isSimulationVisualizerOpen'
 		), true)
 	})
 
-	test('refreshes the cached signing visualization when the active Safe context changes chain', async () => {
+	test('refreshes the cached signing visualization when the active Gnosis Safe context changes chain', async () => {
 		installLegacyBackgroundBrowserMock()
 		const messages: unknown[] = []
 		Object.defineProperty(browser.runtime, 'sendMessage', {
@@ -196,10 +198,10 @@ describe('background eth_accounts', () => {
 				return undefined
 			},
 		})
-		const { changeActiveAddressAndChain, changeSimulationMode, getSettings } = await loadModules()
+		const { changeActiveAddressAndChain, changeSimulationMode, requireSettingsWithReadableNetwork } = await loadModules()
 		const safeAddress = 0x3030303030303030303030303030303030303030n
 		await changeSimulationMode({ simulationMode: false, activeSigningSafeAddress: safeAddress })
-		const previousNetwork = (await getSettings()).activeRpcNetwork
+		const previousNetwork = (await requireSettingsWithReadableNetwork()).activeRpcNetwork
 		const nextNetwork = {
 			...previousNetwork,
 			name: 'Other chain',
@@ -215,7 +217,7 @@ describe('background eth_accounts', () => {
 			promptForAccessesIfNeeded: false,
 		})
 
-		assert.equal((await getSettings()).activeSigningSafeAddress, safeAddress)
+		assert.equal((await requireSettingsWithReadableNetwork()).activeSigningSafeAddress, safeAddress)
 		assert.equal(messages.some((message) =>
 			typeof message === 'object' && message !== null && 'method' in message && message.method === 'popup_isSimulationVisualizerOpen'
 		), true)
@@ -226,7 +228,7 @@ describe('background eth_accounts', () => {
 		const {
 			changeActiveAddress,
 			changeSimulationMode,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			saveCurrentTabId,
 			setUseSignersAddressAsActiveAddress,
 			updateTabState,
@@ -250,7 +252,7 @@ describe('background eth_accounts', () => {
 			},
 			{
 				type: 'safe',
-				name: 'Unowned Safe',
+				name: 'Unowned Gnosis Safe',
 				address: unownedSafe,
 				chainId: 1n,
 				entrySource: 'User',
@@ -259,7 +261,7 @@ describe('background eth_accounts', () => {
 			},
 			{
 				type: 'safe',
-				name: 'Unverified Safe',
+				name: 'Unverified Gnosis Safe',
 				address: unverifiedSafe,
 				chainId: 1n,
 				entrySource: 'User',
@@ -283,17 +285,17 @@ describe('background eth_accounts', () => {
 			data: { activeAddress: unverifiedSafe, simulationMode: false },
 		})
 
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 		assert.equal(readStoredValue('activeSigningAddress'), signerAddress)
 		assert.equal(settings.useSignersAddressAsActiveAddress, true)
 	})
 
-	test('rejects a wrong-chain Safe selected through a simulation-mode popup bypass', async () => {
+	test('rejects a wrong-chain Gnosis Safe selected through a simulation-mode popup bypass', async () => {
 		installLegacyBackgroundBrowserMock()
 		const {
 			changeActiveAddress,
 			changeSimulationMode,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			updateUserAddressBookEntries,
 		} = await loadModules()
 		const originalAddress = 0x3131313131313131313131313131313131313131n
@@ -301,7 +303,7 @@ describe('background eth_accounts', () => {
 		await changeSimulationMode({ simulationMode: true, activeSimulationAddress: originalAddress })
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Wrong-chain Safe',
+			name: 'Wrong-chain Gnosis Safe',
 			address: wrongChainSafe,
 			chainId: 10n,
 			entrySource: 'User',
@@ -321,24 +323,24 @@ describe('background eth_accounts', () => {
 				message: 'The selected Gnosis Safe is configured for another chain.',
 			},
 		)
-		assert.equal((await getSettings()).activeSimulationAddress, originalAddress)
+		assert.equal((await requireSettingsWithReadableNetwork()).activeSimulationAddress, originalAddress)
 	})
 
-	test('does not classify a signer EOA as a Safe from another chain', async () => {
+	test('does not classify a signer EOA as a Gnosis Safe from another chain', async () => {
 		const { readStoredValue } = installLegacyBackgroundBrowserMock()
 		const {
 			changeActiveAddressAndChain,
 			activateAddressSelection,
 			changeSimulationMode,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			updateUserAddressBookEntries,
 		} = await loadModules()
 		const signerAddress = 0x4141414141414141414141414141414141414141n
 		await changeSimulationMode({ simulationMode: false, activeSigningAddress: undefined, activeSigningSafeAddress: undefined })
-		const activeChainId = (await getSettings()).activeRpcNetwork.chainId
+		const activeChainId = (await requireSettingsWithReadableNetwork()).activeRpcNetwork.chainId
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Other-chain Safe with signer address',
+			name: 'Other-chain Gnosis Safe with signer address',
 			address: signerAddress,
 			chainId: activeChainId + 1n,
 			entrySource: 'User',
@@ -354,13 +356,13 @@ describe('background eth_accounts', () => {
 			promptForAccessesIfNeeded: false,
 		})
 
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 		assert.equal(readStoredValue('activeSigningAddress'), signerAddress)
 		assert.equal(settings.activeSigningSafeAddress, undefined)
 
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Current-chain Safe with signer address',
+			name: 'Current-chain Gnosis Safe with signer address',
 			address: signerAddress,
 			chainId: activeChainId,
 			entrySource: 'User',
@@ -373,10 +375,10 @@ describe('background eth_accounts', () => {
 			promptForAccessesIfNeeded: false,
 		})
 		assert.equal(readStoredValue('activeSigningAddress'), signerAddress)
-		assert.equal((await getSettings()).activeSigningSafeAddress, undefined)
+		assert.equal((await requireSettingsWithReadableNetwork()).activeSigningSafeAddress, undefined)
 	})
 
-	test('keeps a newly selected self-owned Safe distinct from its signer EOA in the access dialog', async () => {
+	test('keeps a newly selected self-owned Gnosis Safe distinct from its signer EOA in the access dialog', async () => {
 		installLegacyBackgroundBrowserMock()
 		const {
 			changeSimulationMode,
@@ -389,7 +391,7 @@ describe('background eth_accounts', () => {
 		const safeAndSignerAddress = 0x5151515151515151515151515151515151515151n
 		const originalAddress = 0x5252525252525252525252525252525252525252n
 		const originalEntry = { type: 'contact' as const, name: 'Original', address: originalAddress, entrySource: 'User' as const, useAsActiveAddress: true, askForAddressAccess: true }
-		const selfOwnedSafe = { type: 'safe' as const, name: 'Self-owned Safe', address: safeAndSignerAddress, chainId: 1n, entrySource: 'User' as const, useAsActiveAddress: true, safeSignerAddresses: [safeAndSignerAddress] }
+		const selfOwnedSafe = { type: 'safe' as const, name: 'Self-owned Gnosis Safe', address: safeAndSignerAddress, chainId: 1n, entrySource: 'User' as const, useAsActiveAddress: true, safeSignerAddresses: [safeAndSignerAddress] }
 		const tabId = 196
 		const socket = { tabId, connectionName: 0n }
 		const website = { websiteOrigin: 'https://self-owned-safe.example', icon: undefined, title: undefined }
@@ -425,12 +427,12 @@ describe('background eth_accounts', () => {
 		assert.deepEqual((await getPendingAccessRequests())[0]?.requestAccessToAddress, selfOwnedSafe)
 	})
 
-	test('activates a self-owned Safe selected over its same-address signer EOA when access is approved', async () => {
+	test('activates a self-owned Gnosis Safe selected over its same-address signer EOA when access is approved', async () => {
 		installLegacyBackgroundBrowserMock()
 		const {
 			changeSimulationMode,
 			getPendingAccessRequests,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			requestAddressChange,
 			resolveInterceptorAccess,
 			updatePendingAccessRequests,
@@ -439,7 +441,7 @@ describe('background eth_accounts', () => {
 		} = await loadModules()
 		const address = 0x5353535353535353535353535353535353535353n
 		const signerEntry = { type: 'contact' as const, name: 'Signer', address, entrySource: 'User' as const, useAsActiveAddress: true, askForAddressAccess: true }
-		const selfOwnedSafe = { type: 'safe' as const, name: 'Self-owned Safe', address, chainId: 1n, entrySource: 'User' as const, useAsActiveAddress: true, safeSignerAddresses: [address] }
+		const selfOwnedSafe = { type: 'safe' as const, name: 'Self-owned Gnosis Safe', address, chainId: 1n, entrySource: 'User' as const, useAsActiveAddress: true, safeSignerAddresses: [address] }
 		const tabId = 195
 		const socket = { tabId, connectionName: 0n }
 		const website = { websiteOrigin: 'https://same-address-safe.example', icon: undefined, title: undefined }
@@ -481,7 +483,7 @@ describe('background eth_accounts', () => {
 			accessRequestId: 'same-address-safe-selection',
 		}, noopPublishRpcConnectionStatus)
 
-		assert.equal((await getSettings()).activeSigningSafeAddress, address)
+		assert.equal((await requireSettingsWithReadableNetwork()).activeSigningSafeAddress, address)
 	})
 
 	test('does not inherit wrong-chain address access policy during requests or access-dialog changes', async () => {
@@ -491,7 +493,7 @@ describe('background eth_accounts', () => {
 			getActiveAddress,
 			getPendingAccessRequests,
 			getAddressMetadataForAccess,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			hasAddressAccess,
 			handleInterceptedRequest,
 			requestAddressChange,
@@ -507,7 +509,7 @@ describe('background eth_accounts', () => {
 			{ type: 'contact', name: 'Wrong-chain address', address: activeAddress, chainId: 10n, entrySource: 'User', useAsActiveAddress: true, askForAddressAccess: false },
 		])
 
-		const activeAddressEntry = await getActiveAddress(await getSettings(), 198)
+		const activeAddressEntry = await getActiveAddress(await requireSettingsWithReadableNetwork(), 198)
 		if (activeAddressEntry === undefined) throw new Error('Missing active simulation address metadata')
 		assert.notEqual(activeAddressEntry.name, 'Wrong-chain address')
 		assert.equal(activeAddressEntry.askForAddressAccess, true)
@@ -536,7 +538,7 @@ describe('background eth_accounts', () => {
 		assert.notEqual(pendingRequest.requestAccessToAddress?.name, 'Wrong-chain address')
 		assert.equal(pendingRequest.associatedAddresses.some((entry) => entry.name === 'Wrong-chain address'), false)
 		assert.equal(messages.some((message) => message.method === 'eth_requestAccounts' && message.requestId === 42), false)
-		assert.equal((await getAddressMetadataForAccess((await getSettings()).websiteAccess, 1n))[0]?.name === 'Wrong-chain address', false)
+		assert.equal((await getAddressMetadataForAccess((await requireSettingsWithReadableNetwork()).websiteAccess, 1n))[0]?.name === 'Wrong-chain address', false)
 
 		await updateUserAddressBookEntries(() => [
 			{ type: 'contact', name: 'Wrong-chain address', address: activeAddress, chainId: 10n, entrySource: 'User', useAsActiveAddress: true, askForAddressAccess: false },
@@ -555,13 +557,13 @@ describe('background eth_accounts', () => {
 		assert.equal((await getPendingAccessRequests())[0]?.requestAccessToAddress?.name, 'Current-chain address')
 	})
 
-	test('clears a stale signing-mode Safe when the popup selects a disconnected signer', async () => {
+	test('clears a stale signing-mode Gnosis Safe when the popup selects a disconnected signer', async () => {
 		installLegacyBackgroundBrowserMock()
 		const {
 			changeActiveAddress,
 			changeSimulationMode,
 			getActiveAddress,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			saveCurrentTabId,
 			setUseSignersAddressAsActiveAddress,
 			updateTabState,
@@ -574,7 +576,7 @@ describe('background eth_accounts', () => {
 		await setUseSignersAddressAsActiveAddress(false)
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Disconnected Safe',
+			name: 'Disconnected Gnosis Safe',
 			address: safeAddress,
 			chainId: 1n,
 			entrySource: 'User',
@@ -590,17 +592,17 @@ describe('background eth_accounts', () => {
 			data: { activeAddress: 'signer', simulationMode: false },
 		})
 
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 		assert.equal(settings.activeSigningSafeAddress, undefined)
 		assert.equal(await getActiveAddress(settings, tabId), undefined)
 	})
 
-	test('falls back to the wallet account when a stored signing Safe is no longer owned', async () => {
+	test('falls back to the wallet account when a stored signing Gnosis Safe is no longer owned', async () => {
 		installLegacyBackgroundBrowserMock()
 		const {
 			changeSimulationMode,
 			getActiveAddress,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			handleInterceptedRequest,
 			updateTabState,
 			updateUserAddressBookEntries,
@@ -616,7 +618,7 @@ describe('background eth_accounts', () => {
 		await changeSimulationMode({ simulationMode: false, activeSigningAddress: signerAddress, activeSigningSafeAddress: safeAddress })
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'No longer owned Safe',
+			name: 'No longer owned Gnosis Safe',
 			address: safeAddress,
 			chainId: 1n,
 			entrySource: 'User',
@@ -631,7 +633,7 @@ describe('background eth_accounts', () => {
 			signerChain: 1n,
 		}))
 
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 		const activeAddress = await getActiveAddress(settings, socket.tabId)
 		assert.equal(activeAddress?.address, signerAddress)
 		assert.notEqual(activeAddress?.type, 'safe')
@@ -651,7 +653,7 @@ describe('background eth_accounts', () => {
 		assert.deepEqual(messages.filter((message) => message.method === 'eth_accounts' && message.requestId === 12).at(-1)?.result, [addressString(signerAddress)])
 	})
 
-	test('remembers whether a signer account last selected its Safe or the external EOA', async () => {
+	test('remembers whether a signer account last selected its Gnosis Safe or the external EOA', async () => {
 		installLegacyBackgroundBrowserMock()
 		const {
 			changeActiveAddress,
@@ -667,7 +669,7 @@ describe('background eth_accounts', () => {
 		await changeSimulationMode({ simulationMode: false, activeSigningAddress: signerAddress })
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Signer Safe',
+			name: 'Signer Gnosis Safe',
 			address: safeAddress,
 			chainId: 1n,
 			entrySource: 'User',
@@ -691,12 +693,12 @@ describe('background eth_accounts', () => {
 		assert.deepEqual(await getSigningAddressPreferences(), [{ signerAddress, selection: 'signer' }])
 	})
 
-	test('rechecks Safe ownership against the live signer when website access is approved', async () => {
+	test('rechecks Gnosis Safe ownership against the live signer when website access is approved', async () => {
 		installLegacyBackgroundBrowserMock()
 		const {
 			changeSimulationMode,
 			getPendingAccessRequests,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			resolveInterceptorAccess,
 			setUseSignersAddressAsActiveAddress,
 			updatePendingAccessRequests,
@@ -712,7 +714,7 @@ describe('background eth_accounts', () => {
 		const website = { websiteOrigin: 'https://safe-owner-change.example', icon: undefined, title: undefined }
 		const safeEntry = {
 			type: 'safe' as const,
-			name: 'Owned Safe',
+			name: 'Owned Gnosis Safe',
 			address: safeAddress,
 			chainId: 1n,
 			entrySource: 'User' as const,
@@ -747,12 +749,12 @@ describe('background eth_accounts', () => {
 		}, noopPublishRpcConnectionStatus)
 
 		await assert.rejects(approve, /not available for the current signing wallet/)
-		assert.equal((await getSettings()).websiteAccess.some((entry) => entry.website.websiteOrigin === website.websiteOrigin), false)
+		assert.equal((await requireSettingsWithReadableNetwork()).websiteAccess.some((entry) => entry.website.websiteOrigin === website.websiteOrigin), false)
 		assert.equal((await getPendingAccessRequests()).length, 1)
 
 		await updateTabState(tabId, (previousState) => ({ ...previousState, signerAccounts: [ownerAtPrompt], activeSigningAddress: ownerAtPrompt }))
 		await approve()
-		const access = (await getSettings()).websiteAccess.find((entry) => entry.website.websiteOrigin === website.websiteOrigin)
+		const access = (await requireSettingsWithReadableNetwork()).websiteAccess.find((entry) => entry.website.websiteOrigin === website.websiteOrigin)
 		assert.deepEqual(access?.addressAccess, [{ address: safeAddress, access: true }])
 	})
 
@@ -858,15 +860,34 @@ describe('background eth_accounts', () => {
 		assert.deepEqual(messages.map((message) => message.method), ['accountsChanged', 'eth_accounts'])
 	})
 
-	test('does not enable Safe compatibility or expose an active address to an unapproved connected_to_signer request', async () => {
+	test('publishes disabled Gnosis Safe Apps compatibility when RPC configuration is unavailable', async () => {
+		installLegacyBackgroundBrowserMock()
+		const { requireSettingsWithReadableNetwork, websiteSocketToString } = await loadModules()
+		const { createGnosisSafeAppsCompatibilityFeature } = await import('../../app/ts/background/gnosisSafeAppsCompatibilityCoordinator.js')
+		await requireSettingsWithReadableNetwork()
+		await browser.storage.local.set({ rpcEntries: [] })
+		const socket = { tabId: 1, connectionName: 0n }
+		const { port, messages } = createPort(socket.tabId)
+		const connection = { port, socket, websiteOrigin: 'https://safe-unavailable.test', approved: true, wantsToConnect: true }
+		const connections: WebsiteTabConnections = new Map([[socket.tabId, { connections: { [websiteSocketToString(socket)]: connection } }]])
+		const feature = createGnosisSafeAppsCompatibilityFeature(connections)
+		try {
+			feature.setEnabled(true)
+			await waitForPortMessageCount(messages, 'safe_apps_compatibility', 1)
+			assert.deepEqual(messages[0]?.result, { enabled: false, canRequestAccess: false })
+			assert.equal(messages.some((message) => message.method === 'request_signer_to_eth_accounts'), false)
+		} finally { feature.dispose() }
+	})
+
+	test('does not enable Gnosis Safe compatibility or expose an active address to an unapproved connected_to_signer request', async () => {
 		installLegacyBackgroundBrowserMock()
 		const {
 			handleInterceptedRequest,
 			websiteSocketToString,
 			changeSimulationMode,
 			setUseSignersAddressAsActiveAddress,
-			setSafeAppsCompatibilityMode,
-			initializeSafeAppsCompatibility,
+			setGnosisSafeAppsCompatibilityMode,
+			initializeGnosisSafeAppsCompatibility,
 			updateWebsiteAccess,
 			updateTabState,
 		} = await loadModules()
@@ -875,7 +896,7 @@ describe('background eth_accounts', () => {
 		const account = 0x4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4bn
 		await changeSimulationMode({ simulationMode: false, activeSimulationAddress: undefined, activeSigningAddress: account })
 		await setUseSignersAddressAsActiveAddress(false)
-		await setSafeAppsCompatibilityMode(true)
+		await setGnosisSafeAppsCompatibilityMode(true)
 		await updateWebsiteAccess(() => [])
 
 		const socket = { tabId: 1, connectionName: 0n }
@@ -885,7 +906,7 @@ describe('background eth_accounts', () => {
 		const websiteTabConnections = new Map([[socket.tabId, { ...confirmedSignerOwnership(socket), connections: {
 			[connectionKey]: { port, socket, websiteOrigin, approved: false, wantsToConnect: true },
 		} }]])
-		await initializeSafeAppsCompatibility(websiteTabConnections)
+		await initializeGnosisSafeAppsCompatibility(websiteTabConnections)
 		const { ethereum, tokenPriceService, simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
 		const request = {
 			interceptorRequest: true,
@@ -909,7 +930,7 @@ describe('background eth_accounts', () => {
 
 	test('ordinary signer reload restores EOA consent and requests accounts without a lifecycle observer', async () => {
 		installLegacyBackgroundBrowserMock()
-		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess, updateTabState, getSettings } = await loadModules()
+		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess, updateTabState, requireSettingsWithReadableNetwork } = await loadModules()
 		const account = 0x5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5bn
 		const websiteOrigin = 'https://ordinary.example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
@@ -922,7 +943,7 @@ describe('background eth_accounts', () => {
 		const connection = { port, socket, websiteOrigin, approved: false, wantsToConnect: false }
 		const connections = new Map([[socket.tabId, { ...confirmedSignerOwnership(socket), connections: { [websiteSocketToString(socket)]: connection } }]])
 		const { ethereum, tokenPriceService, simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
-		assert.equal((await getSettings()).activeSigningSafeAddress, undefined)
+		assert.equal((await requireSettingsWithReadableNetwork()).activeSigningSafeAddress, undefined)
 		assert.equal('lifecycle' in connections, false)
 		await handleInterceptedRequest(port, websiteOrigin, website, simulationServicesOwner, socket, {
 			interceptorRequest: true, interceptorInternalRequest: true, usingInterceptorWithoutSigner: false,
@@ -934,26 +955,26 @@ describe('background eth_accounts', () => {
 		assert.equal(messages.some((message) => message.method === 'safe_apps_compatibility'), false)
 	})
 
-	test('does not advertise an approved EOA as a Safe on top-frame reload or child-frame approval', async () => {
+	test('does not advertise an approved EOA as a Gnosis Safe on top-frame reload or child-frame approval', async () => {
 		installLegacyBackgroundBrowserMock()
 		const {
 			handleInterceptedRequest,
 			websiteSocketToString,
 			changeSimulationMode,
 			setUseSignersAddressAsActiveAddress,
-			setSafeAppsCompatibilityMode,
-			initializeSafeAppsCompatibility,
+			setGnosisSafeAppsCompatibilityMode,
+			initializeGnosisSafeAppsCompatibility,
 			updateWebsiteAccess,
 			updateWebsiteApprovalAccesses,
 			updateTabState,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
 		const account = 0x5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5bn
 		await changeSimulationMode({ simulationMode: false, activeSimulationAddress: undefined, activeSigningAddress: account })
 		await setUseSignersAddressAsActiveAddress(false)
-		await setSafeAppsCompatibilityMode(true)
+		await setGnosisSafeAppsCompatibilityMode(true)
 		await updateWebsiteAccess(() => [{ website, access: true, addressAccess: [{ address: account, access: true }] }])
 
 		const socket = { tabId: 1, connectionName: 0n }
@@ -962,7 +983,7 @@ describe('background eth_accounts', () => {
 		const connectionKey = websiteSocketToString(socket)
 		const connection = { port, socket, websiteOrigin, approved: false, wantsToConnect: false }
 		const websiteTabConnections = new Map([[socket.tabId, { ...confirmedSignerOwnership(socket), connections: { [connectionKey]: connection } }]])
-		await initializeSafeAppsCompatibility(websiteTabConnections)
+		await initializeGnosisSafeAppsCompatibility(websiteTabConnections)
 		const { ethereum, tokenPriceService, simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
 		const request = {
 			interceptorRequest: true,
@@ -987,7 +1008,7 @@ describe('background eth_accounts', () => {
 		const { port: childPort, messages: childMessages } = createPort(childSocket.tabId, undefined, 2, childSocket.connectionName)
 		const childConnection = { port: childPort, socket: childSocket, websiteOrigin, approved: false, wantsToConnect: false }
 		const childConnections = new Map([[childSocket.tabId, { ...confirmedSignerOwnership(childSocket), connections: { [websiteSocketToString(childSocket)]: childConnection } }]])
-		await initializeSafeAppsCompatibility(childConnections)
+		await initializeGnosisSafeAppsCompatibility(childConnections)
 		await updateTabState(childSocket.tabId, (previousState) => ({ ...previousState, signerAccounts: [account], activeSigningAddress: account }))
 		await handleInterceptedRequest(childPort, websiteOrigin, website, simulationServicesOwner, childSocket, {
 			...request,
@@ -997,34 +1018,34 @@ describe('background eth_accounts', () => {
 		assert.equal(childConnection.approved, false)
 		assert.equal(childResult?.metamaskCompatibilityMode, false)
 
-		await updateWebsiteApprovalAccesses(simulationServicesOwner, childConnections, await getSettings(), false)
+		await updateWebsiteApprovalAccesses(simulationServicesOwner, childConnections, await requireSettingsWithReadableNetwork(), false)
 		await waitForPortMessageCount(childMessages, 'safe_apps_compatibility', 1)
 		assert.equal(childConnection.approved, true)
 		assert.equal(childMessages.filter((message) => message.method === 'safe_apps_compatibility').every((message) => message.result?.enabled === false), true)
-		await refreshSafeAppsPorts(childConnections)
+		await refreshGnosisSafeAppsPorts(childConnections)
 		assert.equal(childMessages.filter((message) => message.method === 'safe_apps_compatibility').every((message) => message.result?.enabled === false), true)
 	})
 
-	test('keeps Safe compatibility disabled when address consent is granted only to an EOA', async () => {
+	test('keeps Gnosis Safe compatibility disabled when address consent is granted only to an EOA', async () => {
 		installLegacyBackgroundBrowserMock()
 		const {
 			handleInterceptedRequest,
 			websiteSocketToString,
 			changeSimulationMode,
 			setUseSignersAddressAsActiveAddress,
-			setSafeAppsCompatibilityMode,
-			initializeSafeAppsCompatibility,
+			setGnosisSafeAppsCompatibilityMode,
+			initializeGnosisSafeAppsCompatibility,
 			updateWebsiteAccess,
 			updateWebsiteApprovalAccesses,
 			updateTabState,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
 		const account = 0x6666666666666666666666666666666666666666n
 		await changeSimulationMode({ simulationMode: false, activeSimulationAddress: undefined, activeSigningAddress: account })
 		await setUseSignersAddressAsActiveAddress(false)
-		await setSafeAppsCompatibilityMode(true)
+		await setGnosisSafeAppsCompatibilityMode(true)
 		await updateWebsiteAccess(() => [{ website, access: true, addressAccess: [] }])
 
 		const socket = { tabId: 1, connectionName: 0n }
@@ -1033,7 +1054,7 @@ describe('background eth_accounts', () => {
 		const websiteTabConnections = new Map([[socket.tabId, { ...confirmedSignerOwnership(socket), connections: {
 			[websiteSocketToString(socket)]: { port, socket, websiteOrigin, approved: true, wantsToConnect: true },
 		} }]])
-		await initializeSafeAppsCompatibility(websiteTabConnections)
+		await initializeGnosisSafeAppsCompatibility(websiteTabConnections)
 		const { ethereum, tokenPriceService, simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
 		const connectedRequest = {
 			interceptorRequest: true,
@@ -1050,7 +1071,7 @@ describe('background eth_accounts', () => {
 		assert.equal(messages.filter((message) => message.method === 'safe_apps_compatibility').every((message) => message.result?.enabled === false), true)
 
 		await updateWebsiteAccess(() => [{ website, access: true, addressAccess: [{ address: account, access: true }] }])
-		await updateWebsiteApprovalAccesses(simulationServicesOwner, websiteTabConnections, await getSettings(), false)
+		await updateWebsiteApprovalAccesses(simulationServicesOwner, websiteTabConnections, await requireSettingsWithReadableNetwork(), false)
 		assert.equal(messages.filter((message) => message.method === 'safe_apps_compatibility').every((message) => message.result?.enabled === false), true)
 		await handleInterceptedRequest(port, websiteOrigin, website, simulationServicesOwner, socket, {
 			...connectedRequest,
@@ -1062,12 +1083,12 @@ describe('background eth_accounts', () => {
 		assert.equal(messages.filter((message) => message.method === 'safe_apps_compatibility').every((message) => message.result?.enabled === false), true)
 	})
 
-	test('enables Safe compatibility only while an owned configured Safe is active', async () => {
+	test('enables Gnosis Safe compatibility only while an owned configured Gnosis Safe is active', async () => {
 		installLegacyBackgroundBrowserMock()
 		const {
 			changeSimulationMode,
-			setSafeAppsCompatibilityMode,
-			initializeSafeAppsCompatibility,
+			setGnosisSafeAppsCompatibilityMode,
+			initializeGnosisSafeAppsCompatibility,
 			setUseSignersAddressAsActiveAddress,
 			updateTabState,
 			updateUserAddressBookEntries,
@@ -1085,10 +1106,10 @@ describe('background eth_accounts', () => {
 			activeSigningSafeAddress: configuredSafeAddress,
 		})
 		await setUseSignersAddressAsActiveAddress(false)
-		await setSafeAppsCompatibilityMode(true)
+		await setGnosisSafeAppsCompatibilityMode(true)
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Configured Safe',
+			name: 'Configured Gnosis Safe',
 			address: configuredSafeAddress,
 			chainId: 1n,
 			entrySource: 'User',
@@ -1116,9 +1137,9 @@ describe('background eth_accounts', () => {
 		const websiteTabConnections = new Map([[socket.tabId, { ...confirmedSignerOwnership(socket), connections: {
 			[websiteSocketToString(socket)]: { port, socket, websiteOrigin, approved: true, wantsToConnect: true },
 		} }]])
-		await initializeSafeAppsCompatibility(websiteTabConnections)
+		await initializeGnosisSafeAppsCompatibility(websiteTabConnections)
 
-		await refreshSafeAppsPorts(websiteTabConnections)
+		await refreshGnosisSafeAppsPorts(websiteTabConnections)
 
 		assert.deepEqual(messages.filter((message) => message.method === 'safe_apps_compatibility').map((message) => message.result?.enabled), [true])
 	})
@@ -1128,18 +1149,18 @@ describe('background eth_accounts', () => {
 		{ accountKind: 'non-owner', discoveredAccount: 0x7272727272727272727272727272727272727272n, expectedCompatibility: false, coldStart: false, safeConsent: true, featureEnabled: true },
 		{ accountKind: 'owner on a direct fresh page', discoveredAccount: 0x7171717171717171717171717171717171717171n, expectedCompatibility: true, coldStart: true, safeConsent: true, featureEnabled: true },
 		{ accountKind: 'non-owner on a direct fresh page', discoveredAccount: 0x7272727272727272727272727272727272727272n, expectedCompatibility: false, coldStart: true, safeConsent: true, featureEnabled: true },
-		{ accountKind: 'owner without Safe consent', discoveredAccount: 0x7171717171717171717171717171717171717171n, expectedCompatibility: false, coldStart: true, safeConsent: false, featureEnabled: true },
+		{ accountKind: 'owner without Gnosis Safe consent', discoveredAccount: 0x7171717171717171717171717171717171717171n, expectedCompatibility: false, coldStart: true, safeConsent: false, featureEnabled: true },
 		{ accountKind: 'owner with compatibility disabled', discoveredAccount: 0x7171717171717171717171717171717171717171n, expectedCompatibility: false, coldStart: true, safeConsent: true, featureEnabled: false },
 	] as const) {
-		test(`waits for fresh ${ accountKind } account discovery before publishing Safe compatibility`, async () => {
+		test(`waits for fresh ${ accountKind } account discovery before publishing Gnosis Safe compatibility`, async () => {
 			installLegacyBackgroundBrowserMock()
 			const {
 				changeSimulationMode,
 				getTabState,
 				rememberSigningAddressPreference,
 				handleInterceptedRequest,
-				setSafeAppsCompatibilityMode,
-				initializeSafeAppsCompatibility,
+				setGnosisSafeAppsCompatibilityMode,
+				initializeGnosisSafeAppsCompatibility,
 				setUseSignersAddressAsActiveAddress,
 				updateTabState,
 				updateUserAddressBookEntries,
@@ -1152,10 +1173,10 @@ describe('background eth_accounts', () => {
 			const configuredSafeAddress = 0x7373737373737373737373737373737373737373n
 			await changeSimulationMode({ simulationMode: false, activeSimulationAddress: undefined, activeSigningAddress: safeOwner, activeSigningSafeAddress: configuredSafeAddress })
 			await setUseSignersAddressAsActiveAddress(false)
-			await setSafeAppsCompatibilityMode(featureEnabled)
+			await setGnosisSafeAppsCompatibilityMode(featureEnabled)
 			await updateUserAddressBookEntries(() => [{
 				type: 'safe',
-				name: 'Configured Safe',
+				name: 'Configured Gnosis Safe',
 				address: configuredSafeAddress,
 				chainId: 1n,
 				entrySource: 'User',
@@ -1183,7 +1204,7 @@ describe('background eth_accounts', () => {
 			const websiteTabConnections = new Map([[socket.tabId, { signerStateOwner: { ...confirmedSignerOwnership(socket).signerStateOwner, confirmed: !coldStart }, connections: {
 				[websiteSocketToString(socket)]: { port, socket, websiteOrigin, approved: !coldStart, wantsToConnect: !coldStart },
 			} }]])
-			await initializeSafeAppsCompatibility(websiteTabConnections)
+			await initializeGnosisSafeAppsCompatibility(websiteTabConnections)
 			const { ethereum, tokenPriceService, simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
 			await updateTabState(socket.tabId, (previousState) => ({
 				...previousState,
@@ -1207,24 +1228,24 @@ describe('background eth_accounts', () => {
 			assert.equal(messages.filter((message) => message.method === 'request_signer_to_eth_accounts').length, 1)
 			assert.equal(messages.some((message) => message.method === 'safe_apps_compatibility' && message.result?.enabled === true), false)
 			if (coldStart) assert.equal(websiteTabConnections.get(socket.tabId)?.connections[websiteSocketToString(socket)]?.approved, false)
-			if (replyToDiscovery === undefined) throw new Error('Safe Apps signer-account discovery was not requested')
+			if (replyToDiscovery === undefined) throw new Error('Gnosis Safe Apps signer-account discovery was not requested')
 			await replyToDiscovery()
-			await refreshSafeAppsPorts(websiteTabConnections)
+			await refreshGnosisSafeAppsPorts(websiteTabConnections)
 			const refreshedTabState = await getTabState(socket.tabId)
 			assert.deepEqual(refreshedTabState.signerAccounts, [discoveredAccount])
 			assert.equal(refreshedTabState.activeSigningAddress, discoveredAccount)
 			if (coldStart) assert.equal(websiteTabConnections.get(socket.tabId)?.connections[websiteSocketToString(socket)]?.approved, expectedCompatibility)
-			await refreshSafeAppsPorts(websiteTabConnections)
+			await refreshGnosisSafeAppsPorts(websiteTabConnections)
 			assert.equal(messages.some((message) => message.method === 'safe_apps_compatibility' && message.result?.enabled === true), expectedCompatibility)
 		})
 	}
 
-	test('does not let an older async Safe compatibility enable overwrite a newer disable', async () => {
+	test('does not let an older async Gnosis Safe compatibility enable overwrite a newer disable', async () => {
 		installLegacyBackgroundBrowserMock()
 		const {
 			changeSimulationMode,
-			setSafeAppsCompatibilityMode,
-			initializeSafeAppsCompatibility,
+			setGnosisSafeAppsCompatibilityMode,
+			initializeGnosisSafeAppsCompatibility,
 			setUseSignersAddressAsActiveAddress,
 			updateTabState,
 			updateUserAddressBookEntries,
@@ -1237,10 +1258,10 @@ describe('background eth_accounts', () => {
 		const configuredSafeAddress = 0x7070707070707070707070707070707070707070n
 		await changeSimulationMode({ simulationMode: false, activeSimulationAddress: undefined, activeSigningAddress: signerAddress, activeSigningSafeAddress: configuredSafeAddress })
 		await setUseSignersAddressAsActiveAddress(false)
-		await setSafeAppsCompatibilityMode(true)
+		await setGnosisSafeAppsCompatibilityMode(true)
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Configured Safe',
+			name: 'Configured Gnosis Safe',
 			address: configuredSafeAddress,
 			chainId: 1n,
 			entrySource: 'User',
@@ -1261,7 +1282,7 @@ describe('background eth_accounts', () => {
 		const websiteTabConnections = new Map([[socket.tabId, { ...confirmedSignerOwnership(socket), connections: {
 			[websiteSocketToString(socket)]: { port, socket, websiteOrigin, approved: true, wantsToConnect: true },
 		} }]])
-		await initializeSafeAppsCompatibility(websiteTabConnections)
+		await initializeGnosisSafeAppsCompatibility(websiteTabConnections)
 		const delayedReadStarted = createDeferredValue<undefined>()
 		const releaseDelayedRead = createDeferredValue<undefined>()
 		const originalStorageGet = browser.storage.local.get
@@ -1279,10 +1300,10 @@ describe('background eth_accounts', () => {
 			},
 		})
 
-		const olderEnablePublication = refreshSafeAppsPorts(websiteTabConnections)
+		const olderEnablePublication = refreshGnosisSafeAppsPorts(websiteTabConnections)
 		await delayedReadStarted.promise
-		await setSafeAppsCompatibilityMode(false)
-		await refreshSafeAppsPorts(websiteTabConnections)
+		await setGnosisSafeAppsCompatibilityMode(false)
+		await refreshGnosisSafeAppsPorts(websiteTabConnections)
 		assert.deepEqual(messages.filter((message) => message.method === 'safe_apps_compatibility').map((message) => message.result?.enabled), [false])
 
 		releaseDelayedRead.resolve(undefined)
@@ -1299,7 +1320,7 @@ describe('background eth_accounts', () => {
 			setUseSignersAddressAsActiveAddress,
 			updateWebsiteAccess,
 			getPendingAccessRequests,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			resolveInterceptorAccess,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
@@ -1344,7 +1365,7 @@ describe('background eth_accounts', () => {
 		if (pendingRequest === undefined) throw new Error('Missing address access request')
 		assert.equal(pendingRequest.requestAccessToAddress?.address, account)
 		assert.deepEqual(pendingRequest.signerAccounts, [account])
-		assert.deepEqual((await getSettings()).websiteAccess[0]?.addressAccess, undefined)
+		assert.deepEqual((await requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, undefined)
 
 		await resolveInterceptorAccess(simulationServicesOwner, websiteTabConnections, {
 			userReply: 'Approved',
@@ -1356,7 +1377,7 @@ describe('background eth_accounts', () => {
 		assert.deepEqual(messages.filter((message) => message.method === 'accountsChanged').map((message) => message.result), [[accountString]])
 		assert.deepEqual(messages.filter((message) => message.method === 'eth_accounts' && message.requestId === 10).map((message) => message.result), [[accountString]])
 		assert.equal((await getPendingAccessRequests()).length, 0)
-		assert.deepEqual((await getSettings()).websiteAccess[0]?.addressAccess, [{ address: account, access: true }])
+		assert.deepEqual((await requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, [{ address: account, access: true }])
 	})
 
 	test('does not override an explicitly denied address for site-approved eth_requestAccounts', async () => {
@@ -1409,7 +1430,7 @@ describe('background eth_accounts', () => {
 			updateWebsiteAccess,
 			updateTabState,
 			getPendingAccessRequests,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			resolveInterceptorAccess,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
@@ -1446,7 +1467,7 @@ describe('background eth_accounts', () => {
 
 		assert.equal(connection.approved, false)
 		assert.deepEqual(messages.filter((message) => message.method === 'eth_accounts' && message.requestId === 24).map((message) => message.result), [[]])
-		assert.equal((await getSettings()).websiteAccess[0]?.addressAccess, undefined)
+		assert.equal((await requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, undefined)
 
 		pendingWebsite.resolve(website)
 		await requestAccountsPromise
@@ -1456,7 +1477,7 @@ describe('background eth_accounts', () => {
 		assert.equal(pendingRequest.requestAccessToAddress?.address, account)
 		assert.equal(connection.approved, false)
 		assert.deepEqual(messages.filter((message) => message.method === 'eth_accounts' && message.requestId === 23), [])
-		assert.equal((await getSettings()).websiteAccess[0]?.addressAccess, undefined)
+		assert.equal((await requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, undefined)
 
 		await resolveInterceptorAccess(simulationServicesOwner, websiteTabConnections, {
 			userReply: 'Approved',
@@ -1467,7 +1488,7 @@ describe('background eth_accounts', () => {
 
 		assert.equal(connection.approved, true)
 		assert.deepEqual(messages.filter((message) => message.method === 'eth_accounts' && message.requestId === 23).map((message) => message.result), [[accountString]])
-		assert.deepEqual((await getSettings()).websiteAccess[0]?.addressAccess, [{ address: account, access: true }])
+		assert.deepEqual((await requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, [{ address: account, access: true }])
 	})
 
 	test('does not overwrite an address denial made while site-approved eth_requestAccounts is pending', async () => {
@@ -1479,7 +1500,7 @@ describe('background eth_accounts', () => {
 			setUseSignersAddressAsActiveAddress,
 			updateWebsiteAccess,
 			updateTabState,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
@@ -1511,10 +1532,10 @@ describe('background eth_accounts', () => {
 
 		assert.equal(connection.approved, false)
 		assert.equal(messages.filter((message) => message.method === 'eth_requestAccounts' && message.requestId === 25).at(-1)?.error?.code, 4100)
-		assert.deepEqual((await getSettings()).websiteAccess[0]?.addressAccess, [{ address: account, access: false }])
+		assert.deepEqual((await requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, [{ address: account, access: false }])
 	})
 
-	test('uses wallet metadata for cached signer address consent when a same-address Safe exists', async () => {
+	test('uses wallet metadata for cached signer address consent when a same-address Gnosis Safe exists', async () => {
 		installLegacyBackgroundBrowserMock()
 		const {
 			handleInterceptedRequest,
@@ -1525,7 +1546,7 @@ describe('background eth_accounts', () => {
 			updateTabState,
 			updateUserAddressBookEntries,
 			getPendingAccessRequests,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			resolveInterceptorAccess,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
@@ -1536,7 +1557,7 @@ describe('background eth_accounts', () => {
 		await updateWebsiteAccess(() => [{ website, access: true, addressAccess: undefined }])
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Same-address Safe',
+			name: 'Same-address Gnosis Safe',
 			address: account,
 			chainId: 1n,
 			entrySource: 'User',
@@ -1584,7 +1605,7 @@ describe('background eth_accounts', () => {
 		assert.deepEqual(messages.filter((message) => message.method === 'accountsChanged').map((message) => message.result), [['0x6666666666666666666666666666666666666666']])
 		assert.deepEqual(messages.filter((message) => message.method === 'eth_accounts' && message.requestId === 11).at(-1)?.result, ['0x6666666666666666666666666666666666666666'])
 		assert.equal((await getPendingAccessRequests()).length, 0)
-		assert.deepEqual((await getSettings()).websiteAccess[0]?.addressAccess, [{ address: account, access: true }])
+		assert.deepEqual((await requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, [{ address: account, access: true }])
 	})
 
 	test('reuses a persisted access dialog when the same eth_requestAccounts is replayed after restart', async () => {
@@ -1595,7 +1616,7 @@ describe('background eth_accounts', () => {
 			setUseSignersAddressAsActiveAddress,
 			updateWebsiteAccess,
 			getPendingAccessRequests,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 		} = await loadModules()
 		const { getActiveAddressEntryForChain } = await import('../../app/ts/background/metadataUtils.js')
 		const firstWorkerAccess = await import('../../app/ts/background/windows/interceptorAccess.js?access-dialog-worker-before-restart')
@@ -1622,7 +1643,7 @@ describe('background eth_accounts', () => {
 			method: 'eth_requestAccounts',
 		} as const
 		const requestAccessToAddress = await getActiveAddressEntryForChain(account, 1n)
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 
 		await firstWorkerAccess.requestAccessFromUser(
 			simulationServicesOwner,
@@ -2023,7 +2044,7 @@ describe('background eth_accounts', () => {
 			updateWebsiteAccess,
 			updateTabState,
 			getPendingAccessRequests,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			resolveInterceptorAccess,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
@@ -2077,7 +2098,7 @@ describe('background eth_accounts', () => {
 		assert.deepEqual(siblingLifecycleMessages.map((message) => message.method), ['connect', 'accountsChanged', 'chainChanged'])
 		assert.deepEqual(siblingLifecycleMessages.map((message) => message.requestId), [undefined, undefined, undefined])
 		assert.deepEqual(siblingLifecycleMessages.map((message) => message.result), [['0x1'], [accountString], '0x1'])
-		const access = (await getSettings()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
+		const access = (await requireSettingsWithReadableNetwork()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
 		assert.equal(access?.access, true)
 		assert.deepEqual(access?.addressAccess, [{ address: account, access: true }])
 	})
@@ -2093,7 +2114,7 @@ describe('background eth_accounts', () => {
 			updateTabState,
 			getPendingAccessRequests,
 			resolveInterceptorAccess,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
@@ -2135,7 +2156,7 @@ describe('background eth_accounts', () => {
 		)
 		await siteApprovalResolution
 
-		const access = (await getSettings()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
+		const access = (await requireSettingsWithReadableNetwork()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
 		assert.equal(access?.access, true)
 		assert.deepEqual(access?.addressAccess, [{ address: account, access: true }])
 	})
@@ -2151,7 +2172,7 @@ describe('background eth_accounts', () => {
 			updateTabState,
 			getPendingAccessRequests,
 			resolveInterceptorAccess,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
@@ -2203,7 +2224,7 @@ describe('background eth_accounts', () => {
 			}],
 			invoker: websiteOrigin,
 		}])
-		const access = (await getSettings()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
+		const access = (await requireSettingsWithReadableNetwork()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
 		assert.equal(access?.access, true)
 		assert.deepEqual(access?.addressAccess, [{ address: account, access: true }])
 	})
@@ -2217,7 +2238,7 @@ describe('background eth_accounts', () => {
 			setUseSignersAddressAsActiveAddress,
 			updateWebsiteAccess,
 			getPendingAccessRequests,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			resolveInterceptorAccess,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
@@ -2268,7 +2289,7 @@ describe('background eth_accounts', () => {
 			invoker: websiteOrigin,
 		}])
 		assert.equal((await getPendingAccessRequests()).length, 0)
-		assert.deepEqual((await getSettings()).websiteAccess[0]?.addressAccess, [{ address: account, access: true }])
+		assert.deepEqual((await requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, [{ address: account, access: true }])
 	})
 
 	test('does not bypass access for wallet_requestPermissions with unsupported permission keys', async () => {
@@ -2280,7 +2301,7 @@ describe('background eth_accounts', () => {
 			setUseSignersAddressAsActiveAddress,
 			updateWebsiteAccess,
 			getPendingAccessRequests,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
@@ -2309,7 +2330,7 @@ describe('background eth_accounts', () => {
 
 		assert.equal(connection.approved, false)
 		assert.equal((await getPendingAccessRequests()).length, 1)
-		assert.equal((await getSettings()).websiteAccess[0]?.addressAccess, undefined)
+		assert.equal((await requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, undefined)
 	})
 
 	test('first-time wallet_requestPermissions uses one dialog that identifies the address', async () => {
@@ -2321,7 +2342,7 @@ describe('background eth_accounts', () => {
 			setUseSignersAddressAsActiveAddress,
 			getPendingAccessRequests,
 			resolveInterceptorAccess,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
@@ -2387,7 +2408,7 @@ describe('background eth_accounts', () => {
 			}],
 			invoker: websiteOrigin,
 		}])
-		const access = (await getSettings()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
+		const access = (await requireSettingsWithReadableNetwork()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
 		assert.equal(access?.access, true)
 		assert.deepEqual(access?.addressAccess, [{ address: account, access: true }])
 	})
@@ -2402,7 +2423,7 @@ describe('background eth_accounts', () => {
 			setUseSignersAddressAsActiveAddress,
 			updateWebsiteAccess,
 			getPendingAccessRequests,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			resolveInterceptorAccess,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
@@ -2448,7 +2469,7 @@ describe('background eth_accounts', () => {
 				website,
 				request,
 				undefined,
-				await getSettings(),
+				await requireSettingsWithReadableNetwork(),
 				undefined,
 				noopPublishRpcConnectionStatus,
 			),
@@ -2478,7 +2499,7 @@ describe('background eth_accounts', () => {
 			}],
 			invoker: websiteOrigin,
 		}])
-		assert.deepEqual((await getSettings()).websiteAccess[0]?.addressAccess, [{ address: account, access: true }])
+		assert.deepEqual((await requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, [{ address: account, access: true }])
 	})
 
 	test('delivers accountsChanged before an approved active-address switch resolves', async () => {
@@ -2513,13 +2534,13 @@ describe('background eth_accounts', () => {
 		assert.deepEqual(messages.find((message) => message.method === 'accountsChanged')?.result, ['0x2222222222222222222222222222222222222222'])
 	})
 
-	test('advertises the signer account when switching from a Safe to the MetaMask address', async () => {
+	test('advertises the signer account when switching from a Gnosis Safe to the MetaMask address', async () => {
 		installLegacyBackgroundBrowserMock()
 		const {
 			changeActiveAddress,
 			changeSimulationMode,
 			getActiveAddress,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			handleInterceptedRequest,
 			saveCurrentTabId,
 			setUseSignersAddressAsActiveAddress,
@@ -2537,7 +2558,7 @@ describe('background eth_accounts', () => {
 		await setUseSignersAddressAsActiveAddress(false)
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Treasury Safe',
+			name: 'Treasury Gnosis Safe',
 			address: safeAddress,
 			chainId: 1n,
 			entrySource: 'User',
@@ -2585,13 +2606,13 @@ describe('background eth_accounts', () => {
 		const accountChanges = messages.filter((message) => message.method === 'accountsChanged')
 		assert.equal(accountChanges.length > 0, true)
 		assert.deepEqual(accountChanges.at(-1)?.result, [addressString(signerAddress)])
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 		assert.equal(settings.activeSimulationAddress, safeAddress)
 		assert.equal(settings.activeSigningSafeAddress, undefined)
 		assert.equal((await getActiveAddress(settings, socket.tabId))?.address, signerAddress)
 	})
 
-	test('clears dapp accounts and finishes opening access approval when the active address is unapproved', async () => {
+	test('clears dapp accounts before deferred access approval opens for an unapproved address', async () => {
 		installLegacyBackgroundBrowserMock()
 		const {
 			changeActiveAddressAndChain,
@@ -2631,6 +2652,7 @@ describe('background eth_accounts', () => {
 		assert.deepEqual(messages.map((message) => message.method), ['accountsChanged', 'disconnect'])
 		assert.deepEqual(messages[0]?.result, [])
 		assert.equal(websiteTabConnections.get(socket.tabId)?.connections[connectionKey]?.approved, false)
+		await waitForBackgroundTasks()
 		const pendingRequest = (await getPendingAccessRequests()).find((request) => request.requestAccessToAddress?.address === nextAccount)
 		if (pendingRequest === undefined) throw new Error('Missing address access request')
 		assert.equal(pendingRequest.requestAccessToAddress?.address, nextAccount)
@@ -2650,7 +2672,7 @@ describe('background eth_accounts', () => {
 
 	test('wallet_revokePermissions clears website account access and keeps the website entry', async () => {
 		installLegacyBackgroundBrowserMock()
-		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess, getSettings } = await loadModules()
+		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess, requireSettingsWithReadableNetwork } = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
 		const account = 0x1111111111111111111111111111111111111111n
@@ -2681,16 +2703,52 @@ describe('background eth_accounts', () => {
 		const revokeReplies = messages.filter((message) => message.method === 'wallet_revokePermissions' && message.requestId === 10)
 		assert.equal(revokeReplies.at(-1)?.result, null)
 		assert.equal(websiteTabConnections.get(socket.tabId)?.connections[connectionKey]?.approved, false)
-		const access = (await getSettings()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
+		const access = (await requireSettingsWithReadableNetwork()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
 		assert.notEqual(access, undefined)
 		assert.equal(access?.website.websiteOrigin, websiteOrigin)
 		assert.equal(access?.access, undefined)
 		assert.equal(access?.addressAccess, undefined)
 	})
 
+	test('wallet_revokePermissions clears its live approval if the post-write settings read fails', async () => {
+		const { setStorageHooks } = installLegacyBackgroundBrowserMock()
+		const modules = await loadModules()
+		const websiteOrigin = 'https://revocation-failure.test'
+		const website = { websiteOrigin }
+		const account = 0x1111111111111111111111111111111111111111n
+		await modules.changeSimulationMode({ simulationMode: true, activeSimulationAddress: account })
+		await modules.setUseSignersAddressAsActiveAddress(false)
+		await modules.updateWebsiteAccess(() => [websiteOrigin, 'https://unrelated.test'].map((websiteOrigin) => ({ website: { websiteOrigin }, access: true, addressAccess: [{ address: account, access: true }] })))
+		const socket = { tabId: 1, connectionName: 0n }
+		const { port, messages } = createPort(socket.tabId)
+		const key = modules.websiteSocketToString(socket)
+		const otherSocket = { tabId: 2, connectionName: 0n }
+		const connections = new Map([
+			[1, { ...confirmedSignerOwnership(socket), connections: { [key]: { port, socket, websiteOrigin, approved: true, wantsToConnect: true } } }],
+			[2, { connections: { [modules.websiteSocketToString(otherSocket)]: { port: createPort(2).port, socket: otherSocket, websiteOrigin: 'https://unrelated.test', approved: true, wantsToConnect: true } } }],
+		])
+		const readFailure = new Error('settings read after revocation failed')
+		let committed = false
+		setStorageHooks({
+			afterSet: async (items) => { if ('websiteAccess' in items) committed = true },
+			afterGet: async (keys) => { if (committed && Array.isArray(keys) && keys.includes('openedPageV2')) throw readFailure },
+		})
+		try {
+			await withSilencedConsole(async () => {
+				await assert.rejects(modules.handleInterceptedRequest(port, websiteOrigin, website, createEthereumWithGetBlockCounter({ count: 0 }).simulationServicesOwner, socket, { interceptorRequest: true, usingInterceptorWithoutSigner: false, uniqueRequestIdentifier: { requestId: 10, requestSocket: socket }, method: 'wallet_revokePermissions', params: [{ eth_accounts: {} }] }, connections, noopPublishRpcConnectionStatus), (error) => error === readFailure)
+				await waitForBackgroundTasks()
+			})
+			assert.equal(committed, true)
+			assert.equal(connections.get(1)?.connections[key]?.approved, false)
+			assert.equal(Object.values(connections.get(2)?.connections ?? {})[0]?.approved, true)
+			assert.equal(messages.some((message) => message.method === 'wallet_revokePermissions' && message.result === null), false)
+		} finally { setStorageHooks({}) }
+	})
+
+
 	test('wallet_revokePermissions succeeds when the website is already unauthorized', async () => {
 		installLegacyBackgroundBrowserMock()
-		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess, getSettings, getPendingAccessRequests } = await loadModules()
+		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess, requireSettingsWithReadableNetwork, getPendingAccessRequests } = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
 		const account = 0x1111111111111111111111111111111111111111n
@@ -2716,7 +2774,7 @@ describe('background eth_accounts', () => {
 
 		const revokeReplies = messages.filter((message) => message.method === 'wallet_revokePermissions' && message.requestId === 11)
 		assert.equal(revokeReplies.at(-1)?.result, null)
-		const access = (await getSettings()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
+		const access = (await requireSettingsWithReadableNetwork()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
 		assert.notEqual(access, undefined)
 		assert.equal(access?.website.websiteOrigin, websiteOrigin)
 		assert.equal(access?.access, false)
@@ -2735,7 +2793,7 @@ describe('background eth_accounts', () => {
 
 	test('wallet_revokePermissions succeeds when the Interceptor is disabled for the website', async () => {
 		installLegacyBackgroundBrowserMock()
-		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess, getSettings } = await loadModules()
+		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess, requireSettingsWithReadableNetwork } = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
 		const account = 0x1111111111111111111111111111111111111111n
@@ -2761,7 +2819,7 @@ describe('background eth_accounts', () => {
 
 		const revokeReplies = messages.filter((message) => message.method === 'wallet_revokePermissions' && message.requestId === 12)
 		assert.equal(revokeReplies.at(-1)?.result, null)
-		const access = (await getSettings()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
+		const access = (await requireSettingsWithReadableNetwork()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
 		assert.notEqual(access, undefined)
 		assert.equal(access?.website.websiteOrigin, websiteOrigin)
 		assert.equal(access?.access, undefined)
@@ -2771,7 +2829,7 @@ describe('background eth_accounts', () => {
 
 	test('wallet_revokePermissions causes later account requests to prompt again instead of auto-denying', async () => {
 		installLegacyBackgroundBrowserMock()
-		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess, getPendingAccessRequests, updateWebsiteApprovalAccesses, getSettings } = await loadModules()
+		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess, getPendingAccessRequests, updateWebsiteApprovalAccesses, requireSettingsWithReadableNetwork } = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
 		const account = 0x1111111111111111111111111111111111111111n
@@ -2797,7 +2855,7 @@ describe('background eth_accounts', () => {
 
 		assert.equal(websiteTabConnections.get(socket.tabId)?.connections[connectionKey]?.approved, false)
 		assert.equal(websiteTabConnections.get(socket.tabId)?.connections[connectionKey]?.wantsToConnect, false)
-		await updateWebsiteApprovalAccesses(simulationServicesOwner, websiteTabConnections, await getSettings(), true)
+		await updateWebsiteApprovalAccesses(simulationServicesOwner, websiteTabConnections, await requireSettingsWithReadableNetwork(), true)
 		assert.equal((await getPendingAccessRequests()).length, 0)
 
 		await handleInterceptedRequest(port, websiteOrigin, website, simulationServicesOwner, socket, {
@@ -2814,7 +2872,7 @@ describe('background eth_accounts', () => {
 
 	test('wallet_revokePermissions rejects unsupported permission params without revoking access', async () => {
 		installLegacyBackgroundBrowserMock()
-		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess, getSettings } = await loadModules()
+		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess, requireSettingsWithReadableNetwork } = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
 		const account = 0x1111111111111111111111111111111111111111n
@@ -2829,14 +2887,14 @@ describe('background eth_accounts', () => {
 			[connectionKey]: { port, socket, websiteOrigin, approved: true, wantsToConnect: true },
 		} }]])
 		const { ethereum, tokenPriceService, simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
-		const unsupportedParams: unknown[] = [
-			[],
-			[{ wallet_switchEthereumChain: {} }],
-			[{ wallet_snap: {} }],
-			[{ eth_accounts: {}, wallet_snap: {} }],
-			[{ eth_accounts: { foo: 1 } }],
+		const unsupportedParams: [unknown[], string][] = [
+			[[], 'Invalid wallet_revokePermissions parameters.'],
+			[[{ wallet_switchEthereumChain: {} }], 'Invalid wallet_revokePermissions parameters.'],
+			[[{ wallet_snap: {} }], 'Invalid wallet_revokePermissions parameters.'],
+			[[{ eth_accounts: {}, wallet_snap: {} }], 'Invalid wallet_revokePermissions parameters.'],
+			[[{ eth_accounts: { foo: 1 } }], 'Invalid wallet_revokePermissions parameters.'],
 		]
-		for (const [index, params] of unsupportedParams.entries()) {
+		for (const [index, [params, expectedMessage]] of unsupportedParams.entries()) {
 			const requestId = 13 + index
 			await handleInterceptedRequest(port, websiteOrigin, website, simulationServicesOwner, socket, {
 				interceptorRequest: true,
@@ -2847,9 +2905,9 @@ describe('background eth_accounts', () => {
 			}, websiteTabConnections, noopPublishRpcConnectionStatus)
 
 			const revokeReplies = messages.filter((message) => message.method === 'wallet_revokePermissions' && message.requestId === requestId)
-			assert.equal(revokeReplies.at(-1)?.error?.code, -32700)
+			assert.deepEqual(revokeReplies.at(-1)?.error, { code: -32602, message: expectedMessage })
 			assert.equal(websiteTabConnections.get(socket.tabId)?.connections[connectionKey]?.approved, true)
-			const access = (await getSettings()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
+			const access = (await requireSettingsWithReadableNetwork()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
 			assert.equal(access?.access, true)
 			assert.deepEqual(access?.addressAccess, [{ address: account, access: true }])
 		}
@@ -2872,7 +2930,7 @@ describe('background eth_accounts', () => {
 		const {
 			changeSimulationMode,
 			enableSimulationMode,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			saveCurrentTabId,
 			setUseSignersAddressAsActiveAddress,
 			updateTabState,
@@ -2895,7 +2953,7 @@ describe('background eth_accounts', () => {
 			method: 'popup_enableSimulationMode',
 			data: false,
 		})
-		const signingSettings = await getSettings()
+		const signingSettings = await requireSettingsWithReadableNetwork()
 		assert.equal(signingSettings.simulationMode, false)
 		assert.equal(signingSettings.activeSimulationAddress, simulationAddress)
 		assert.equal(signingSettings.activeSigningSafeAddress, undefined)
@@ -2905,19 +2963,19 @@ describe('background eth_accounts', () => {
 			data: true,
 		})
 
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 		assert.equal(settings.simulationMode, true)
 		assert.equal(settings.activeSimulationAddress, simulationAddress)
 		assert.equal(settings.useSignersAddressAsActiveAddress, false)
 	})
 
-	test('restores the simulation signer after selecting a Safe in signing mode', async () => {
+	test('restores the simulation signer after selecting a Gnosis Safe in signing mode', async () => {
 		installLegacyBackgroundBrowserMock()
 		const {
 			changeActiveAddress,
 			changeSimulationMode,
 			enableSimulationMode,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			saveCurrentTabId,
 			setUseSignersAddressAsActiveAddress,
 			updateTabState,
@@ -2930,7 +2988,7 @@ describe('background eth_accounts', () => {
 		await setUseSignersAddressAsActiveAddress(true, signerAddress)
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Signer-owned Safe',
+			name: 'Signer-owned Gnosis Safe',
 			address: safeAddress,
 			chainId: 1n,
 			entrySource: 'User',
@@ -2954,7 +3012,7 @@ describe('background eth_accounts', () => {
 			method: 'popup_changeActiveAddress',
 			data: { activeAddress: safeAddress, simulationMode: false },
 		})
-		let settings = await getSettings()
+		let settings = await requireSettingsWithReadableNetwork()
 		assert.equal(settings.activeSigningSafeAddress, safeAddress)
 		assert.equal(settings.activeSimulationAddress, signerAddress)
 
@@ -2962,18 +3020,18 @@ describe('background eth_accounts', () => {
 			method: 'popup_enableSimulationMode',
 			data: true,
 		}, { passiveReplyTimeoutMs: 10 })
-		settings = await getSettings()
+		settings = await requireSettingsWithReadableNetwork()
 		assert.equal(settings.activeSimulationAddress, signerAddress)
 		assert.equal(settings.activeSigningSafeAddress, safeAddress)
 	})
 
-	test('keeps simulation and Safe signing addresses independent across mode switches', async () => {
+	test('keeps simulation and Gnosis Safe signing addresses independent across mode switches', async () => {
 		installLegacyBackgroundBrowserMock()
 		const {
 			changeSimulationMode,
 			enableSimulationMode,
 			getActiveAddress,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			getTabState,
 			saveCurrentTabId,
 			setUseSignersAddressAsActiveAddress,
@@ -2992,7 +3050,7 @@ describe('background eth_accounts', () => {
 		await setUseSignersAddressAsActiveAddress(false)
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Treasury Safe',
+			name: 'Treasury Gnosis Safe',
 			address: safeAddress,
 			chainId: 1n,
 			entrySource: 'User',
@@ -3019,7 +3077,7 @@ describe('background eth_accounts', () => {
 			data: false,
 		}, { passiveReplyTimeoutMs: 10 })
 
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 		assert.equal(settings.simulationMode, false)
 		assert.equal(settings.activeSimulationAddress, simulationAddress)
 		assert.equal(settings.activeSigningSafeAddress, undefined)
@@ -3034,7 +3092,7 @@ describe('background eth_accounts', () => {
 			data: false,
 		}, { passiveReplyTimeoutMs: 10 })
 
-		const ownedSafeSettings = await getSettings()
+		const ownedSafeSettings = await requireSettingsWithReadableNetwork()
 		assert.equal(ownedSafeSettings.simulationMode, false)
 		assert.equal(ownedSafeSettings.activeSimulationAddress, simulationAddress)
 		assert.equal(ownedSafeSettings.activeSigningSafeAddress, safeAddress)
@@ -3044,14 +3102,14 @@ describe('background eth_accounts', () => {
 			method: 'popup_enableSimulationMode',
 			data: true,
 		})
-		const restoredSimulationSettings = await getSettings()
+		const restoredSimulationSettings = await requireSettingsWithReadableNetwork()
 		assert.equal(restoredSimulationSettings.activeSimulationAddress, simulationAddress)
 		assert.equal(restoredSimulationSettings.activeSigningSafeAddress, safeAddress)
 		await enableSimulationMode(simulationServicesOwner, websiteTabConnections, {
 			method: 'popup_enableSimulationMode',
 			data: false,
 		})
-		assert.equal((await getActiveAddress(await getSettings(), socket.tabId))?.address, safeAddress)
+		assert.equal((await getActiveAddress(await requireSettingsWithReadableNetwork(), socket.tabId))?.address, safeAddress)
 
 		await updateTabState(socket.tabId, (previousState) => ({ ...previousState, signerAccounts: [], activeSigningAddress: undefined }))
 		await changeSimulationMode({ simulationMode: true, activeSimulationAddress: simulationAddress, activeSigningAddress: undefined })
@@ -3061,7 +3119,7 @@ describe('background eth_accounts', () => {
 			data: false,
 		})
 
-		const noSignerSettings = await getSettings()
+		const noSignerSettings = await requireSettingsWithReadableNetwork()
 		assert.equal(noSignerSettings.simulationMode, false)
 		assert.equal(noSignerSettings.activeSimulationAddress, simulationAddress)
 		assert.equal((await getTabState(socket.tabId)).activeSigningAddress, undefined)
@@ -3115,13 +3173,13 @@ describe('background eth_accounts', () => {
 		assert.deepEqual((await getTabState(socket.tabId)).signerAccounts, [signerAddress])
 	})
 
-	test('switching a Safe to signing mode refreshes only the current signer tab', async () => {
+	test('switching a Gnosis Safe to signing mode refreshes only the current signer tab', async () => {
 		installLegacyBackgroundBrowserMock()
 		const {
 			changeSimulationMode,
 			enableSimulationMode,
 			getActiveAddress,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			getSigningAddressPreferences,
 			handleInterceptedRequest,
 			saveCurrentTabId,
@@ -3141,7 +3199,7 @@ describe('background eth_accounts', () => {
 		await setUseSignersAddressAsActiveAddress(false)
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Treasury Safe',
+			name: 'Treasury Gnosis Safe',
 			address: safeAddress,
 			chainId: 1n,
 			entrySource: 'User',
@@ -3190,7 +3248,7 @@ describe('background eth_accounts', () => {
 		})
 		await accountReply
 
-		const signingSettings = await getSettings()
+		const signingSettings = await requireSettingsWithReadableNetwork()
 		assert.equal(signingSettings.simulationMode, false)
 		assert.equal((await getActiveAddress(signingSettings, currentSocket.tabId))?.address, safeAddress)
 		assert.deepEqual(await getSigningAddressPreferences(), [{
@@ -3203,20 +3261,73 @@ describe('background eth_accounts', () => {
 		assert.equal(unrelatedMessages.some((message) => message.method === 'request_signer_to_eth_accounts'), false)
 	})
 
+	test('settles a provider request during unreadable RPC settings and accepts later requests on the same port', async () => await withSilencedConsole(async () => {
+		installLegacyBackgroundBrowserMock()
+		const { requireSettingsWithReadableNetwork, handleInterceptedRequest, websiteSocketToString } = await loadModules()
+		const { RPC_CONFIGURATION_UNAVAILABLE_MESSAGE } = await import('../../app/ts/utils/rpcConfigurationError.js')
+		const { METAMASK_ERROR_PROVIDER_DISCONNECTED } = await import('../../app/ts/utils/constants.js')
+		await requireSettingsWithReadableNetwork()
+		const stored = await browser.storage.local.get('activeRpcNetwork')
+		await browser.storage.local.set({ activeRpcNetwork: 'corrupt' })
+
+		const socket = { tabId: 1, connectionName: 0n }
+		const { port, messages } = createPort(socket.tabId)
+		const websiteOrigin = 'https://rpc-unavailable.test'
+		const website = { websiteOrigin, icon: undefined, title: undefined }
+		const connections: WebsiteTabConnections = new Map([[socket.tabId, { connections: {
+			[websiteSocketToString(socket)]: { port, socket, websiteOrigin, approved: false, wantsToConnect: false },
+		} }]])
+		const { simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
+		const requestChainId = async (requestId: number) => await handleInterceptedRequest(port, websiteOrigin, website, simulationServicesOwner, socket, {
+			interceptorRequest: true,
+			usingInterceptorWithoutSigner: false,
+			uniqueRequestIdentifier: { requestId, requestSocket: socket },
+			method: 'eth_chainId',
+			params: [],
+		}, connections, noopPublishRpcConnectionStatus)
+
+		await requestChainId(1)
+		assert.equal(messages[0]?.requestId, 1)
+		assert.equal(messages[0]?.bridgeRequestSettled, true)
+		assert.deepEqual(messages[0]?.error, { code: METAMASK_ERROR_PROVIDER_DISCONNECTED, message: RPC_CONFIGURATION_UNAVAILABLE_MESSAGE })
+
+		await browser.storage.local.set(stored)
+		await requestChainId(2)
+		assert.equal(messages[1]?.requestId, 2)
+		assert.equal(messages[1]?.bridgeRequestSettled, true)
+		assert.equal(messages[1]?.result, '0x1')
+	}))
+
+	test('verifyAccess cannot grant from a previously readable snapshot after RPC configuration becomes unusable', async () => {
+		installLegacyBackgroundBrowserMock()
+		const { requireSettingsWithReadableNetwork, updateWebsiteAccess, verifyAccess, websiteSocketToString } = await loadModules()
+		const websiteOrigin = 'https://stale-grant.test'
+		await updateWebsiteAccess(() => [{ website: { websiteOrigin }, access: true }])
+		const settings = await requireSettingsWithReadableNetwork()
+		await browser.storage.local.set({ rpcEntries: [] })
+		const socket = { tabId: 1, connectionName: 0n }
+		const { port, messages } = createPort(socket.tabId)
+		const connection = { port, socket, websiteOrigin, approved: false, wantsToConnect: true }
+		const connections: WebsiteTabConnections = new Map([[socket.tabId, { connections: { [websiteSocketToString(socket)]: connection } }]])
+		assert.equal(await verifyAccess(connections, socket, true, websiteOrigin, undefined, settings), 'noAccess')
+		assert.equal(connection.approved, false)
+		assert.deepEqual(messages, [])
+	})
+
 	test('verifyAccess requires an address decision despite website approval', async () => {
 		installLegacyBackgroundBrowserMock()
-		const { getSettings, updateWebsiteAccess, verifyAccess } = await loadModules()
+		const { requireSettingsWithReadableNetwork, updateWebsiteAccess, verifyAccess } = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
 		const address = { address: 0x1111111111111111111111111111111111111111n, askForAddressAccess: true, type: 'contact', name: 'Test Address' } as const
 		const socket = { tabId: 1, connectionName: 0n }
 		const websiteTabConnections: WebsiteTabConnections = new Map()
 		await updateWebsiteAccess(() => [{ website, access: true, addressAccess: [] }])
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 
-		assert.equal(verifyAccess(websiteTabConnections, socket, true, websiteOrigin, address, settings), 'askAccess')
+		assert.equal(await verifyAccess(websiteTabConnections, socket, true, websiteOrigin, address, settings), 'askAccess')
 
 		await updateWebsiteAccess(() => [{ website, access: true, addressAccess: [{ address: address.address, access: false }] }])
-		assert.equal(verifyAccess(websiteTabConnections, socket, true, websiteOrigin, address, await getSettings()), 'noAccess')
+		assert.equal(await verifyAccess(websiteTabConnections, socket, true, websiteOrigin, address, await requireSettingsWithReadableNetwork()), 'noAccess')
 	})
 })

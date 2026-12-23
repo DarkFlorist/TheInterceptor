@@ -1,14 +1,16 @@
+import { waitForBackgroundTasks } from './backgroundTasksTestHarness.js'
 import { createTestSimulationServicesOwner } from './backgroundEthAccountsTestHarness.js'
 import * as assert from 'assert'
 import * as funtypes from 'funtypes'
 import type { CompleteVisualizedSimulation } from '../../app/ts/types/visualizer-types.js'
-import { CompleteVisualizedSimulation as CompleteVisualizedSimulationCodec, toResolvedSimulationState } from '../../app/ts/types/visualizer-types.js'
+import { CompleteVisualizedSimulation as CompleteVisualizedSimulationCodec, toPopupVisualisation, toResolvedSimulationState } from '../../app/ts/types/visualizer-types.js'
 import { serialize } from '../../app/ts/types/wire-types.js'
 import type { RpcNetwork } from '../../app/ts/types/rpc.js'
-import { createSafeTx } from '../../app/ts/safe/safeCore.js'
+import { MessageToPopup } from '../../app/ts/types/interceptor-messages.js'
+import { createGnosisSafeTx } from '../../app/ts/gnosisSafe/gnosisSafeCore.js'
 import { mockSignTransaction } from '../../app/ts/simulation/services/SimulationModeEthereumClientService.js'
 import type { PreSimulationTransaction } from '../../app/ts/types/visualizer-types.js'
-import { describe, test } from 'bun:test'
+import { afterEach, describe, test } from 'bun:test'
 
 type RuntimeMessage = {
 	method?: string
@@ -198,7 +200,7 @@ async function loadModules() {
 		...walletSwitch,
 		...popupMessageRouting,
 		updateTransactionState: storageVariables.updateTransactionState,
-		getSafeTransactionStacks: storageVariables.getSafeTransactionStacks,
+		getGnosisSafeTransactionStacks: storageVariables.getGnosisSafeTransactionStacks,
 		...simulationUpdating,
 		...simulationMode,
 		...defaults,
@@ -298,16 +300,16 @@ function getSimulationStateChangedMessages(messages: RuntimeMessage[]) {
 	return messages.filter((message) => message.method === 'popup_simulation_state_changed')
 }
 
-function getExpectedPopupSimulationChangedMessage(popupVisualisation: CompleteVisualizedSimulation) {
+function getExpectedPopupSimulationChangedMessage(popupVisualisation: Parameters<typeof toPopupVisualisation>[0]) {
 	return serialize(PopupSimulationChangedMessage, {
 		role: 'all',
 		method: 'popup_simulation_state_changed',
-		data: { visualizedSimulatorState: popupVisualisation },
+		data: { visualizedSimulatorState: toPopupVisualisation(popupVisualisation) },
 	} as const)
 }
 
 function assertDefinedEmptyPopupVisualisation(
-	popupVisualisation: CompleteVisualizedSimulation,
+	popupVisualisation: Pick<CompleteVisualizedSimulation, 'simulationUpdatingState' | 'simulationResultState' | 'simulationState' | 'visualizedSimulationState'>,
 	_defaultBlockManipulation: TestModules['DEFAULT_BLOCK_MANIPULATION'],
 ) {
 	assert.equal(popupVisualisation.simulationUpdatingState, 'done')
@@ -330,7 +332,7 @@ const {
 	defaultRpcs,
 	resetSimulationStateFromConfig,
 	updateTransactionState,
-	getSafeTransactionStacks,
+	getGnosisSafeTransactionStacks,
 	DEFAULT_BLOCK_MANIPULATION,
 } = await modulesPromise
 
@@ -359,7 +361,7 @@ function createResetTestTransaction(transactionIdentifier: bigint, requiredChain
 		value: 0n,
 		input: new Uint8Array(),
 	}
-	const safeTx = safeAddress === undefined ? undefined : createSafeTx(requiredChainId, safeAddress, transaction, transactionIdentifier)
+	const safeTx = safeAddress === undefined ? undefined : createGnosisSafeTx(requiredChainId, safeAddress, transaction, transactionIdentifier)
 	return {
 		signedTransaction: mockSignTransaction({
 			type: '1559',
@@ -374,7 +376,7 @@ function createResetTestTransaction(transactionIdentifier: bigint, requiredChain
 		created: new Date('2024-01-01T00:00:00.000Z'),
 		originalRequestParameters: { method: 'eth_sendTransaction', params: [transaction] },
 		transactionIdentifier,
-		simulationOptions: { requiredChainId, simulateWithZeroBaseFee: safeAddress !== undefined },
+		simulationOptions: { requiredChainId },
 		...(safeTx === undefined ? {} : {
 			safeTransaction: {
 				safeTx,
@@ -391,6 +393,8 @@ function createResetTestTransaction(transactionIdentifier: bigint, requiredChain
 const stalePopupVisualisation = buildStalePopupVisualisationState(rpcNetwork, DEFAULT_BLOCK_MANIPULATION)
 const fakeEthereum = createFakeEthereum(rpcNetwork) as never as Parameters<typeof updatePopupVisualisationIfNeeded>[0]
 const fakeTokenPriceService = {} as never as Parameters<typeof updatePopupVisualisationIfNeeded>[1]
+
+afterEach(waitForBackgroundTasks)
 
 describe('popup clear reset', () => {
 	for (const captured of [false, true]) test(`signer-only snapshots publish passthrough without reading the previous provider (captured=${ captured })`, async () => {
@@ -420,7 +424,7 @@ describe('popup clear reset', () => {
 
 	for (const nextSimulationMode of [true, false]) test(`capture keeps the original rich address and stack mode during a settings change (nextSimulationMode=${ nextSimulationMode })`, async () => {
 		browserMock.reset()
-		await browserStorageLocalSet({ activeRpcNetwork: rpcNetwork, independentActiveSimulationAddress: activeAddress, simulationMode: true, makeCurrentAddressRich: true, interceptorTransactionStack: { operations: [] } })
+		await browserStorageLocalSet({ activeRpcNetwork: rpcNetwork, rpcEntries: [rpcNetwork], independentActiveSimulationAddress: activeAddress, simulationMode: true, makeCurrentAddressRich: true, interceptorTransactionStack: { operations: [] } })
 		const { captureSimulationSnapshot } = await import('../../app/ts/background/simulationUpdating.js')
 		const originalGet = browser.storage.local.get
 		let changed = false
@@ -442,10 +446,104 @@ describe('popup clear reset', () => {
 		} finally { browser.storage.local.get = originalGet }
 	})
 
+	test.each(['scheduled', 'direct consumer'] as const)('a later UI edit invalidates an in-flight %s RPC refresh', async entryPoint => {
+		browserMock.reset()
+		await browserStorageLocalSet({ activeRpcNetwork: rpcNetwork, independentActiveSimulationAddress: activeAddress, simulationMode: true, makeCurrentAddressRich: false, popupVisualisation: stalePopupVisualisation, interceptorTransactionStack: { operations: [] } })
+		const { startPopupSimulationRefreshInBackground } = await import('../../app/ts/background/popupSimulationRefreshQueue.js')
+		const { createDeferredSignal } = await import('./backgroundEthAccountsTestHarness.js')
+		const modules = await modulesPromise
+		const entered = createDeferredSignal()
+		const release = createDeferredSignal()
+		const originalGetBlock = fakeEthereum.getBlock
+		let held = false
+		fakeEthereum.getBlock = async (...args) => {
+			if (!held) { held = true; entered.resolve(); await release.promise }
+			return await originalGetBlock(...args)
+		}
+		const nextTime = { type: 'AddToTimestamp', deltaToAdd: 600n, deltaUnit: 'Seconds' } as const
+		let directRefresh: Promise<unknown> | undefined
+		try {
+			if (entryPoint === 'scheduled') await startPopupSimulationRefreshInBackground({ ethereum: fakeEthereum, tokenPriceService: fakeTokenPriceService })
+			else directRefresh = (await import('../../app/ts/background/popupVisualisationUpdater.js')).refreshPopupVisualisationForOpenConsumer(fakeEthereum, fakeTokenPriceService)
+			await entered.promise
+			await modules.setPreSimulationBlockTimeManipulation(nextTime)
+			await startPopupSimulationRefreshInBackground({ ethereum: fakeEthereum, tokenPriceService: fakeTokenPriceService })
+			release.resolve()
+			await directRefresh
+			await waitForBackgroundTasks()
+			const publications = getSimulationStateChangedMessages(browserMock.sentMessages).flatMap(message => {
+				const parsed = PopupSimulationChangedMessage.safeParse(message)
+				return parsed.success ? [parsed.value.data.visualizedSimulatorState] : []
+			})
+			const completed = publications.filter(state => state.simulationUpdatingState === 'done')
+			assert.equal(completed.length, 1)
+			const final = completed[0]
+			assert.ok(final?.simulationState.kind === 'simulated')
+			assert.equal(final.simulationUpdatingState, 'done')
+			assert.deepEqual(await modules.getPreSimulationBlockTimeManipulation(), nextTime)
+		} finally {
+			release.resolve()
+			await directRefresh
+			await waitForBackgroundTasks()
+			fakeEthereum.getBlock = originalGetBlock
+		}
+	})
+
+	test('a UI edit retires an explicit refresh paused before execution', async () => {
+		browserMock.reset()
+		await browserStorageLocalSet({ activeRpcNetwork: rpcNetwork, independentActiveSimulationAddress: activeAddress, simulationMode: true, makeCurrentAddressRich: false, popupVisualisation: stalePopupVisualisation, interceptorTransactionStack: { operations: [] } })
+		const { runPopupSimulationRefresh, startPopupSimulationRefreshInBackground } = await import('../../app/ts/background/popupSimulationRefreshQueue.js')
+		const { createDeferredSignal } = await import('./backgroundEthAccountsTestHarness.js')
+		const entered = createDeferredSignal()
+		const release = createDeferredSignal()
+		const originalSend = browser.runtime.sendMessage
+		let held = false
+		browser.runtime.sendMessage = async message => {
+			if (typeof message === 'object' && message !== null && 'method' in message && message.method === 'popup_isSimulationVisualizerOpen' && !held) {
+				held = true
+				entered.resolve()
+				await release.promise
+			}
+			return await originalSend(message)
+		}
+		const explicit = runPopupSimulationRefresh({ ethereum: fakeEthereum, tokenPriceService: fakeTokenPriceService, invalidateOldState: true })
+		try {
+			await entered.promise
+			await (await modulesPromise).setPreSimulationBlockTimeManipulation({ type: 'AddToTimestamp', deltaToAdd: 600n, deltaUnit: 'Seconds' })
+			await startPopupSimulationRefreshInBackground({ ethereum: fakeEthereum, tokenPriceService: fakeTokenPriceService })
+			release.resolve()
+			await explicit
+			await waitForBackgroundTasks()
+			const completed = getSimulationStateChangedMessages(browserMock.sentMessages).filter(message => {
+				const parsed = PopupSimulationChangedMessage.safeParse(message)
+				return parsed.success && parsed.value.data.visualizedSimulatorState.simulationUpdatingState === 'done'
+			})
+			assert.equal(completed.length, 1, 'Only the current UI snapshot may complete')
+		} finally {
+			release.resolve()
+			await explicit
+			await waitForBackgroundTasks()
+			browser.runtime.sendMessage = originalSend
+		}
+	})
+
+	test('default UI invalidation completes even when the cached simulation input matches', async () => {
+		browserMock.reset()
+		await browserStorageLocalSet({ activeRpcNetwork: rpcNetwork, independentActiveSimulationAddress: activeAddress, simulationMode: true, makeCurrentAddressRich: false, interceptorTransactionStack: { operations: [] } })
+		await updatePopupVisualisationIfNeeded(fakeEthereum, fakeTokenPriceService)
+		const { startPopupSimulationRefreshInBackground } = await import('../../app/ts/background/popupSimulationRefreshQueue.js')
+		await startPopupSimulationRefreshInBackground({ ethereum: fakeEthereum, tokenPriceService: fakeTokenPriceService })
+		await waitForBackgroundTasks()
+		const result = (await browserStorageLocalGet('popupVisualisation')).popupVisualisation
+		assert.ok(result)
+		assert.equal(result.simulationUpdatingState, 'done')
+		assert.equal(result.simulationResultState, 'done')
+	})
+
 	test('complete visualization requests do not join a held interactive queue entry', async () => {
 		browserMock.reset()
 		await browserStorageLocalSet({ activeRpcNetwork: rpcNetwork, independentActiveSimulationAddress: activeAddress, popupVisualisation: stalePopupVisualisation, interceptorTransactionStack: { operations: [] } })
-		const { queuePopupSimulationRefresh } = await import('../../app/ts/background/popupSimulationRefreshQueue.js')
+		const { runPopupSimulationRefresh } = await import('../../app/ts/background/popupSimulationRefreshQueue.js')
 		const { requestCompleteVisualizedSimulation } = await import('../../app/ts/background/popupMessageHandlers.js')
 		const { Future } = await import('../../app/ts/utils/future.js')
 		const started = new Future<void>()
@@ -460,7 +558,7 @@ describe('popup clear reset', () => {
 			}
 			return await originalSend(message)
 		}
-		const queued = queuePopupSimulationRefresh({ ethereum: fakeEthereum, tokenPriceService: fakeTokenPriceService, invalidateOldState: true })
+		const queued = runPopupSimulationRefresh({ ethereum: fakeEthereum, tokenPriceService: fakeTokenPriceService, invalidateOldState: true })
 		let timeout: ReturnType<typeof setTimeout> | undefined
 		try {
 			await started
@@ -597,7 +695,7 @@ describe('popup clear reset', () => {
 		assert.deepEqual(changedMessages.at(-1), getExpectedPopupSimulationChangedMessage(popupVisualisation))
 	})
 
-	test('clears simulation-mode operations while preserving Safe stacks', async () => {
+	test('clears simulation-mode operations while preserving Gnosis Safe stacks', async () => {
 		browserMock.reset()
 		await updateTransactionState(() => ({
 			interceptorTransactionStack: { operations: [{ type: 'TimeManipulation', blockTimeManipulation: DEFAULT_BLOCK_MANIPULATION }] },
@@ -616,11 +714,12 @@ describe('popup clear reset', () => {
 		})
 
 		await resetSimulationStateFromConfig(createTestSimulationServicesOwner({ ethereum: fakeEthereum, tokenPriceService: fakeTokenPriceService }))
+		await waitForBackgroundTasks()
 
 		const interceptorTransactionStack = (await browserStorageLocalGet('interceptorTransactionStack')).interceptorTransactionStack
 		const popupVisualisation = (await browserStorageLocalGet('popupVisualisation')).popupVisualisation
 		assert.deepEqual(interceptorTransactionStack, { operations: [] })
-		assert.equal((await getSafeTransactionStacks()).length, 1)
+		assert.equal((await getGnosisSafeTransactionStacks()).length, 1)
 		assert.ok(popupVisualisation)
 		assertDefinedEmptyPopupVisualisation(popupVisualisation, DEFAULT_BLOCK_MANIPULATION)
 
@@ -632,7 +731,7 @@ describe('popup clear reset', () => {
 		assert.deepEqual(changedMessages.at(-1), getExpectedPopupSimulationChangedMessage(popupVisualisation))
 	})
 
-	test('clears only the active Safe stack in signing mode', async () => {
+	test('clears only the active Gnosis Safe stack in signing mode', async () => {
 		browserMock.reset()
 		const activeSafeAddress = 0x3000000000000000000000000000000000000003n
 		const otherSafeAddress = 0x4000000000000000000000000000000000000004n
@@ -663,10 +762,11 @@ describe('popup clear reset', () => {
 		})
 
 		await resetSimulationStateFromConfig(createTestSimulationServicesOwner({ ethereum: fakeEthereum, tokenPriceService: fakeTokenPriceService }))
+		await waitForBackgroundTasks()
 
 		const storedStack = (await browserStorageLocalGet('interceptorTransactionStack')).interceptorTransactionStack
 		assert.deepEqual(storedStack.operations.map((operation) => operation.preSimulationTransaction.transactionIdentifier), [1n, 3n, 4n])
-		assert.deepEqual((await getSafeTransactionStacks()).map((stack) => [stack.chainId, stack.safeAddress]), [
+		assert.deepEqual((await getGnosisSafeTransactionStacks()).map((stack) => [stack.chainId, stack.safeAddress]), [
 			[activeChainId, otherSafeAddress],
 			[anotherChainId, activeSafeAddress],
 		])
@@ -692,14 +792,31 @@ describe('popup clear reset', () => {
 		await changeActiveRpc(simulationServicesOwner, new Map(), sameChainRpcNetwork, { source: 'dapp', simulationMode: true, signerTabId: undefined })
 
 		const modules = await modulesPromise
-		const updatedSettings = await modules.getSettings()
+		const updatedSettings = await modules.requireSettingsWithReadableNetwork()
 		const storedInterceptorTransactionStack = (await browserStorageLocalGet('interceptorTransactionStack')).interceptorTransactionStack
 		const popupVisualisation = (await browserStorageLocalGet('popupVisualisation')).popupVisualisation
 		assert.deepEqual(updatedSettings.activeRpcNetwork, sameChainRpcNetwork)
 		assert.deepEqual(storedInterceptorTransactionStack, interceptorTransactionStack)
-		assert.deepEqual(popupVisualisation, stalePopupVisualisation)
+		assert.equal(popupVisualisation.simulationUpdatingState, 'updating')
+		assert.equal(popupVisualisation.simulationResultState, 'invalid')
 		assert.deepEqual(resets, [sameChainRpcNetwork])
-		assert.equal(getSimulationStateChangedMessages(browserMock.sentMessages).length, 0)
+		assert.equal(getSimulationStateChangedMessages(browserMock.sentMessages).length, 1)
+	})
+
+	test('broadcasts the RPC list when changing rpc promotes a new primary', async () => {
+		browserMock.reset()
+		const simulationServicesOwner = createTestSimulationServicesOwner({ ethereum: fakeEthereum, tokenPriceService: fakeTokenPriceService }, () => ({ ethereum: fakeEthereum, tokenPriceService: fakeTokenPriceService }))
+		await browserStorageLocalSet({
+			independentActiveSimulationAddress: activeAddress,
+			activeRpcNetwork: rpcNetwork,
+			simulationMode: true,
+			rpcEntries: [{ ...rpcNetwork, primary: true }, sameChainRpcNetwork],
+		})
+
+		await changeActiveRpc(simulationServicesOwner, new Map(), sameChainRpcNetwork, { source: 'dapp', simulationMode: true, signerTabId: undefined })
+
+		const rpcListUpdates = browserMock.sentMessages.filter((message) => message.method === 'popup_update_rpc_list')
+		assert.deepEqual(rpcListUpdates, [serialize(MessageToPopup, { role: 'all', method: 'popup_update_rpc_list', data: [{ ...rpcNetwork, primary: false }, { ...sameChainRpcNetwork, primary: true }] })])
 	})
 
 	test('clears the interceptor stack when changing rpc to another chain', async () => {
@@ -718,9 +835,10 @@ describe('popup clear reset', () => {
 		})
 
 		await changeActiveRpc(simulationServicesOwner, new Map(), otherChainRpcNetwork, { source: 'dapp', simulationMode: true, signerTabId: undefined })
+		await waitForBackgroundTasks()
 
 		const modules = await modulesPromise
-		const updatedSettings = await modules.getSettings()
+		const updatedSettings = await modules.requireSettingsWithReadableNetwork()
 		const interceptorTransactionStack = (await browserStorageLocalGet('interceptorTransactionStack')).interceptorTransactionStack
 		const popupVisualisation = (await browserStorageLocalGet('popupVisualisation')).popupVisualisation
 		assert.deepEqual(updatedSettings.activeRpcNetwork, otherChainRpcNetwork)
@@ -747,7 +865,6 @@ describe('popup clear reset', () => {
 			new Map(),
 			createTestSimulationServicesOwner({ ethereum: fakeEthereum, tokenPriceService: fakeTokenPriceService }),
 			{ method: 'popup_requestCompleteVisualizedSimulation' },
-			await modules.getSettings(),
 			async () => undefined,
 		)
 

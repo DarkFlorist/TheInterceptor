@@ -8,13 +8,15 @@ import { serialize } from '../../app/ts/types/wire-types.js'
 import { createExecutionSimulationState, createSimulationCallParams, createSimulationState, getBaseFeeAdjustedTransactions, getBaseFeeAdjustmentBalances, getSimulatedBalanceFromInput, getSimulatedBlock, getSimulatedBlockByHashFromInput, getSimulatedBlockFromInput, getSimulatedBlockNumberFromInput, getSimulatedCode, getSimulatedCodeFromInput, getSimulatedFeeHistory, getSimulatedStorageAtFromInput, getSimulatedTransactionByHash, getSimulatedTransactionByHashFromInput, getSimulatedTransactionCount, getSimulatedTransactionCountFromInput, groupEthSimulateV1ResultByInputBlocks, mockSignTransaction, simulateEstimateGas, simulateEstimateGasFromInput, simulatedCall, simulatedCallFromInput } from '../../app/ts/simulation/services/SimulationModeEthereumClientService.js'
 import { EthereumJsonRpcRequest, } from '../../app/ts/types/JsonRpc-types.js'
 import { RPCReply } from '../../app/ts/types/interceptor-messages.js'
-import { toResolvedSimulationInput, toResolvedSimulationState } from '../../app/ts/types/visualizer-types.js'
+import { toResolvedSimulationInput, toResolvedSimulationState, toSimulationStateInputMinimalData } from '../../app/ts/types/visualizer-types.js'
 import { Erc20ABI } from '../../app/ts/utils/abi.js'
 import { decodeFunctionDataStrict, encodeFunctionCall, } from '../../app/ts/utils/abiRuntime.js'
+import { JsonRpcResponseError } from '../../app/ts/utils/errors.js'
+import { getPreparedSimulationPrefix } from '../../app/ts/simulation/services/preparedSimulationPrefix.js'
 import { STORAGE_READER_ABI, STORAGE_READER_PRECOMPILE_RELOCATION_ADDRESS } from '../../app/ts/simulation/storageReader.js'
 import { getStorageReaderByteCode } from '../../app/ts/utils/ethereumByteCodes.js'
 
-import { createSimulationModeTestContext, blockNumber, rpcNetwork, testBytes32, SHA256_PRECOMPILE_ADDRESS, exampleTransaction, example7702Transaction, createSimulationStateInput, createTwoBlockSimulationStateInput } from './simulationModeEthereumClientServiceTestHelpers.js'
+import { createSimulationModeTestContext, blockNumber, rpcNetwork, testBytes32, SHA256_PRECOMPILE_ADDRESS, exampleTransaction, example7702Transaction, createSimulationStateInput, createTwoBlockSimulationStateInput, signTestAuthorization, testAuthority } from './simulationModeEthereumClientServiceTestHelpers.js'
 
 
 const { requestHandler, ethereum, reset } = createSimulationModeTestContext()
@@ -85,21 +87,13 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 		test('sponsored 7702 authorizations increment both the sponsor and authority nonces', async () => {
-			const authority = 0x0000000000000000000000000000000000000004n
+			const authority = testAuthority
 			const simulationState = await createSimulationState(ethereum, undefined, [{
 				stateOverrides: {},
 				transactions: [{
 					signedTransaction: mockSignTransaction({
 						...example7702Transaction,
-						authorizationList: [{
-							chainId: example7702Transaction.chainId,
-							address: 0n,
-							nonce: 0n,
-							authority,
-							r: 1n,
-							s: 2n,
-							yParity: 'even',
-						}],
+						authorizationList: [{ ...signTestAuthorization(rpcNetwork.chainId, 0n), authority }],
 					}),
 					website: { websiteOrigin: 'test', icon: undefined, title: undefined },
 					created: new Date(),
@@ -117,21 +111,13 @@ describe('SimulationModeEthereumClientService', () => {
 		})
 
 		test('input-based nonce and estimation account for sponsored 7702 authorities', async () => {
-			const authority = 0x0000000000000000000000000000000000000004n
+			const authority = testAuthority
 			const simulationStateInput = [{
 				stateOverrides: {},
 				transactions: [{
 					signedTransaction: mockSignTransaction({
 						...example7702Transaction,
-						authorizationList: [{
-							chainId: example7702Transaction.chainId,
-							address: 0n,
-							nonce: 0n,
-							authority,
-							r: 1n,
-							s: 2n,
-							yParity: 'even',
-						}],
+						authorizationList: [{ ...signTestAuthorization(rpcNetwork.chainId, 0n), authority }],
 					}),
 					website: { websiteOrigin: 'test', icon: undefined, title: undefined },
 					created: new Date(),
@@ -189,7 +175,7 @@ describe('SimulationModeEthereumClientService', () => {
 				simulateWithZeroBaseFee: false,
 			}] as const
 
-			const { prepared, result } = await ethereum.simulatePrepared(splitSimulationStateInput, blockNumber, undefined)
+			const { prepared, result } = await ethereum.simulatePrepared(toSimulationStateInputMinimalData(splitSimulationStateInput), blockNumber, undefined)
 			assert.equal(result.length, 2)
 			const grouped = groupEthSimulateV1ResultByInputBlocks(prepared, result)
 			assert.equal(grouped.length, 1)
@@ -675,6 +661,46 @@ describe('SimulationModeEthereumClientService', () => {
 			assert.equal(requestHandler.ethSimulateV1Calls.at(-1)?.hasGetCodeOverride, true)
 		})
 
+		test('both code views return failure for context RPC errors and propagate unexpected preparation errors', async () => {
+			const input = createSimulationStateInput()
+			const state = await createSimulationState(ethereum, undefined, input)
+			try {
+				for (const read of [async () => await getSimulatedCode(ethereum, undefined, toResolvedSimulationState(state), 0x1234n), async () => await getSimulatedCodeFromInput(ethereum, undefined, toResolvedSimulationInput(input), 0x1234n)]) {
+					requestHandler.blockReadError = new JsonRpcResponseError({ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'Block fetch failed' } })
+					assert.deepEqual(await read(), { statusCode: 'failure' })
+					requestHandler.blockReadError = new Error('Unexpected preparation failure')
+					await assert.rejects(read, requestHandler.blockReadError)
+				}
+			} finally { requestHandler.blockReadError = undefined }
+		})
+
+		test('prepared prefix selection preserves state overrides and rejects invalid or changed layouts', async () => {
+			const input = createSimulationStateInput()
+			const first = input[0]
+			if (first === undefined) throw new Error('Missing prefix fixture block')
+			const prepared = await ethereum.prepareEthSimulateV1Input([{ ...first, transactions: [] }, ...input], blockNumber, undefined)
+			const before = getPreparedSimulationPrefix(prepared, { transactionIndex: 0 })
+			assert.equal(before.prefix.length, 2)
+			assert.equal(before.prefix[1]?.calls.length, 0)
+			assert.deepEqual(before.prefix[1]?.stateOverrides, prepared.request.params[0].blockStateCalls[1]?.stateOverrides)
+			assert.deepEqual(getPreparedSimulationPrefix(undefined, { blockCount: 0 }).prefix, [])
+			assert.throws(() => getPreparedSimulationPrefix(prepared, { blockCount: -1 }), /out of bounds/u)
+			assert.throws(() => getPreparedSimulationPrefix(prepared, { transactionIndex: -1 }), /Invalid prepared transaction position/u)
+			assert.throws(() => getPreparedSimulationPrefix({ ...prepared, rpcBlocks: [] }, { transactionIndex: 0 }), /Inconsistent prepared simulation block layout/u)
+			const replaced = prepared.rpcBlocks.map(block => ({ ...block, transactions: block.transactions.map(transaction => ({ ...transaction })) }))
+			assert.throws(() => getPreparedSimulationPrefix({ ...prepared, rpcBlocks: replaced }, { transactionIndex: 0 }), /changed flat transaction order or identity/u)
+		})
+
+		test('code views do not query sender nonces recursively', async () => {
+			const input = createSimulationStateInput()
+			const state = await createSimulationState(ethereum, undefined, input)
+			if (!state.success) throw new Error('Simulation failed')
+			const reads = requestHandler.transactionCountReads
+			await getSimulatedCodeFromInput(ethereum, undefined, toResolvedSimulationInput(input), 0x1234n)
+			await getSimulatedCode(ethereum, undefined, toResolvedSimulationState(state), 0x1234n)
+			assert.equal(requestHandler.transactionCountReads, reads)
+		})
+
 		test('getSimulatedCodeFromInput propagates malformed code lookup output', async () => {
 			requestHandler.malformedGetCodeReturn = true
 			try {
@@ -846,6 +872,41 @@ describe('SimulationModeEthereumClientService', () => {
 				await assert.rejects(async () => await ethereum.getMaxPriorityFeePerGas(undefined))
 			} finally {
 				requestHandler.maxPriorityFeePerGasResponse = '0x3b9aca00'
+			}
+		})
+
+		test('Ethereum client reads eth_syncing from the RPC node without the block cache and keeps client-specific progress fields', async () => {
+			assert.equal(EthereumJsonRpcRequest.parse({ method: 'eth_syncing', params: [] }).method, 'eth_syncing')
+			requestHandler.ethSyncingBypassCacheArguments.splice(0)
+			const syncingProgress = {
+				startingBlock: '0x0',
+				currentBlock: '0x80d5a9',
+				highestBlock: '0x80d5b0',
+				knownStates: '0x2a',
+				pulledStates: '0x29',
+				stages: [{ stage_name: 'Headers', block_number: '0x80d5b0' }],
+			}
+			try {
+				const syncedStatus = await ethereum.getSyncingStatus(undefined)
+				assert.equal(syncedStatus, false)
+				const syncedReply: RPCReply = { type: 'result', method: 'eth_syncing', result: syncedStatus }
+				assert.deepEqual(serialize(RPCReply, syncedReply), { type: 'result', method: 'eth_syncing', result: false })
+
+				requestHandler.syncingResponse = syncingProgress
+				const syncingStatus = await ethereum.getSyncingStatus(undefined)
+				assert.deepEqual(syncingStatus, { ...syncingProgress, startingBlock: 0n, currentBlock: 0x80d5a9n, highestBlock: 0x80d5b0n })
+				const syncingReply: RPCReply = { type: 'result', method: 'eth_syncing', result: syncingStatus }
+				const serializedReply = serialize(RPCReply, syncingReply)
+				assert.deepEqual(serializedReply, { type: 'result', method: 'eth_syncing', result: syncingProgress })
+				assert.deepEqual(RPCReply.parse(serializedReply), syncingReply)
+				assert.deepEqual(requestHandler.ethSyncingBypassCacheArguments, [true, true])
+
+				for (const malformedResponse of [true, null, { ...syncingProgress, currentBlock: '80d5a9' }, { startingBlock: '0x0', currentBlock: '0x80d5a9' }]) {
+					requestHandler.syncingResponse = malformedResponse
+					await assert.rejects(async () => await ethereum.getSyncingStatus(undefined))
+				}
+			} finally {
+				requestHandler.syncingResponse = false
 			}
 		})
 
@@ -1091,45 +1152,52 @@ describe('SimulationModeEthereumClientService', () => {
 				assert.notEqual(firstBlock.hash, secondBlock.hash)
 			})
 
-			test('input-based execution blocks link together after gas splitting', async () => {
-				const splitSimulationStateInput = [{
-					stateOverrides: {},
-					transactions: [
-						{
-							signedTransaction: mockSignTransaction({
-								...exampleTransaction,
-								nonce: 0n,
-								gas: 20_000_000n,
-							}),
-							website: { websiteOrigin: 'test', icon: undefined, title: undefined },
-							created: new Date(),
-							originalRequestParameters: { method: 'eth_sendTransaction', params: [{}]},
-							transactionIdentifier: 8n,
-						},
-						{
-							signedTransaction: mockSignTransaction({
-								...exampleTransaction,
-								nonce: 1n,
-								gas: 20_000_000n,
-							}),
-							website: { websiteOrigin: 'test', icon: undefined, title: undefined },
-							created: new Date(),
-							originalRequestParameters: { method: 'eth_sendTransaction', params: [{}]},
-							transactionIdentifier: 9n,
-						},
-					],
-					signedMessages: [],
-					blockTimeManipulation: { type: 'AddToTimestamp', deltaToAdd: 12n, deltaUnit: 'Seconds' },
-					simulateWithZeroBaseFee: false,
-				}] as const
+		test('input-based execution blocks link together after gas splitting', async () => {
+			const splitSimulationStateInput = [{
+				stateOverrides: {},
+				transactions: [
+					{
+						signedTransaction: mockSignTransaction({
+							...exampleTransaction,
+							nonce: 0n,
+							gas: 20_000_000n,
+						}),
+						website: { websiteOrigin: 'test', icon: undefined, title: undefined },
+						created: new Date(),
+						originalRequestParameters: { method: 'eth_sendTransaction', params: [{}]},
+						transactionIdentifier: 8n,
+					},
+					{
+						signedTransaction: mockSignTransaction({
+							...exampleTransaction,
+							nonce: 1n,
+							gas: 20_000_000n,
+						}),
+						website: { websiteOrigin: 'test', icon: undefined, title: undefined },
+						created: new Date(),
+						originalRequestParameters: { method: 'eth_sendTransaction', params: [{}]},
+						transactionIdentifier: 9n,
+					},
+				],
+				signedMessages: [],
+				blockTimeManipulation: { type: 'AddToTimestamp', deltaToAdd: 12n, deltaUnit: 'Seconds' },
+				simulateWithZeroBaseFee: false,
+			}] as const
 
-				const firstBlock = await getBlockFromInput(splitSimulationStateInput, blockNumber + 1n, true)
-				const secondBlock = await getBlockFromInput(splitSimulationStateInput, blockNumber + 2n, true)
-				if (firstBlock === null || secondBlock === null) throw new Error('split execution block missing')
+			const prepared = await ethereum.prepareEthSimulateV1Input(splitSimulationStateInput, blockNumber, undefined)
+			const beforeSecond = getPreparedSimulationPrefix(prepared, { transactionIndex: 1 })
+			assert.equal(beforeSecond.prefix.length, 2)
+			assert.equal(beforeSecond.prefix[0]?.calls.length, 1)
+			assert.equal(beforeSecond.prefix[1]?.calls.length, 0)
+			assert.deepEqual(beforeSecond.previousBlockOverride, prepared.blockOverrides[1])
 
-				assert.equal(secondBlock.parentHash, firstBlock.hash)
-				assert.equal(secondBlock.number, firstBlock.number + 1n)
-			})
+			const firstBlock = await getBlockFromInput(splitSimulationStateInput, blockNumber + 1n, true)
+			const secondBlock = await getBlockFromInput(splitSimulationStateInput, blockNumber + 2n, true)
+			if (firstBlock === null || secondBlock === null) throw new Error('split execution block missing')
+
+			assert.equal(secondBlock.parentHash, firstBlock.hash)
+			assert.equal(secondBlock.number, firstBlock.number + 1n)
+		})
 
 			test('execution-only simulation skips token balance follow-up simulation', async () => {
 				const simulationStateInput = [{
