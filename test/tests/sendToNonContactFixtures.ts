@@ -1,6 +1,6 @@
 import type { IdentifyAddress } from '../../app/ts/types/metadataLookups.js'
 import type { AddressBookEntry, Erc20TokenEntry } from '../../app/ts/types/addressBookTypes.js'
-import type { EnrichedEthereumEvent } from '../../app/ts/types/EnrichedEthereumData.js'
+import type { EnrichedEthereumEvent, TokenVisualizerResult } from '../../app/ts/types/EnrichedEthereumData.js'
 import type { EthereumUnsignedTransaction } from '../../app/ts/types/wire-types.js'
 import { ETHEREUM_LOGS_LOGGER_ADDRESS } from '../../app/ts/utils/constants.js'
 
@@ -64,12 +64,7 @@ export const createTransaction = ({ input = new Uint8Array(), value = 100n, to =
 	chainId: 1n,
 })
 
-export const createTransferEvent = ({ from, to, amount, token = nativeToken }: {
-	from: AddressBookEntry
-	to: AddressBookEntry
-	amount: bigint
-	token?: Erc20TokenEntry
-}): EnrichedEthereumEvent => ({
+export const createTokenEvent = (token: Erc20TokenEntry, logInformation: TokenVisualizerResult): EnrichedEthereumEvent => ({
 	type: 'TokenEvent',
 	isParsed: 'Parsed',
 	name: 'Transfer',
@@ -79,12 +74,12 @@ export const createTransferEvent = ({ from, to, amount, token = nativeToken }: {
 	loggersAddressBookEntry: token,
 	data: new Uint8Array(),
 	topics: [],
-	logInformation: {
-		type: 'ERC20',
-		from: from.address,
-		to: to.address,
-		tokenAddress: token.address,
-		amount,
-		isApproval: false,
-	},
+	logInformation,
 })
+
+export const createTransferEvent = ({ from, to, amount, token = nativeToken }: {
+	from: AddressBookEntry
+	to: AddressBookEntry
+	amount: bigint
+	token?: Erc20TokenEntry
+}) => createTokenEvent(token, { type: 'ERC20', from: from.address, to: to.address, tokenAddress: token.address, amount, isApproval: false })

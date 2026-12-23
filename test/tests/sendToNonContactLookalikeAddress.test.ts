@@ -7,7 +7,7 @@ import { updateUserAddressBookEntries } from '../../app/ts/background/storageVar
 import { getKnownAddressIndexes, loadKnownAddressIndexesForChain } from '../../app/ts/background/lookalikeKnownAddresses.js'
 import { findBundledMetadataForChain } from '../../app/ts/utils/bundledMetadata.js'
 import type { AddressBookEntries, AddressBookEntry } from '../../app/ts/types/addressBookTypes.js'
-import type { EnrichedEthereumEvent, EnrichedEthereumEvents, TokenVisualizerResult } from '../../app/ts/types/EnrichedEthereumData.js'
+import type { EnrichedEthereumEvents } from '../../app/ts/types/EnrichedEthereumData.js'
 import type { EthereumUnsignedTransaction } from '../../app/ts/types/wire-types.js'
 import { Erc20ABI } from '../../app/ts/utils/abi.js'
 import { encodeFunctionCall } from '../../app/ts/utils/abiRuntime.js'
@@ -17,7 +17,7 @@ import type { EthereumClientService } from '../../app/ts/simulation/services/Eth
 import type { ProtectorContext } from '../../app/ts/simulation/protectorTypes.js'
 import { identifyAddressWith } from '../../app/ts/background/metadataUtils.js'
 import { createGoerliEthereumClientServiceWithoutContracts, createOfflineMainnetEthereumClientService } from './ethereumClientFixtures.js'
-import { createIdentifyAddress, createTransaction, createTransferEvent, erc20Token, nativeToken, proxy, sender } from './sendToNonContactFixtures.js'
+import { createIdentifyAddress, createTokenEvent, createTransaction, createTransferEvent, erc20Token, nativeToken, proxy, sender } from './sendToNonContactFixtures.js'
 
 const alice: AddressBookEntry = {
 	type: 'contact',
@@ -230,18 +230,13 @@ describe('sendToNonContact lookalike destinations', () => {
 	})
 
 	test('warns about a lookalike that receives an NFT through a direct safeTransferFrom call', async () => {
-		const createNftTransferEvent = (logInformation: TokenVisualizerResult): EnrichedEthereumEvent => ({
-			...createTransferEvent({ from: sender, to: aliceLookalike, amount: 1n, token: erc20Token }),
-			type: 'TokenEvent',
-			logInformation,
-		})
 		const transferToLookalike = { from: sender.address, to: aliceLookalike.address, tokenAddress: erc20Token.address, tokenId: 7n }
 		// The selector of safeTransferFrom, which parseTransaction does not read, so only the simulated event names the recipient.
 		const safeTransfer = createTransaction({ to: erc20Token.address, value: 0n, input: new Uint8Array([0x42, 0x84, 0x2e, 0x0e]) })
 
-		assert.deepEqual(await getWarnings(safeTransfer, [createNftTransferEvent({ ...transferToLookalike, type: 'ERC721', isApproval: false })]), [expectedAliceLookalikeWarning])
-		assert.deepEqual(await getWarnings(safeTransfer, [createNftTransferEvent({ ...transferToLookalike, type: 'ERC1155', amount: 2n, isApproval: false })]), [expectedAliceLookalikeWarning])
-		assert.deepEqual(await getWarnings(safeTransfer, [createNftTransferEvent({ ...transferToLookalike, type: 'ERC721', isApproval: true })]), [], 'an approval moves no funds')
+		assert.deepEqual(await getWarnings(safeTransfer, [createTokenEvent(erc20Token, { ...transferToLookalike, type: 'ERC721', isApproval: false })]), [expectedAliceLookalikeWarning])
+		assert.deepEqual(await getWarnings(safeTransfer, [createTokenEvent(erc20Token, { ...transferToLookalike, type: 'ERC1155', operator: sender.address, amount: 2n, isApproval: false })]), [expectedAliceLookalikeWarning])
+		assert.deepEqual(await getWarnings(safeTransfer, [createTokenEvent(erc20Token, { ...transferToLookalike, type: 'ERC721', isApproval: true })]), [], 'an approval moves no funds')
 	})
 
 	test('warns about a lookalike that receives ether together with calldata, without advising about other unknown contracts', async () => {
