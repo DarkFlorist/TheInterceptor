@@ -108,14 +108,10 @@ describe('EIP-7702 authorization nonce accounting', () => {
 	})
 
 	test('an authority with contract code accepts no authorization, one with a delegation designator does', async () => {
-		try {
-			requestHandler.codeByAddress.set(authority, '0x6080604052')
-			assert.equal(await authorityNonceAfter([await authorizationTransaction(sponsor, 0n, [signAuthorization(rpcNetwork.chainId, 0n)], 211n)]), 0n)
-			requestHandler.codeByAddress.set(authority, `0xef0100${ addressString(delegate).slice(2) }`)
-			assert.equal(await authorityNonceAfter([await authorizationTransaction(sponsor, 0n, [signAuthorization(rpcNetwork.chainId, 0n)], 212n)]), 1n)
-		} finally {
-			requestHandler.codeByAddress.delete(authority)
-		}
+		requestHandler.codeByAddress.set(authority, '0x6080604052')
+		assert.equal(await authorityNonceAfter([await authorizationTransaction(sponsor, 0n, [signAuthorization(rpcNetwork.chainId, 0n)], 211n)]), 0n)
+		requestHandler.codeByAddress.set(authority, `0xef0100${ addressString(delegate).slice(2) }`)
+		assert.equal(await authorityNonceAfter([await authorizationTransaction(sponsor, 0n, [signAuthorization(rpcNetwork.chainId, 0n)], 212n)]), 1n)
 	})
 
 	test('authorization eligibility sees code overrides at each transaction prefix', async () => {
@@ -135,9 +131,7 @@ describe('EIP-7702 authorization nonce accounting', () => {
 		const state = await createSimulationState(ethereum, undefined, input)
 		if (!state.success) throw new Error('Simulation failed')
 		requestHandler.malformedGetCodeReturn = true
-		try {
-			for (const read of [() => getSimulatedTransactionCount(ethereum, undefined, toResolvedSimulationState(state), authority), () => getSimulatedTransactionCountFromInput(ethereum, undefined, toResolvedSimulationInput(input), authority)]) await assert.rejects(read, isAbiDataDecodeError)
-		} finally { requestHandler.malformedGetCodeReturn = false }
+		for (const read of [() => getSimulatedTransactionCount(ethereum, undefined, toResolvedSimulationState(state), authority), () => getSimulatedTransactionCountFromInput(ethereum, undefined, toResolvedSimulationInput(input), authority)]) await assert.rejects(read, isAbiDataDecodeError)
 	})
 
 	for (const before of [true, false]) test(`code changes ${ before ? 'before' : 'during' } the authorization transaction affect only later eligibility`, async () => {
@@ -145,15 +139,13 @@ describe('EIP-7702 authorization nonce accounting', () => {
 		const base = await authorizationTransaction(sponsor, 0n, !before ? [signAuthorization(rpcNetwork.chainId, 0n)] : [], 312n)
 		const changing = { ...base, signedTransaction: mockSignTransaction({ ...example7702Transaction, chainId: rpcNetwork.chainId, from: sponsor, nonce: 0n, authorizationList: base.signedTransaction.type === '7702' ? base.signedTransaction.authorizationList : [], input: marker }) }
 		requestHandler.codeChangesByInput.set(dataStringWith0xStart(marker), { address: authority, code: '0x6000' })
-		try {
-			const transactions = before ? [changing, await authorizationTransaction(sponsor, 1n, [signAuthorization(rpcNetwork.chainId, 0n)], 313n)] : [changing]
-			assert.equal(await authorityNonceAfter(transactions), before ? 0n : 1n)
-			if (before) {
-				const [first] = stackOf(transactions)
-				if (first === undefined) throw new Error('Missing prefix block')
-				assert.equal(await getSimulatedTransactionCountFromInput(ethereum, undefined, toResolvedSimulationInput([{ ...first, transactions }]), authority), 0n)
-			}
-		} finally { requestHandler.codeChangesByInput.clear() }
+		const transactions = before ? [changing, await authorizationTransaction(sponsor, 1n, [signAuthorization(rpcNetwork.chainId, 0n)], 313n)] : [changing]
+		assert.equal(await authorityNonceAfter(transactions), before ? 0n : 1n)
+		if (before) {
+			const [first] = stackOf(transactions)
+			if (first === undefined) throw new Error('Missing prefix block')
+			assert.equal(await getSimulatedTransactionCountFromInput(ethereum, undefined, toResolvedSimulationInput([{ ...first, transactions }]), authority), 0n)
+		}
 	})
 
 	test('a mock-signed authorization (r = s = 0) whose metadata names the account raises nothing', async () => {
