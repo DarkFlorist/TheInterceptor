@@ -1,20 +1,34 @@
-import { type Signal, type ReadonlySignal, useComputed, useSignal } from '@preact/signals'
+import { type ReadonlySignal, useComputed, useSignal } from '@preact/signals'
 import { getMissingPopupReplyErrorMessage, requestPopupSimulateGnosisSafeTransaction } from '../../../background/backgroundUtils.js'
-import { MessageToPopup, SimulateExecutionReply } from '../../../types/interceptor-messages.js'
-import type { VisualizedPersonalSignRequestSafeTx } from '../../../types/personal-message-definitions.js'
+import type { SimulateExecutionReply } from '../../../types/interceptor-messages.js'
+import type { VisualizedPersonalSignRequestGnosisSafeTx } from '../../../types/personal-message-definitions.js'
+import type { GnosisSafeSignatureRequirement } from '../../../types/gnosisSafeTypes.js'
 import type { RenameAddressCallBack } from '../../../types/user-interface-types.js'
-import { noReplyExpectingBrowserRuntimeOnMessageListener } from '../../../utils/browser.js'
 import { AsyncStatusIcon } from '../../subcomponents/AsyncAction.js'
 import { ErrorComponent } from '../../subcomponents/Error.js'
 import { SmallAddress } from '../../subcomponents/address.js'
 import type { EditEnsNamedHashCallBack } from '../../subcomponents/ens.js'
 import { Transaction } from '../Transactions.js'
-import { useEffect, useRef } from 'preact/hooks'
-import { type AsyncStates, useAsyncState } from '../../../utils/preact-utilities.js'
+import { useEffect } from 'preact/hooks'
+import type { AsyncStates } from '../../../utils/preact-utilities.js'
+import { useExecutionSimulation } from '../../hooks/useExecutionSimulation.js'
+
+// The signer provides at most one signature, and none when it is not an owner.
+export const signaturesTheSignerProvides = (requirement: GnosisSafeSignatureRequirement) => requirement.signerIsOwner ? 1n : 0n
+
+// The outcome only happens once the Safe has enough owner signatures, so say how many it needs, and when the signer's own signature is not enough on its own, say so. Signatures other owners already gave are not counted: off-chain ones (for example in the Safe Transaction Service) are not part of the signing request, and on-chain approveHash approvals are intentionally not read here either, so the note must not claim that more owners still have to sign: this signature may be the last one needed. Without a requirement (the Safe did not answer its owner reads) nothing is shown.
+export const SIGNATURE_ALONE_NOT_ENOUGH_NOTE = 'This signature alone cannot execute this transaction. The Interceptor cannot see signatures that other owners may have already given.'
+export function GnosisSafeSignatureRequirementLabel({ requirement }: { requirement: GnosisSafeSignatureRequirement | undefined }) {
+	if (requirement === undefined) return <></>
+	return <div class = 'gnosis-safe-outcome-panel__signatures'>
+		<p class = 'paragraph'>Needs { requirement.threshold.toString() } of { requirement.ownerCount.toString() } owner signatures</p>
+		{ requirement.threshold > signaturesTheSignerProvides(requirement) ? <ErrorComponent warning = { true } text = { SIGNATURE_ALONE_NOT_ENOUGH_NOTE } containerStyle = { { margin: '0px' } }/> : <></> }
+	</div>
+}
 
 type ShowSuccessOrFailureParams = {
 	activeAddress: ReadonlySignal<bigint | undefined>
-	simulateExecutionReply: Signal<SimulateExecutionReply | undefined>
+	simulateExecutionReply: ReadonlySignal<SimulateExecutionReply | undefined>
 	gnosisSimulationState: AsyncStates
 	requestErrorText: string | undefined
 	requestToSimulate: () => void
@@ -54,17 +68,17 @@ const ShowSuccessOrFailure = ({ simulateExecutionReply, activeAddress, renameAdd
 		}
 	})
 
-	if (gnosisSimulationState === 'pending') {
-		return <div class = 'safe-outcome-panel__loading' role = 'status' aria-label = 'Simulating Gnosis Safe transaction'>
+	if (gnosisSimulationState === 'pending' && simulateExecutionReply.value === undefined) {
+		return <div class = 'gnosis-safe-outcome-panel__loading' role = 'status' aria-label = 'Simulating Gnosis Safe transaction'>
 			<AsyncStatusIcon state = 'pending' size = '2.5rem'/>
 			<span>Simulating Gnosis Safe transaction…</span>
 		</div>
 	}
 
 	if (simulateExecutionReply.value === undefined) {
-		return <div class = 'safe-outcome-panel__result'>
+		return <div class = 'gnosis-safe-outcome-panel__result'>
 			{ requestErrorText === undefined ? <></> : <ErrorComponent text = { requestErrorText }/> }
-			<div class = 'safe-outcome-panel__empty'>
+			<div class = 'gnosis-safe-outcome-panel__empty'>
 				<button class = 'btn btn--primary' type = 'button' onClick = { requestToSimulate }>
 					Simulate outcome
 				</button>
@@ -73,21 +87,22 @@ const ShowSuccessOrFailure = ({ simulateExecutionReply, activeAddress, renameAdd
 	}
 
 	if (simulateExecutionReply.value.data.success === false) {
-		return <div class = 'safe-outcome-panel__result'>
+		return <div class = 'gnosis-safe-outcome-panel__result'>
 			{ requestErrorText === undefined ? <></> : <ErrorComponent text = { requestErrorText }/> }
 			<ErrorComponent text = { errorText }/>
 		</div>
 	}
 	if (simulateExecutionReply.value.data.result.visualizedSimulationState.success === false) {
-		return <div class = 'safe-outcome-panel__result'>
+		return <div class = 'gnosis-safe-outcome-panel__result'>
 			{ requestErrorText === undefined ? <></> : <ErrorComponent text = { requestErrorText }/> }
 			<ErrorComponent text = { rpcErrorText }/>
 		</div>
 	}
 	if (simTx.value === undefined || activeAddress.value === undefined || results.value === undefined) return <></>
 
-	return <div class = 'safe-outcome-panel__result'>
+	return <div class = 'gnosis-safe-outcome-panel__result'>
 		{ requestErrorText === undefined ? <></> : <ErrorComponent text = { requestErrorText }/> }
+		<GnosisSafeSignatureRequirementLabel requirement = { simulateExecutionReply.value.data.result.gnosisSafeSignatureRequirement }/>
 		<Transaction
 			simTx = { simTx.value }
 			simulationAndVisualisationResults = { results.value }
@@ -101,59 +116,28 @@ const ShowSuccessOrFailure = ({ simulateExecutionReply, activeAddress, renameAdd
 }
 
 type GnosisSafeVisualizerParams = {
-	gnosisSafeMessage: VisualizedPersonalSignRequestSafeTx
+	gnosisSafeMessage: VisualizedPersonalSignRequestGnosisSafeTx
 	activeAddress: bigint
 	renameAddressCallBack: RenameAddressCallBack
 	editEnsNamedHashCallBack: EditEnsNamedHashCallBack
 }
 
 export function GnosisSafeVisualizer(param: GnosisSafeVisualizerParams) {
-	const simulateExecutionReply = useSignal<SimulateExecutionReply | undefined>(undefined)
 	const activeAddress = useSignal<bigint | undefined>(undefined)
-	const outcomeTitleId = `safe-outcome-title-${ param.gnosisSafeMessage.messageIdentifier.toString() }`
-	const { value: gnosisSimulationRequest, waitFor: waitForGnosisSimulation, reset: resetGnosisSimulationRequest } = useAsyncState<void>()
-	const requestErrorText = useComputed(() => gnosisSimulationRequest.value.state === 'rejected' ? gnosisSimulationRequest.value.error.message : undefined)
-	const currentMessageIdentifier = useRef(param.gnosisSafeMessage.messageIdentifier)
-	currentMessageIdentifier.current = param.gnosisSafeMessage.messageIdentifier
-
-	const isReplyForCurrentMessage = (reply: SimulateExecutionReply) => reply.data.transactionOrMessageIdentifier === currentMessageIdentifier.current
-
-	useEffect(() => {
-		const popupMessageListener = (msg: unknown): false => {
-			const maybeParsed = MessageToPopup.safeParse(msg)
-			if (!maybeParsed.success) return false // not a message we are interested in
-			const parsed = maybeParsed.value
-			if (parsed.method === 'popup_new_block_arrived') return false
-			if (parsed.method !== 'popup_simulateExecutionReply') return false
-			const { role: _role, ...popupSimulateExecutionReply } = parsed
-			const reply = SimulateExecutionReply.parse(popupSimulateExecutionReply)
-			if (!isReplyForCurrentMessage(reply)) return false
-			resetGnosisSimulationRequest()
-			simulateExecutionReply.value = reply
-			return false
-		}
-		noReplyExpectingBrowserRuntimeOnMessageListener(popupMessageListener)
-		return () => browser.runtime.onMessage.removeListener(popupMessageListener)
-	}, [])
-
-	const requestToSimulate = () => {
-		if (gnosisSimulationRequest.value.state === 'pending') return
-		waitForGnosisSimulation(async () => {
-			const reply = await requestPopupSimulateGnosisSafeTransaction({ gnosisSafeMessage: param.gnosisSafeMessage })
-			if (reply === undefined) throw new Error(GNOSIS_SIMULATION_REPLY_MISSING_ERROR)
-			if (param.gnosisSafeMessage.messageIdentifier !== currentMessageIdentifier.current || !isReplyForCurrentMessage(reply)) return
-			simulateExecutionReply.value = reply
-		})
-	}
+	const { reply: simulateExecutionReply, state: simulationState, errorText: requestErrorText, simulate: requestToSimulate, reset } = useExecutionSimulation(
+		param.gnosisSafeMessage.messageIdentifier,
+		() => requestPopupSimulateGnosisSafeTransaction({ gnosisSafeMessage: param.gnosisSafeMessage }),
+		GNOSIS_SIMULATION_REPLY_MISSING_ERROR,
+	)
+	const outcomeTitleId = `gnosis-safe-outcome-title-${ param.gnosisSafeMessage.messageIdentifier.toString() }`
 
 	useEffect(() => {
 		activeAddress.value = param.activeAddress
-		simulateExecutionReply.value = undefined
-		resetGnosisSimulationRequest()
+		reset()
 		requestToSimulate()
 	}, [param.activeAddress, param.gnosisSafeMessage.messageIdentifier])
 
-	const simulationPending = gnosisSimulationRequest.value.state === 'pending'
+	const simulationPending = simulationState.value === 'pending'
 
 	if (activeAddress.value === undefined) return <></>
 	return <>
@@ -164,18 +148,18 @@ export function GnosisSafeVisualizer(param: GnosisSafeVisualizerParams) {
 				<div class = 'log-cell'> <p class = 'paragraph'>message</p> </div>
 			</span>
 		</div>
-		<section class = 'safe-outcome-panel' aria-labelledby = { outcomeTitleId }>
-			<header class = 'safe-outcome-panel__header'>
-				<h3 class = 'safe-outcome-panel__title' id = { outcomeTitleId }>Outcome if approved</h3>
+		<section class = 'gnosis-safe-outcome-panel' aria-labelledby = { outcomeTitleId }>
+			<header class = 'gnosis-safe-outcome-panel__header'>
+				<h3 class = 'gnosis-safe-outcome-panel__title' id = { outcomeTitleId }>Outcome if approved</h3>
 				{ simulateExecutionReply.value === undefined || simulationPending
 					? <></>
-					: <button class = 'btn btn--outline safe-outcome-panel__refresh' type = 'button' onClick = { requestToSimulate }>Refresh simulation</button>
+					: <button class = 'btn btn--outline gnosis-safe-outcome-panel__refresh' type = 'button' onClick = { requestToSimulate }>Refresh simulation</button>
 				}
 			</header>
-			<div class = 'safe-outcome-panel__content' aria-live = 'polite' aria-busy = { simulationPending }>
+			<div class = 'gnosis-safe-outcome-panel__content' aria-live = 'polite' aria-busy = { simulationPending }>
 				<ShowSuccessOrFailure
 					simulateExecutionReply = { simulateExecutionReply }
-					gnosisSimulationState = { gnosisSimulationRequest.value.state }
+					gnosisSimulationState = { simulationState.value }
 					requestErrorText = { requestErrorText.value }
 					requestToSimulate = { requestToSimulate }
 					renameAddressCallBack = { param.renameAddressCallBack }

@@ -15,7 +15,7 @@ const normalizeWhitespace = (text: string) => text.replace(/\s+/gu, ' ').trim()
 export const getNormalizedText = (node: MockNode) => normalizeWhitespace(node.textContent)
 
 // Returns root and its descendant elements that match, in document order.
-function findAllElements(root: MockNode, matches: (element: MockElement) => boolean): MockElement[] {
+export function findAllElements(root: MockNode, matches: (element: MockElement) => boolean): MockElement[] {
 	const matchingRoot = isMockElement(root) && matches(root) ? [root] : []
 	return [...matchingRoot, ...root.childNodes.flatMap((child) => findAllElements(child, matches))]
 }

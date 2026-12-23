@@ -10,6 +10,13 @@ export { createInterceptorInternalError, getErrorMessage, hasInterceptorInternal
 
 export const GENERIC_UNEXPECTED_ERROR_MESSAGE = 'An internal Interceptor error occurred. Please see The Interceptor console for technical details.'
 
+// Preserve step identifiers and original causes separately from the diagnostic message.
+export type WorkflowStepFailure = { readonly code: string, readonly error: unknown }
+export function createWorkflowStepsError(failures: readonly WorkflowStepFailure[]) {
+	const details = failures.map(({ code, error }) => `${ code }: ${ getErrorMessage(error) ?? 'unknown error' }`).join('; ')
+	return Object.assign(new AggregateError(failures.map(({ error }) => error), `Workflow steps failed: ${ details }`), { code: 'workflow_steps_failed', failures: [...failures] })
+}
+
 type ErrorReportMetadata = {
 	source?: string
 	code?: string
@@ -80,6 +87,9 @@ export class JsonRpcResponseError extends Error {
 		}
 	}
 }
+
+// Nodes report a revert as code 3, or with their own code and the word in the message. Any other JSON-RPC error says nothing about the contract.
+export const isExecutionRevert = (error: unknown) => error instanceof JsonRpcResponseError && (error.code === 3 || /revert/iu.test(error.message))
 
 export function isFailedToFetchError(error: unknown) {
 	if (getInterceptorInternalErrorClassification(error) === 'failedToFetch') return true
@@ -237,6 +247,22 @@ export async function reportUnexpectedError(error: unknown, metadata: ErrorRepor
 export async function reportLocalRecovery(error: unknown, metadata: LocalRecoveryMetadata) {
 	const report = logLocalRecovery(error, metadata)
 	await appendErrorDiagnostic(report)
+}
+
+// How a failure collector reports what it does not throw. surfaceFailures requires one, so a collector chooses its severity explicitly and cannot silently downgrade a report.
+export type FailureReportingLevel = (failure: unknown) => Promise<unknown>
+
+export const reportAsUnexpectedError: FailureReportingLevel = async (failure) => await reportUnexpectedError(failure)
+
+// The single "throw the first failure, report the rest" rule: every failure is surfaced exactly once, in order. With `throwFirst: false` nothing is thrown and every failure is reported, for callers without anyone to handle a rejection.
+export async function surfaceFailures(failures: readonly [unknown, ...unknown[]], report: FailureReportingLevel): Promise<never>
+export async function surfaceFailures(failures: readonly unknown[], report: FailureReportingLevel, options?: { readonly throwFirst: boolean }): Promise<void>
+export async function surfaceFailures(failures: readonly unknown[], report: FailureReportingLevel, { throwFirst }: { readonly throwFirst: boolean } = { throwFirst: true }): Promise<void> {
+	if (failures.length === 0) return
+	const [firstFailure, ...otherFailures] = failures
+	if (!throwFirst) await report(firstFailure)
+	for (const failure of otherFailures) await report(failure)
+	if (throwFirst) throw firstFailure
 }
 
 export function reportLocalRecoveryBestEffort(error: unknown, metadata: LocalRecoveryMetadata) {
