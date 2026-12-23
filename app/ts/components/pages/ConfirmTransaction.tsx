@@ -1,37 +1,45 @@
-import { SafeProposalDetails, SafeProposalSigningRequestCard } from './SafeProposalDetails.js'
+import { isSamePendingRequestInstance } from '../../utils/pendingRequestIdentity.js'
+import { canAcceptConfirmation, getConfirmationAcceptanceRefusal, type ConfirmationAcceptance, type ConfirmationAcceptanceRefusal } from '../../utils/confirmationAcceptance.js'
+import { GnosisSafeProposalDetails, GnosisSafeProposalSigningRequestCard } from './GnosisSafeProposalDetails.js'
 import { useEffect } from 'preact/hooks'
 import { MessageToPopup, type TransactionConfirmation, UpdateConfirmTransactionDialog, UpdateConfirmTransactionDialogPendingTransactions } from '../../types/interceptor-messages.js'
-import { type CompleteVisualizedSimulation, type EditEnsNamedHashWindowState, type MaybeSimulatedTransaction, type ModifyAddressWindowState, type VisualizedSimulationState, createPassthroughCompleteVisualizedSimulation } from '../../types/visualizer-types.js'
+import { type CompleteVisualizedSimulation, type EditEnsNamedHashWindowState, type ModifyAddressWindowState, createPassthroughCompleteVisualizedSimulation } from '../../types/visualizer-types.js'
 import Hint from '../subcomponents/Hint.js'
 import { GasLimitEditor, RawTransactionDetailsCard, GasFee, TokenLogAnalysisCard, SimulatedInBlockNumber, TransactionCreated, TransactionHeader, TransactionHeaderForFailedToSimulate, TransactionsAccountChangesCard, NonTokenLogAnalysisCard, getSimulationDisplayBlockNumber } from '../simulationExplaining/SimulationSummary.js'
 import { CenterToPageTextSpinner, Spinner } from '../subcomponents/Spinner.js'
 import { AddNewAddress } from './AddNewAddress.js'
 import type { RenameAddressCallBack, RpcConnectionStatus } from '../../types/user-interface-types.js'
 import { sendPopupMessageToBackgroundPage, sendPopupMessageToBackgroundPageWithoutUnexpectedErrorReport, sendPopupMessageWithReply } from '../../background/backgroundUtils.js'
+import { addMissingTransactionCreationFailureReason } from './pendingTransactionFailureReason.js'
 import { SignerLogoText, SignersLogoName } from '../subcomponents/signers.js'
 import { type CaughtError, ErrorCheckBox, UnexpectedError } from '../subcomponents/Error.js'
-import { QuarantineReasons, SenderReceiver, TransactionImportanceBlock } from '../simulationExplaining/Transactions.js'
+import { QuarantineReasons, GnosisSafeExecutionSimulationNotice, SenderReceiver, TransactionImportanceBlock } from '../simulationExplaining/Transactions.js'
 import { identifyTransaction } from '../simulationExplaining/identifyTransaction.js'
 import { DinoSaysNotification } from '../subcomponents/DinoSays.js'
 import { addressEditEntry, tryFocusingTabOrWindow } from '../ui-utils.js'
 import type { AddressBookEntry } from '../../types/addressBookTypes.js'
-import type { PopupPendingTransactionOrSignableMessage as PendingTransactionOrSignableMessage, SimulatedPendingTransaction } from '../../types/accessRequest.js'
+import type { BackgroundPendingTransactionOrSignableMessage, PopupPendingTransactionOrSignableMessage, ShownPendingTransactionOrSignableMessage, SimulatedPendingTransaction } from '../../types/accessRequest.js'
 import { WebsiteOriginText } from '../subcomponents/address.js'
 import { SmallAddress } from '../subcomponents/address.js'
 import { TransactionInput } from '../subcomponents/ParsedInputData.js'
 import type { EthereumBytes32 } from '../../types/wire-types.js'
 import type { OriginalSendRequestParameters } from '../../types/JsonRpc-types.js'
+import type { EnrichedEthereumInputData } from '../../types/EnrichedEthereumData.js'
 import { getWebsiteWarningMessage } from '../../utils/websiteData.js'
 import { ErrorComponent } from '../subcomponents/Error.js'
 import { checkAndThrowRuntimeLastError } from '../../utils/requests.js'
 import { Link } from '../subcomponents/link.js'
 import { NetworkErrors } from '../subcomponents/NetworkErrors.js'
 import { identifySignature } from '../simulationExplaining/identifySignature.js'
-import { InvalidMessage, SignatureCard, SignatureHeader, isPossibleToSignMessage } from './PersonalSign.js'
+import { InvalidMessage, SignatureCard, SignatureHeader } from './PersonalSign.js'
+import { type SendAnywayOverrideReason, getSendAnywayOverrideReason, isSameSendAnywayConsent } from '../../utils/sendAnywayConsent.js'
+import { getResultsForTransaction, getVisualizedTransactionResult } from '../../utils/visualizedTransactionResult.js'
+import { isPossibleToSignMessage } from '../../utils/personalSignRequest.js'
 import type { EditEnsNamedHashCallBack } from '../subcomponents/ens.js'
 import { EditEnsLabelHash } from './EditEnsLabelHash.js'
 import { type ReadonlySignal, Signal, useComputed, useSignal } from '@preact/signals'
 import type { RpcEntries } from '../../types/rpc.js'
+import { useRpcConnectionsList } from '../hooks/useRpcConnectionsList.js'
 import { noReplyExpectingBrowserRuntimeOnMessageListener } from '../../utils/browser.js'
 import { POPUP_PERFORMANCE_MARKS, markPerformance, markPerformanceOnce } from '../../utils/popupPerformance.js'
 import { getAddressBookEntryOrAFiller } from '../ui-utils.js'
@@ -43,14 +51,24 @@ import { type AsyncStates, useAsyncState } from '../../utils/preact-utilities.js
 import { AsyncActionButton, AsyncStatusIcon } from '../subcomponents/AsyncAction.js'
 import type { SignerName } from '../../types/signerTypes.js'
 import { assertNever } from '../../utils/typescript.js'
-import { getSafeTransactionPendingFlow } from '../../safe/safePendingFlow.js'
+import { getGnosisSafeTransactionPendingFlow } from '../../gnosisSafe/gnosisSafePendingFlow.js'
 
 type UnderTransactionsParams = {
-	pendingTransactionsAndSignableMessages: ReadonlySignal<PendingTransactionOrSignableMessage[]>
+	pendingTransactionsAndSignableMessages: ReadonlySignal<ShownPendingTransactionOrSignableMessage[]>
 }
 
 export const CONFIRM_TRANSACTION_BOOTSTRAP_RETRY_DELAY_MS = 150
-const CONFIRM_TRANSACTION_BOOTSTRAP_MAX_ATTEMPTS = 10
+const CONFIRM_TRANSACTION_BOOTSTRAP_RAPID_ATTEMPTS = 10
+export const CONFIRM_TRANSACTION_BOOTSTRAP_MAX_RETRY_DELAY_MS = 3000
+// About 24 seconds of retry delays. The 1.5 seconds that sufficed when any shown request ended the handshake is too short now that it must reach a background copy, and signature requests have no block-triggered update to recover through.
+export const CONFIRM_TRANSACTION_BOOTSTRAP_MAX_ATTEMPTS = 20
+export const CONFIRM_TRANSACTION_BOOTSTRAP_HANDSHAKE_TIMEOUT_MS = 1000
+
+// Retries quickly at first, then doubles the delay up to a cap, so a popup still showing only the storage first paint keeps asking for the background copy an accept needs.
+export const getConfirmTransactionBootstrapRetryDelay = (attempt: number) => {
+	if (attempt < CONFIRM_TRANSACTION_BOOTSTRAP_RAPID_ATTEMPTS) return CONFIRM_TRANSACTION_BOOTSTRAP_RETRY_DELAY_MS
+	return Math.min(CONFIRM_TRANSACTION_BOOTSTRAP_RETRY_DELAY_MS * 2 ** (attempt - CONFIRM_TRANSACTION_BOOTSTRAP_RAPID_ATTEMPTS + 1), CONFIRM_TRANSACTION_BOOTSTRAP_MAX_RETRY_DELAY_MS)
+}
 const CONFIRM_TRANSACTION_DATA_PRIORITY = {
 	storage: 1,
 	bootstrap: 2,
@@ -60,35 +78,59 @@ const CONFIRM_TRANSACTION_DATA_PRIORITY = {
 const waitForDelay = async (delayMs: number) => await new Promise((resolve) => globalThis.setTimeout(resolve, delayMs))
 
 type ConfirmTransactionBootstrapData = {
-	pendingTransactionAndSignableMessages: readonly PendingTransactionOrSignableMessage[]
+	pendingTransactionAndSignableMessages: readonly PopupPendingTransactionOrSignableMessage[]
 	currentBlockNumber: bigint
 	rpcConnectionStatus: RpcConnectionStatus
 	visualizedSimulatorState: CompleteVisualizedSimulation
 }
 
+// Runs until a background copy is shown, the popup unmounts or the attempts run out. Giving up only stops the polling: a background copy that arrives later is still applied.
 async function bootstrapConfirmTransactionDialog(
-	hasLoadedPendingTransaction: () => boolean,
+	isBootstrapDone: () => boolean,
 	applyBootstrapData: (bootstrapData: ConfirmTransactionBootstrapData) => void,
+	giveUp: () => void,
 ) {
-	for (let attempt = 0; attempt < CONFIRM_TRANSACTION_BOOTSTRAP_MAX_ATTEMPTS; attempt++) {
-		if (hasLoadedPendingTransaction()) return
-		const reply = await sendPopupMessageWithReply({ method: 'popup_readyAndListening', data: { page: 'confirmTransaction' } })
-		if (reply?.method === 'popup_readyAndListening' && reply.data.confirmTransactionBootstrap !== undefined) {
-			applyBootstrapData(reply.data.confirmTransactionBootstrap)
-		}
-		if (hasLoadedPendingTransaction()) return
-		await waitForDelay(CONFIRM_TRANSACTION_BOOTSTRAP_RETRY_DELAY_MS)
+	for (let attempt = 0; attempt < CONFIRM_TRANSACTION_BOOTSTRAP_MAX_ATTEMPTS && !isBootstrapDone(); attempt++) {
+		const handshake = sendPopupMessageWithReply({ method: 'popup_readyAndListening', data: { page: 'confirmTransaction' } }).then((reply) => {
+			if (reply?.method === 'popup_readyAndListening' && reply.data.confirmTransactionBootstrap !== undefined) {
+				applyBootstrapData(reply.data.confirmTransactionBootstrap)
+			}
+		})
+		// A reply can wait up to a minute on the RPC behind it, which must not postpone giving up.
+		await Promise.race([handshake, waitForDelay(CONFIRM_TRANSACTION_BOOTSTRAP_HANDSHAKE_TIMEOUT_MS)])
+		if (isBootstrapDone()) return
+		await waitForDelay(getConfirmTransactionBootstrapRetryDelay(attempt))
 	}
+	if (!isBootstrapDone()) giveUp()
 }
+
+// Only the background's copies carry the reviewed-result id an accept needs; requests read directly from storage for the first paint do not.
+const isBackgroundCopy = (pending: ShownPendingTransactionOrSignableMessage | undefined): pending is BackgroundPendingTransactionOrSignableMessage => pending?.source === 'background'
+
+type ConfirmationReviewRefusal = Exclude<ConfirmationAcceptanceRefusal, 'waitingForSigner'>
+
+type ConfirmReviewAttempt = Pick<BackgroundPendingTransactionOrSignableMessage, 'uniqueRequestIdentifier' | 'instanceId'> & ConfirmationAcceptance
+
+// A completed approval attempt is explained against the current background copy using the same policy that refuses it, never the button's transport state.
+export function getConfirmationReviewRefusal(pending: ShownPendingTransactionOrSignableMessage | undefined, attempt: ConfirmReviewAttempt | undefined): ConfirmationReviewRefusal | undefined {
+	if (!isBackgroundCopy(pending) || attempt === undefined || !isSamePendingRequestInstance(pending, attempt)) return undefined
+	const refusal = getConfirmationAcceptanceRefusal(pending, attempt)
+	return refusal === 'waitingForSigner' ? undefined : refusal
+}
+
+const confirmationRefusalMessages: Record<ConfirmationReviewRefusal, string> = {
+	notSimulated: 'This request is not ready to confirm. Wait for simulation to finish.',
+	reviewChanged: 'The simulation changed while you were confirming. Review the updated details and confirm again.',
+	rejectOnly: 'This request cannot be confirmed. Review the error and reject it.',
+	gasLimitChanged: 'The gas limit changed. Wait for updated simulation details before confirming again.',
+	sendAnywayRequired: 'This result requires explicit approval to send anyway. Review the warning before confirming again.',
+}
+
+const backgroundCopy = (pending: PopupPendingTransactionOrSignableMessage): BackgroundPendingTransactionOrSignableMessage => ({ ...pending, source: 'background' })
 
 async function hydratePendingTransactionsFromStorage() {
-	return (await browserStorageLocalGet2('pendingTransactionsAndMessages')).pendingTransactionsAndMessages ?? []
-}
-
-const getResultsForTransaction = (visualizedSimulationState: VisualizedSimulationState, transactionIdentifier: bigint) => {
-	return visualizedSimulationState.visualizedBlocks
-		.flatMap((block): readonly MaybeSimulatedTransaction[] => block.simulatedAndVisualizedTransactions)
-		.find((transaction) => transaction.transactionIdentifier === transactionIdentifier)
+	const pendingRequests = (await browserStorageLocalGet2('pendingTransactionsAndMessages')).pendingTransactionsAndMessages ?? []
+	return pendingRequests.map((pending): ShownPendingTransactionOrSignableMessage => ({ ...pending, source: 'storage' }))
 }
 
 export function getAddressBookEntryForEdit(clickedEntry: AddressBookEntry, addressBookEntries: readonly AddressBookEntry[]) {
@@ -109,6 +151,21 @@ export function shouldDisableSignableMessageConfirm(params: {
 }) {
 	if (!params.isValidMessage) return true
 	return !params.canSignMessage && !params.forceSendEnabled && !params.hasSupportedRpc
+}
+
+// Confirming needs the background's copy, a reviewable result and, for a failing or quarantined result or a gas edit not yet simulated, the send-anyway override; it never bypasses creation or signer blockers.
+export function shouldDisableConfirm(pending: ShownPendingTransactionOrSignableMessage | undefined, forceSendEnabled: boolean) {
+	if (!isBackgroundCopy(pending)) return true
+	if (!canAcceptConfirmation(pending, { reviewedResultId: pending.reviewedResultId, forceSend: forceSendEnabled })) return true
+	if (pending.type !== 'Transaction') {
+		return shouldDisableSignableMessageConfirm({
+			isValidMessage: pending.visualizedPersonalSignRequest.isValidMessage === true,
+			canSignMessage: isPossibleToSignMessage(pending.visualizedPersonalSignRequest, pending.activeAddress),
+			forceSendEnabled,
+			hasSupportedRpc: pending.visualizedPersonalSignRequest.rpcNetwork.httpsRpc !== undefined,
+		})
+	}
+	return false
 }
 
 export function getConfirmDialogDeliveryErrorMessage(error: unknown) {
@@ -152,7 +209,7 @@ function UnderTransactions(param: UnderTransactionsParams) {
 						</span>
 					</div>
 					<p class = 'card-header-title' style = 'white-space: nowrap;'>
-						{ pendingTransaction.transactionOrMessageCreationStatus === 'FailedToSimulate' ? pendingTransaction.transactionToSimulate.error.message : 'Simulating...' }
+						{ pendingTransaction.transactionOrMessageCreationStatus === 'FailedToSimulate' ? pendingTransaction.popupVisualisation.data.transactionCreationFailureReason : 'Simulating...' }
 					</p>
 					<WebsiteOriginText website = { pendingTransaction.website } class = 'card-header-website' />
 				</header>
@@ -183,10 +240,10 @@ function UnderTransactions(param: UnderTransactionsParams) {
 type TransactionNamesParams = {
 	includeCurrentTransaction: boolean
 	completeVisualizedSimulation: Signal<CompleteVisualizedSimulation>
-	currentPendingTransaction: Signal<PendingTransactionOrSignableMessage| undefined>
+	currentPendingTransaction: Signal<ShownPendingTransactionOrSignableMessage| undefined>
 }
 
-export function getTransactionStatusLabel(status: PendingTransactionOrSignableMessage['transactionOrMessageCreationStatus']) {
+export function getTransactionStatusLabel(status: ShownPendingTransactionOrSignableMessage['transactionOrMessageCreationStatus']) {
 	if (status === 'FailedToSimulate') return 'Simulation failed'
 	return status
 }
@@ -198,7 +255,7 @@ const TransactionNames = (param: TransactionNamesParams) => {
 		if (currentPendingTransactionOrSignableMessage.transactionOrMessageCreationStatus !== 'Simulated') return getTransactionStatusLabel(currentPendingTransactionOrSignableMessage.transactionOrMessageCreationStatus)
 		if (currentPendingTransactionOrSignableMessage.type === 'SignableMessage') return identifySignature(currentPendingTransactionOrSignableMessage.visualizedPersonalSignRequest).title
 		if (currentPendingTransactionOrSignableMessage.popupVisualisation.statusCode === 'failed') return 'Failing transaction'
-		const lastTx = currentPendingTransactionOrSignableMessage.popupVisualisation.statusCode !== 'success' || currentPendingTransactionOrSignableMessage.popupVisualisation.data.visualizedSimulationState.success === false ? undefined : getResultsForTransaction(currentPendingTransactionOrSignableMessage.popupVisualisation.data.visualizedSimulationState, currentPendingTransactionOrSignableMessage.transactionIdentifier)
+		const lastTx = getVisualizedTransactionResult(currentPendingTransactionOrSignableMessage.popupVisualisation, currentPendingTransactionOrSignableMessage.transactionIdentifier)
 		if (lastTx === undefined) return 'Could not find transaction...'
 		return identifyTransaction(lastTx).title
 	}
@@ -229,8 +286,8 @@ const TransactionNames = (param: TransactionNamesParams) => {
 }
 
 type TransactionCardParams = {
-	currentPendingTransaction: ReadonlySignal<PendingTransactionOrSignableMessage | undefined>,
-	pendingTransactionsAndSignableMessages: readonly PendingTransactionOrSignableMessage[],
+	currentPendingTransaction: ReadonlySignal<ShownPendingTransactionOrSignableMessage | undefined>,
+	pendingTransactionsAndSignableMessages: readonly ShownPendingTransactionOrSignableMessage[],
 	renameAddressCallBack: RenameAddressCallBack,
 	editEnsNamedHashCallBack: EditEnsNamedHashCallBack,
 	currentBlockNumber: Signal<bigint | undefined>,
@@ -243,6 +300,7 @@ function FailedTransactionPreviewDetails({
 	transactionIdentifier,
 	originalRequestParameters,
 	addressMetaData,
+	parsedInputData,
 	created,
 	errorMessage,
 	isGasEstimationError,
@@ -256,6 +314,7 @@ function FailedTransactionPreviewDetails({
 	transactionIdentifier: bigint
 	originalRequestParameters: OriginalSendRequestParameters
 	addressMetaData: readonly AddressBookEntry[]
+	parsedInputData: EnrichedEthereumInputData | undefined
 	created: Date
 	errorMessage: string
 	isGasEstimationError: boolean
@@ -305,7 +364,7 @@ function FailedTransactionPreviewDetails({
 			<div style = 'margin-top: 10px;'>
 				<p class = 'paragraph' style = 'color: var(--subtitle-text-color)'>Transaction Input</p>
 				{ rawRequest === undefined
-					? <TransactionInput parsedInputData = { undefined } input = { input } to = { to } addressMetaData = { addressMetaData } renameAddressCallBack = { renameAddressCallBack } />
+					? <TransactionInput parsedInputData = { parsedInputData } input = { input } to = { to } addressMetaData = { addressMetaData } renameAddressCallBack = { renameAddressCallBack } />
 					: <div class = 'textbox'><pre>{ dataStringWith0xStart(rawRequest) }</pre></div>
 				}
 			</div>
@@ -342,7 +401,7 @@ function TransactionCard(param: TransactionCardParams) {
 
 type TransactionCardContentParams = {
 	currentPendingTransaction: ReadonlySignal<SimulatedPendingTransaction | undefined>,
-	pendingTransactionsAndSignableMessages: readonly PendingTransactionOrSignableMessage[],
+	pendingTransactionsAndSignableMessages: readonly ShownPendingTransactionOrSignableMessage[],
 	renameAddressCallBack: RenameAddressCallBack,
 	editEnsNamedHashCallBack: EditEnsNamedHashCallBack,
 	currentBlockNumber: Signal<bigint | undefined>,
@@ -350,7 +409,7 @@ type TransactionCardContentParams = {
 	numberOfUnderTransactions: number,
 }
 
-function getRenderableTransaction(currentPendingTransaction: PendingTransactionOrSignableMessage | undefined): SimulatedPendingTransaction | undefined {
+function getRenderableTransaction(currentPendingTransaction: ShownPendingTransactionOrSignableMessage | undefined): SimulatedPendingTransaction | undefined {
 	if (currentPendingTransaction === undefined || currentPendingTransaction.type !== 'Transaction') return undefined
 	if (currentPendingTransaction.transactionOrMessageCreationStatus !== 'Simulated' && currentPendingTransaction.transactionOrMessageCreationStatus !== 'FailedToSimulate') return undefined
 	return currentPendingTransaction
@@ -367,19 +426,22 @@ function TransactionCardContent(param: TransactionCardContentParams) {
 	if (currentPendingTransaction === undefined) return <></>
 	const popupVisualisation = currentPendingTransaction.popupVisualisation
 	const getErrorMesssage = () => {
+		// The card is labelled as a gas estimation error whenever the transaction failed to be created, so its reason wins over a later simulation failure.
+		if (!popupVisualisation.data.transactionToSimulate.success) return popupVisualisation.data.transactionCreationFailureReason ?? 'Unknown error'
 		if (popupVisualisation.statusCode === 'failed') return `${ popupVisualisation.data.error.decodedErrorMessage } ${ popupVisualisation.data.error.data !== undefined ? ` (data: '${ popupVisualisation.data.error.data }')` : '' }`
-		if (!popupVisualisation.data.transactionToSimulate.success) return popupVisualisation.data.transactionToSimulate.error.message
 		return 'Unknown error'
 	}
 	if (popupVisualisation.statusCode === 'failed' || popupVisualisation.data.transactionToSimulate.success === false) {
-		const addressMetaData = popupVisualisation.statusCode === 'success' ? popupVisualisation.data.addressBookEntries : []
-		const safeFlow = getSafeTransactionPendingFlow(currentPendingTransaction)
+		const failedTransactionPreview = popupVisualisation.data.failedTransactionPreview
+		const addressMetaData = failedTransactionPreview?.addressBookEntries ?? []
+		const safeFlow = getGnosisSafeTransactionPendingFlow(currentPendingTransaction)
 		return <>
 			<FailedTransactionPreviewDetails
 				website = { currentPendingTransaction.transactionToSimulate.website }
 				transactionIdentifier = { currentPendingTransaction.transactionIdentifier }
 				originalRequestParameters = { currentPendingTransaction.originalRequestParameters }
 				addressMetaData = { addressMetaData }
+				parsedInputData = { failedTransactionPreview?.parsedInputData }
 				created = { currentPendingTransaction.created }
 				errorMessage = { getErrorMesssage() }
 				isGasEstimationError = { !popupVisualisation.data.transactionToSimulate.success }
@@ -389,8 +451,8 @@ function TransactionCardContent(param: TransactionCardContentParams) {
 				currentBlockNumber = { param.currentBlockNumber }
 				renameAddressCallBack = { param.renameAddressCallBack }
 			/>
-			{ safeFlow?.kind !== 'proposal' ? <></> : <SafeProposalSigningRequestCard
-				safeTransaction = { safeFlow.pending.safeTransaction }
+			{ safeFlow?.kind !== 'proposal' ? <></> : <GnosisSafeProposalSigningRequestCard
+				safeTransaction = { safeFlow.pending.safeFlow.safeTransaction }
 				addressMetaData = { addressMetaData }
 				rpcNetwork = { popupVisualisation.statusCode === 'success' ? popupVisualisation.data.simulationState.rpcNetwork : undefined }
 				renameAddressCallBack = { param.renameAddressCallBack }
@@ -424,7 +486,7 @@ function SuccessfulTransactionCardContent(param: SuccessfulTransactionCardConten
 	}
 	const simTx = getResultsForTransaction(popupVisualisation.data.visualizedSimulationState, currentPendingTransaction.transactionIdentifier)
 	if (simTx === undefined) return <p> Unable to find simulation results for the transaction</p>
-	const safeFlow = getSafeTransactionPendingFlow(currentPendingTransaction)
+	const safeFlow = getGnosisSafeTransactionPendingFlow(currentPendingTransaction)
 	const simulationBlockNumber = getSimulationDisplayBlockNumber(popupVisualisation.data.simulationState.blockNumber, popupVisualisation.data.visualizedSimulationState.visualizedBlocks.length)
 	return <>
 		<div class = 'card' style = { `top: ${ param.numberOfUnderTransactions * -HALF_HEADER_HEIGHT }px` }>
@@ -463,8 +525,10 @@ function SuccessfulTransactionCardContent(param: SuccessfulTransactionCardConten
 
 				<RawTransactionDetailsCard isRawTransaction = { simTx.originalRequestParameters.method === 'eth_sendRawTransaction' } transaction = { simTx.transaction } transactionIdentifier = { simTx.transactionIdentifier } parsedInputData = { simTx.parsedInputData } renameAddressCallBack = { param.renameAddressCallBack } gasSpent = { 'gasSpent' in simTx ? simTx.gasSpent : undefined } addressMetaData = { addressMetaData } />
 
-				{ safeFlow?.kind !== 'proposal' ? <></> : <SafeProposalSigningRequestCard
-					safeTransaction = { safeFlow.pending.safeTransaction }
+				<GnosisSafeExecutionSimulationNotice transaction = { simTx }/>
+
+				{ safeFlow?.kind !== 'proposal' ? <></> : <GnosisSafeProposalSigningRequestCard
+					safeTransaction = { safeFlow.pending.safeFlow.safeTransaction }
 					addressMetaData = { addressMetaData.value }
 					rpcNetwork = { rpcNetwork.value }
 					renameAddressCallBack = { param.renameAddressCallBack }
@@ -476,18 +540,18 @@ function SuccessfulTransactionCardContent(param: SuccessfulTransactionCardConten
 					renameAddressCallBack = { param.renameAddressCallBack }
 				/>
 
-				<span class = 'log-table' style = 'margin-top: 10px; grid-template-columns: max-content auto auto; grid-column-gap: 5px;'>
-					<div class = 'log-cell'>
-						{ simTx.transactionStatus === 'Failed To Simulate' ? <></> : <>
-							<span class = 'log-table' style = { { display: 'inline-flex'} }>
-							<GasFee tx = { simTx } rpcNetwork = { rpcNetwork } />
+				<div class = 'transaction-card-footer'>
+					{ simTx.transactionStatus === 'Failed To Simulate' ? <></> :
+						<div class = 'log-cell'>
+							<span class = 'log-table' style = { { display: 'inline-flex' } }>
+								<GasFee tx = { simTx } rpcNetwork = { rpcNetwork } />
 							</span>
-						</> }
-					</div>
-					<div class = 'log-cell' style = 'justify-content: center;'>
+						</div>
+					}
+					<div class = 'log-cell'>
 						<TransactionCreated created = { currentPendingTransaction.created } />
 					</div>
-					<div class = 'log-cell' style = 'justify-content: right;'>
+					<div class = 'log-cell'>
 						<SimulatedInBlockNumber
 							simulationBlockNumber = { simulationBlockNumber }
 							currentBlockNumber = { param.currentBlockNumber }
@@ -495,38 +559,38 @@ function SuccessfulTransactionCardContent(param: SuccessfulTransactionCardConten
 							rpcConnectionStatus = { param.rpcConnectionStatus }
 						/>
 					</div>
-				</span>
+				</div>
 			</div>
 		</div>
 	</>
 }
 
 type CheckBoxesParams = {
-	currentPendingTransactionOrSignableMessage: ReadonlySignal<PendingTransactionOrSignableMessage | undefined>,
+	currentPendingTransactionOrSignableMessage: ReadonlySignal<ShownPendingTransactionOrSignableMessage | undefined>,
 	forceSend: Signal<boolean>,
 	addressBookEntries?: readonly AddressBookEntry[],
 }
 
-function SafeSignerErrorAddress({ label, address, addressBookEntries }: { label: string, address: bigint, addressBookEntries: readonly AddressBookEntry[] }) {
+function GnosisSafeSignerErrorAddress({ label, address, addressBookEntries }: { label: string, address: bigint, addressBookEntries: readonly AddressBookEntry[] }) {
 	return <>
 		<dt>{ label }</dt>
 		<dd><SmallAddress addressBookEntry = { getAddressBookEntryOrAFiller(addressBookEntries, address) } renameAddressCallBack = { () => undefined } noEditAddress = { true } /></dd>
 	</>
 }
 
-function SafeSignerErrorDetails({ details, addressBookEntries }: {
-	details: NonNullable<Extract<PendingTransactionOrSignableMessage['approvalStatus'], { status: 'SignerError' }>['safeSignerErrorDetails']>,
+function GnosisSafeSignerErrorDetails({ details, addressBookEntries }: {
+	details: NonNullable<Extract<ShownPendingTransactionOrSignableMessage['approvalStatus'], { status: 'SignerError' }>['safeSignerErrorDetails']>,
 	addressBookEntries: readonly AddressBookEntry[],
 }) {
 	switch (details.kind) {
 		case 'safeSigningAccountMismatch':
 			addressBookEntries = [...details.safeOwnerAddressBookEntries, ...addressBookEntries]
-			return <dl class = 'safe-signer-error-details'>
-				<SafeSignerErrorAddress label = 'Signing account' address = { details.requestedSigningAccount } addressBookEntries = { addressBookEntries } />
-				<SafeSignerErrorAddress label = 'Active Safe' address = { details.activeSafe } addressBookEntries = { addressBookEntries } />
-				{ details.requestedSafe === details.activeSafe ? <></> : <SafeSignerErrorAddress label = 'Transaction Safe' address = { details.requestedSafe } addressBookEntries = { addressBookEntries } /> }
-				<dt>Safe owners</dt>
-				<dd class = 'safe-signer-error-owner-list'>
+			return <dl class = 'gnosis-safe-signer-error-details'>
+				<GnosisSafeSignerErrorAddress label = 'Signing account' address = { details.requestedSigningAccount } addressBookEntries = { addressBookEntries } />
+				<GnosisSafeSignerErrorAddress label = 'Active Gnosis Safe' address = { details.activeSafe } addressBookEntries = { addressBookEntries } />
+				{ details.requestedSafe === details.activeSafe ? <></> : <GnosisSafeSignerErrorAddress label = 'Transaction Gnosis Safe' address = { details.requestedSafe } addressBookEntries = { addressBookEntries } /> }
+				<dt>Gnosis Safe owners</dt>
+				<dd class = 'gnosis-safe-signer-error-owner-list'>
 					{ details.safeOwnersUnavailableReason !== undefined
 						? <span>Owners unavailable: { details.safeOwnersUnavailableReason }</span>
 						: details.safeOwners.length === 0
@@ -536,8 +600,8 @@ function SafeSignerErrorDetails({ details, addressBookEntries }: {
 				</dd>
 			</dl>
 		case 'safeOwnerMismatch':
-			return <dl class = 'safe-signer-error-details'>
-				<SafeSignerErrorAddress label = 'Expected owner' address = { details.expectedOwner } addressBookEntries = { addressBookEntries } />
+			return <dl class = 'gnosis-safe-signer-error-details'>
+				<GnosisSafeSignerErrorAddress label = 'Expected owner' address = { details.expectedOwner } addressBookEntries = { addressBookEntries } />
 				<dt>Wallet account</dt>
 				<dd>{ details.walletAccount === undefined
 					? <span>No account selected</span>
@@ -546,6 +610,12 @@ function SafeSignerErrorDetails({ details, addressBookEntries }: {
 			</dl>
 		default: assertNever(details)
 	}
+}
+
+const SEND_ANYWAY_OVERRIDE_TEXTS: Record<SendAnywayOverrideReason, string> = {
+	failingTransaction: 'I understand that the transaction will fail but I want to send it anyway.',
+	quarantinedTransaction: 'I understand that there are issues with this transaction but I want to send it anyway against Interceptors recommendations.',
+	quarantinedSignature: 'I understand that there are issues with this signature request but I want to send it anyway against Interceptors recommendations.',
 }
 
 export const CheckBoxes = (params: CheckBoxesParams) => {
@@ -561,47 +631,31 @@ export const CheckBoxes = (params: CheckBoxesParams) => {
 		]
 		: []
 	const addressBookEntries = [...visualizedAddressBookEntries, ...(params.addressBookEntries ?? [])]
+	const overrideReason = getSendAnywayOverrideReason(current)
+	// A signer error keeps the request open for a retry, and a changed failure or quarantine reason during it clears the override, so the checkbox stays reachable.
+	const overrideCheckBox = overrideReason === undefined
+		? <></>
+		: <div style = { margins }>
+			<ErrorCheckBox text = { SEND_ANYWAY_OVERRIDE_TEXTS[overrideReason] } checked = { params.forceSend } />
+		</div>
 	if (current.approvalStatus.status === 'SignerError') return <div style = 'display: grid'>
 		<div style = { margins }>
 			<ErrorComponent text = { current.approvalStatus.message } />
 			{ current.approvalStatus.safeSignerErrorDetails === undefined
 				? <></>
-				: <SafeSignerErrorDetails details = { current.approvalStatus.safeSignerErrorDetails } addressBookEntries = { addressBookEntries } />
+				: <GnosisSafeSignerErrorDetails details = { current.approvalStatus.safeSignerErrorDetails } addressBookEntries = { addressBookEntries } />
 			}
 		</div>
+		{ overrideCheckBox }
 	</div>
-	if (current?.type === 'SignableMessage') {
-		const visualizedPersonalSignRequest = current.visualizedPersonalSignRequest
-		return  <>
-			{ isPossibleToSignMessage(visualizedPersonalSignRequest, visualizedPersonalSignRequest.activeAddress.address) && visualizedPersonalSignRequest.quarantine
-				? <div style = 'display: grid'>
-					<div style = 'margin: 0px; margin-bottom: 10px; margin-left: 20px; margin-right: 20px; '>
-						<ErrorCheckBox text = { 'I understand that there are issues with this signature request but I want to send it anyway against Interceptors recommendations.' } checked = { params.forceSend } />
-					</div>
-				</div>
-				: <></>
-			}
-		</>
-	}
-	if (current?.popupVisualisation.statusCode !== 'success' || current.popupVisualisation.data.visualizedSimulationState.success === false) return <></>
-	const currentResults = getResultsForTransaction(current.popupVisualisation.data.visualizedSimulationState, current.transactionIdentifier)
-
-	if (currentResults === undefined) return <></>
-	if (currentResults.transactionStatus !== 'Transaction Succeeded') return <div style = 'display: grid'>
-		<div style = { margins }>
-			<ErrorCheckBox text = { 'I understand that the transaction will fail but I want to send it anyway.' } checked = { params.forceSend } />
-		</div>
+	if (overrideReason === undefined) return <></>
+	return <div style = 'display: grid'>
+		{ overrideCheckBox }
 	</div>
-	if (currentResults.quarantine === true) return <div style = 'display: grid'>
-		<div style = { margins }>
-			<ErrorCheckBox text = { 'I understand that there are issues with this transaction but I want to send it anyway against Interceptors recommendations.' } checked = { params.forceSend } />
-		</div>
-	</div>
-	return <></>
 }
 
 type NetworkErrorParams = {
-	currentPendingTransactionOrSignableMessage: ReadonlySignal<PendingTransactionOrSignableMessage | undefined>
+	currentPendingTransactionOrSignableMessage: ReadonlySignal<ShownPendingTransactionOrSignableMessage | undefined>
 }
 
 const WebsiteErrors = ({ currentPendingTransactionOrSignableMessage }: NetworkErrorParams) => {
@@ -645,14 +699,23 @@ function ConfirmTransactionModal({ modalState, activeAddress, rpcEntries }: {
 	</div>
 }
 
-function ConfirmTransactionAlerts({ unexpectedError, clearUnexpectedError, rpcConnectionStatus, currentPendingTransaction }: {
+function ConfirmTransactionAlerts({ unexpectedError, clearUnexpectedError, rpcConnectionStatus, currentPendingTransaction, backgroundCopyUnavailable, reviewRefusal }: {
 	unexpectedError: CaughtError | undefined
 	clearUnexpectedError: () => Promise<void>
 	rpcConnectionStatus: ReadonlySignal<RpcConnectionStatus>
-	currentPendingTransaction: ReadonlySignal<PendingTransactionOrSignableMessage | undefined>
+	currentPendingTransaction: ReadonlySignal<ShownPendingTransactionOrSignableMessage | undefined>
+	backgroundCopyUnavailable: ReadonlySignal<boolean>
+	reviewRefusal: ConfirmationReviewRefusal | undefined
 }) {
+	const pending = currentPendingTransaction.value
+	const changedReviewId = isBackgroundCopy(pending) ? pending.reviewedResultId : undefined
 	return <>
 		<UnexpectedError close = { clearUnexpectedError } error = { unexpectedError }/>
+		{ backgroundCopyUnavailable.value
+			? <ErrorComponent text = { 'This request could not be loaded from the background, so it cannot be confirmed. Confirming becomes available if the background responds later.' }/>
+			: <></>
+		}
+		{ reviewRefusal !== undefined ? <div class = 'notification is-warning' role = 'status' data-confirmation-review-changed = { reviewRefusal === 'reviewChanged' ? changedReviewId : undefined }>{ confirmationRefusalMessages[reviewRefusal] }</div> : <></> }
 		<NetworkErrors rpcConnectionStatus = { rpcConnectionStatus }/>
 		<WebsiteErrors currentPendingTransactionOrSignableMessage = { currentPendingTransaction }/>
 		<InvalidMessage pendingTransactionOrSignableMessage = { currentPendingTransaction }/>
@@ -676,13 +739,13 @@ const RejectButton = ({ onClick, state }: RejectButtonParams) => {
 }
 
 type ButtonsParams = {
-	currentPendingTransactionOrSignableMessage: PendingTransactionOrSignableMessage | undefined
+	currentPendingTransactionOrSignableMessage: ShownPendingTransactionOrSignableMessage | undefined
 	reject: () => void
 	rejectButtonState: AsyncStates
 	approve: () => void
 	approveButtonState: AsyncStates
 	confirmDisabled: boolean
-	addToSafeStack?: () => void
+	addToGnosisSafeStack?: () => void
 	addToSafeStackButtonState?: AsyncStates
 	addToSafeStackDisabled?: boolean
 }
@@ -698,8 +761,8 @@ type ConfirmationActionButtonsParams = Omit<ButtonsParams, 'currentPendingTransa
 	waitingForSigner: boolean
 }
 
-export function ConfirmationActionButtons({ identified, signerName, simulationMode, waitingForSigner, reject, rejectButtonState, approve, approveButtonState, confirmDisabled, addToSafeStack, addToSafeStackButtonState = 'inactive', addToSafeStackDisabled = true }: ConfirmationActionButtonsParams) {
-	const addsSafeProposal = addToSafeStack !== undefined && !simulationMode
+export function ConfirmationActionButtons({ identified, signerName, simulationMode, waitingForSigner, reject, rejectButtonState, approve, approveButtonState, confirmDisabled, addToGnosisSafeStack, addToSafeStackButtonState = 'inactive', addToSafeStackDisabled = true }: ConfirmationActionButtonsParams) {
+	const addsSafeProposal = addToGnosisSafeStack !== undefined && !simulationMode
 	return <div class = 'confirmation-action-buttons-container'>
 		<div class = { `confirmation-action-buttons${ addsSafeProposal ? ' confirmation-action-buttons--safe' : '' }` }>
 			<AsyncActionButton
@@ -710,23 +773,23 @@ export function ConfirmationActionButtons({ identified, signerName, simulationMo
 				pendingText = 'Rejecting...'
 				onClick = { reject }
 			/>
-			{ addToSafeStack === undefined ? <></> : <AsyncActionButton
+			{ addToGnosisSafeStack === undefined ? <></> : <AsyncActionButton
 				class = 'button button--secondary button-overflow dialog-action-button'
 				state = { addToSafeStackButtonState }
 				disabled = { addToSafeStackDisabled || rejectButtonState === 'pending' || approveButtonState === 'pending' }
-				ariaLabel = 'Add unsigned to Safe stack'
-				pendingAriaLabel = 'Adding unsigned proposal to Safe stack...'
-				title = 'Add this proposal to the Safe stack without a signature'
+				ariaLabel = 'Add unsigned to Gnosis Safe stack'
+				pendingAriaLabel = 'Adding unsigned proposal to Gnosis Safe stack...'
+				title = 'Add this proposal to the Gnosis Safe stack without a signature'
 				text = 'Add unsigned'
 				pendingText = 'Adding unsigned...'
-				onClick = { addToSafeStack }
+				onClick = { addToGnosisSafeStack }
 			/> }
 			<AsyncActionButton
 				class = 'button is-primary button-overflow dialog-action-button'
 				state = { approveButtonState }
-				ariaLabel = { addsSafeProposal ? 'Sign and add to Safe stack' : undefined }
-				pendingAriaLabel = { addsSafeProposal ? 'Signing and adding proposal to Safe stack...' : undefined }
-				title = { addsSafeProposal ? 'Sign this proposal and add it to the Safe stack' : undefined }
+				ariaLabel = { addsSafeProposal ? 'Sign and add to Gnosis Safe stack' : undefined }
+				pendingAriaLabel = { addsSafeProposal ? 'Signing and adding proposal to Gnosis Safe stack...' : undefined }
+				title = { addsSafeProposal ? 'Sign this proposal and add it to the Gnosis Safe stack' : undefined }
 				text = { waitingForSigner
 					? <span class = 'confirmation-waiting-for-signer'>
 						<AsyncStatusIcon state = 'pending'/>
@@ -750,16 +813,15 @@ export function ConfirmationActionButtons({ identified, signerName, simulationMo
 	</div>
 }
 
-export const shouldDisableConfirmForApprovalStatus = (approvalStatus: PendingTransactionOrSignableMessage['approvalStatus']) => approvalStatus.status === 'WaitingForSigner'
 
-function ConfirmationButtons({ currentPendingTransactionOrSignableMessage, reject, rejectButtonState, approve, approveButtonState, confirmDisabled, addToSafeStack, addToSafeStackButtonState, addToSafeStackDisabled }: ButtonsParams) {
+function ConfirmationButtons({ currentPendingTransactionOrSignableMessage, reject, rejectButtonState, approve, approveButtonState, confirmDisabled, addToGnosisSafeStack, addToSafeStackButtonState, addToSafeStackDisabled }: ButtonsParams) {
 	if (currentPendingTransactionOrSignableMessage === undefined) return <RejectButton onClick = { reject } state = { rejectButtonState }/>
 	if (currentPendingTransactionOrSignableMessage.transactionOrMessageCreationStatus !== 'Simulated') return <RejectButton onClick = { reject } state = { rejectButtonState }/>
 
 	const signerName = currentPendingTransactionOrSignableMessage.type === 'Transaction' ? currentPendingTransactionOrSignableMessage.popupVisualisation.data.signerName : currentPendingTransactionOrSignableMessage.visualizedPersonalSignRequest.signerName
 	const identify = () => {
 		if (currentPendingTransactionOrSignableMessage.type === 'SignableMessage') return identifySignature(currentPendingTransactionOrSignableMessage.visualizedPersonalSignRequest)
-		const lastTx = currentPendingTransactionOrSignableMessage.popupVisualisation.statusCode !== 'success' || currentPendingTransactionOrSignableMessage.popupVisualisation.data.visualizedSimulationState.success === false ? undefined : getResultsForTransaction(currentPendingTransactionOrSignableMessage.popupVisualisation.data.visualizedSimulationState, currentPendingTransactionOrSignableMessage.transactionIdentifier)
+		const lastTx = getVisualizedTransactionResult(currentPendingTransactionOrSignableMessage.popupVisualisation, currentPendingTransactionOrSignableMessage.transactionIdentifier)
 		if (lastTx === undefined) return undefined
 		return identifyTransaction(lastTx)
 	}
@@ -776,19 +838,19 @@ function ConfirmationButtons({ currentPendingTransactionOrSignableMessage, rejec
 		approve = { approve }
 		approveButtonState = { approveButtonState }
 		confirmDisabled = { confirmDisabled }
-		addToSafeStack = { addToSafeStack }
+		addToGnosisSafeStack = { addToGnosisSafeStack }
 		addToSafeStackButtonState = { addToSafeStackButtonState }
 		addToSafeStackDisabled = { addToSafeStackDisabled }
 	/>
 }
 
 export function ConfirmTransaction() {
-	const currentPendingTransactionOrSignableMessage = useSignal<PendingTransactionOrSignableMessage | undefined>(undefined)
+	const currentPendingTransactionOrSignableMessage = useSignal<ShownPendingTransactionOrSignableMessage | undefined>(undefined)
 	const currentSafeTransactionFlow = useComputed(() => {
 		const pending = currentPendingTransactionOrSignableMessage.value
-		return pending?.type === 'Transaction' ? getSafeTransactionPendingFlow(pending) : undefined
+		return pending?.type === 'Transaction' ? getGnosisSafeTransactionPendingFlow(pending) : undefined
 	})
-	const pendingTransactionsAndSignableMessages = useSignal<readonly PendingTransactionOrSignableMessage[]>([])
+	const pendingTransactionsAndSignableMessages = useSignal<readonly ShownPendingTransactionOrSignableMessage[]>([])
 	const completeVisualizedSimulation = useSignal<CompleteVisualizedSimulation>(createPassthroughCompleteVisualizedSimulation())
 	const forceSend = useSignal<boolean>(false)
 	const currentBlockNumber = useSignal<undefined | bigint>(undefined)
@@ -797,19 +859,27 @@ export function ConfirmTransaction() {
 	const pendingTransactionAddedNotification = useSignal<boolean>(false)
 	const dismissedRawTransactionNotification = useSignal<bigint | undefined>(undefined)
 	const unexpectedError = useSignal<CaughtError | undefined>(undefined)
-	const rpcEntries = useSignal<RpcEntries>([])
+	const rpcEntries = useRpcConnectionsList()
 	const pendingTransactionsDataPriority = useSignal(0)
 	const simulationDataPriority = useSignal(0)
 	const networkDataPriority = useSignal(0)
+	const bootstrapGaveUp = useSignal<boolean>(false)
+	// Derived from the shown request, so any background copy clears the error however it arrives.
+	const backgroundCopyUnavailable = useComputed(() => bootstrapGaveUp.value && !isBackgroundCopy(currentPendingTransactionOrSignableMessage.value))
 
-	const applyPendingTransactions = (pendingTransactions: readonly PendingTransactionOrSignableMessage[], priority: number) => {
+	// Normalize legacy failure reasons without discarding the background provenance used to validate approvals.
+	const applyPendingTransactions = (receivedPendingTransactions: readonly ShownPendingTransactionOrSignableMessage[], priority: number) => {
 		if (priority < pendingTransactionsDataPriority.value) return
 		pendingTransactionsDataPriority.value = priority
+		const pendingTransactions = receivedPendingTransactions.map((pending) => pending.type === 'Transaction' ? addMissingTransactionCreationFailureReason(pending) : pending)
 		const previousPendingTransactions = pendingTransactionsAndSignableMessages.value
 		pendingTransactionsAndSignableMessages.value = pendingTransactions
 		if (previousPendingTransactions.length > 0 && pendingTransactions.length > previousPendingTransactions.length) pendingTransactionAddedNotification.value = true
 		const firstMessage = pendingTransactions[0]
 		if (firstMessage === undefined) return
+		const previousMessage = currentPendingTransactionOrSignableMessage.value
+		// Re-simulations that only change fees, timestamps or balances keep the override; a new request, failure or quarantine reason needs a new acknowledgement.
+		if (previousMessage === undefined || !isSameSendAnywayConsent(previousMessage, firstMessage)) forceSend.value = false
 		currentPendingTransactionOrSignableMessage.value = firstMessage
 		if (firstMessage.type === 'Transaction' && firstMessage.transactionOrMessageCreationStatus === 'Simulating') {
 			markPerformanceOnce(POPUP_PERFORMANCE_MARKS.confirmTransactionSimulationStarted)
@@ -841,14 +911,6 @@ export function ConfirmTransaction() {
 			if (!maybeParsed.success) return false // not a message we are interested in
 			const parsed = maybeParsed.value
 
-			if (parsed.method === 'popup_settingsUpdated') {
-				sendPopupMessageToBackgroundPage({ method: 'popup_requestSettings' })
-				return false
-			}
-			if (parsed.method === 'popup_requestSettingsReply') {
-				rpcEntries.value = parsed.data.rpcEntries
-				return false
-			}
 			if (parsed.method === 'popup_UnexpectedErrorOccured') {
 				unexpectedError.value = parsed.data
 				return false
@@ -885,19 +947,18 @@ export function ConfirmTransaction() {
 				applyNetworkData(updateConfirmTransactionDialogPendingTransactions.data.currentBlockNumber, updateConfirmTransactionDialogPendingTransactions.data.rpcConnectionStatus, CONFIRM_TRANSACTION_DATA_PRIORITY.push)
 				const firstMessage = updateConfirmTransactionDialogPendingTransactions.data.pendingTransactionAndSignableMessages[0]
 				if (firstMessage === undefined) throw new Error('message data was undefined')
-				applyPendingTransactions(updateConfirmTransactionDialogPendingTransactions.data.pendingTransactionAndSignableMessages, CONFIRM_TRANSACTION_DATA_PRIORITY.push)
+				applyPendingTransactions(updateConfirmTransactionDialogPendingTransactions.data.pendingTransactionAndSignableMessages.map(backgroundCopy), CONFIRM_TRANSACTION_DATA_PRIORITY.push)
 			}
 			return false
 		}
-		noReplyExpectingBrowserRuntimeOnMessageListener(popupMessageListener)
-		return () => browser.runtime.onMessage.removeListener(popupMessageListener)
+		return noReplyExpectingBrowserRuntimeOnMessageListener(popupMessageListener)
 	}, [])
 
 	useEffect(() => {
 		let cancelled = false
 		const applyBootstrapData = (bootstrapData: ConfirmTransactionBootstrapData) => {
 			if (cancelled) return
-			applyPendingTransactions(bootstrapData.pendingTransactionAndSignableMessages, CONFIRM_TRANSACTION_DATA_PRIORITY.bootstrap)
+			applyPendingTransactions(bootstrapData.pendingTransactionAndSignableMessages.map(backgroundCopy), CONFIRM_TRANSACTION_DATA_PRIORITY.bootstrap)
 			if (CONFIRM_TRANSACTION_DATA_PRIORITY.bootstrap >= simulationDataPriority.value) {
 				simulationDataPriority.value = CONFIRM_TRANSACTION_DATA_PRIORITY.bootstrap
 				completeVisualizedSimulation.value = bootstrapData.visualizedSimulatorState
@@ -908,27 +969,21 @@ export function ConfirmTransaction() {
 			if (cancelled || pendingTransactions.length === 0) return
 			applyPendingTransactions(pendingTransactions, CONFIRM_TRANSACTION_DATA_PRIORITY.storage)
 		})
-		void sendPopupMessageWithReply({ method: 'popup_readyAndListening', data: { page: 'confirmTransaction' } }).then((reply) => {
-			if (cancelled || reply?.method !== 'popup_readyAndListening') return
-			const bootstrapData = reply.data.confirmTransactionBootstrap
-			if (bootstrapData === undefined) return
-			applyBootstrapData(bootstrapData)
-		})
-		void bootstrapConfirmTransactionDialog(() => cancelled || currentPendingTransactionOrSignableMessage.value !== undefined, applyBootstrapData)
-		sendPopupMessageToBackgroundPage({ method: 'popup_requestSettings' })
+		// Keeps retrying while only the storage first paint is shown, since confirming needs the background's copy.
+		void bootstrapConfirmTransactionDialog(() => cancelled || isBackgroundCopy(currentPendingTransactionOrSignableMessage.value), applyBootstrapData, () => { bootstrapGaveUp.value = true })
 		return () => {
 			cancelled = true
 		}
 	}, [])
 
-	async function approveTransaction() {
-		if (currentPendingTransactionOrSignableMessage.value === undefined) throw new Error('dialogState is not set')
+	async function approveTransaction(accept: TransactionConfirmation) {
 		pendingTransactionAddedNotification.value = false
 		const currentWindow = await browser.windows.getCurrent()
 		checkAndThrowRuntimeLastError()
 		if (currentWindow.id === undefined) throw new Error('could not get our own Id!')
-		const deliveryError = await sendConfirmDialogMessage({ method: 'popup_confirmDialog', data: { uniqueRequestIdentifier: currentPendingTransactionOrSignableMessage.value.uniqueRequestIdentifier, action: 'accept' } })
+		const deliveryError = await sendConfirmDialogMessage(accept)
 		if (deliveryError !== undefined) unexpectedError.value = deliveryError
+		return deliveryError === undefined
 	}
 	async function rejectTransaction() {
 		if (currentPendingTransactionOrSignableMessage.value === undefined) throw new Error('dialogState is not set')
@@ -941,12 +996,10 @@ export function ConfirmTransaction() {
 		const getPossibleErrorString = () => {
 			const pending = currentPendingTransactionOrSignableMessage.value
 			if (pending === undefined) return undefined
-			if (pending.transactionOrMessageCreationStatus === 'FailedToSimulate') return pending.transactionToSimulate.error.message
+			if (pending.transactionOrMessageCreationStatus === 'FailedToSimulate') return pending.popupVisualisation.data.transactionCreationFailureReason
 			if (pending.transactionOrMessageCreationStatus !== 'Simulated') return undefined
 			if (pending.type !== 'Transaction') return undefined
-			if (pending.popupVisualisation.statusCode !== 'success' ) return undefined
-			if (pending.popupVisualisation.data.visualizedSimulationState.success === false) return undefined
-			const results = getResultsForTransaction(pending.popupVisualisation.data.visualizedSimulationState, pending.transactionIdentifier)
+			const results = getVisualizedTransactionResult(pending.popupVisualisation, pending.transactionIdentifier)
 			if (results === undefined) return undefined
 			return results.transactionStatus !== 'Transaction Succeeded' ? results.error.message : undefined
 		}
@@ -961,15 +1014,30 @@ export function ConfirmTransaction() {
 	const { value: rejectButtonState, waitFor: waitForRejectTransaction, reset: resetRejectButton } = useAsyncState<void>()
 	const { value: approveButtonState, waitFor: waitForApproveTransaction, reset: resetApproveButton } = useAsyncState<void>()
 	const { value: addToSafeStackButtonState, waitFor: waitForAddToSafeStack, reset: resetAddToSafeStackButton } = useAsyncState<void>()
+	const completedReviewAttempt = useSignal<ConfirmReviewAttempt | undefined>(undefined)
+	const reviewRefusal = useComputed(() => getConfirmationReviewRefusal(currentPendingTransactionOrSignableMessage.value, completedReviewAttempt.value))
 	const reject = () => {
 		resetRejectButton()
 		waitForRejectTransaction(rejectTransaction)
 	}
 	const approve = () => {
+		const pending = currentPendingTransactionOrSignableMessage.value
+		if (!isBackgroundCopy(pending)) return
+		const attempt: ConfirmReviewAttempt = { uniqueRequestIdentifier: pending.uniqueRequestIdentifier, instanceId: pending.instanceId, reviewedResultId: pending.reviewedResultId, forceSend: forceSend.value }
+		completedReviewAttempt.value = undefined
+		// Captured at click time, so results that arrive while the approval is in flight cannot change what is accepted.
+		const accept: TransactionConfirmation = { method: 'popup_confirmDialog', data: {
+			uniqueRequestIdentifier: pending.uniqueRequestIdentifier,
+			action: 'accept',
+			reviewedResultId: pending.reviewedResultId,
+			forceSend: forceSend.value,
+		} }
 		resetApproveButton()
-		waitForApproveTransaction(approveTransaction)
+		waitForApproveTransaction(async () => {
+			if (await approveTransaction(accept)) completedReviewAttempt.value = attempt
+		})
 	}
-	const addToSafeStack = () => {
+	const addToGnosisSafeStack = () => {
 		const pending = currentPendingTransactionOrSignableMessage.value
 		if (pending === undefined) return
 		resetAddToSafeStackButton()
@@ -992,36 +1060,12 @@ export function ConfirmTransaction() {
 		await sendPopupMessageToBackgroundPage({ method: 'popup_refreshConfirmTransactionDialogSimulation' })
 	}
 
-	const isConfirmDisabled = useComputed(() => {
-		if (currentPendingTransactionOrSignableMessage.value === undefined) return true
-		if (currentPendingTransactionOrSignableMessage.value.transactionOrMessageCreationStatus !== 'Simulated') return true
-		if (shouldDisableConfirmForApprovalStatus(currentPendingTransactionOrSignableMessage.value.approvalStatus)) return true
-		if (currentPendingTransactionOrSignableMessage.value.type !== 'Transaction') {
-			return shouldDisableSignableMessageConfirm({
-				isValidMessage: currentPendingTransactionOrSignableMessage.value.visualizedPersonalSignRequest.isValidMessage === true,
-				canSignMessage: isPossibleToSignMessage(currentPendingTransactionOrSignableMessage.value.visualizedPersonalSignRequest, currentPendingTransactionOrSignableMessage.value.activeAddress),
-				forceSendEnabled: forceSend.value,
-				hasSupportedRpc: currentPendingTransactionOrSignableMessage.value.visualizedPersonalSignRequest.rpcNetwork.httpsRpc !== undefined,
-			})
-		}
-		if (forceSend.value) return false
-		if (currentPendingTransactionOrSignableMessage.value.popupVisualisation === undefined) return true
-		if (currentPendingTransactionOrSignableMessage.value.popupVisualisation.statusCode !== 'success') return true
-		if (currentPendingTransactionOrSignableMessage.value.popupVisualisation.data.visualizedSimulationState.success === false) return true
-		const lastTx = getResultsForTransaction(currentPendingTransactionOrSignableMessage.value.popupVisualisation.data.visualizedSimulationState, currentPendingTransactionOrSignableMessage.value.transactionIdentifier)
-		if (lastTx === undefined) return true
-		if (lastTx.transactionStatus !== 'Transaction Succeeded') return true
-		if (lastTx.quarantine) return true
-		return false
-	})
+	const isConfirmDisabled = useComputed(() => shouldDisableConfirm(currentPendingTransactionOrSignableMessage.value, forceSend.value))
 	const isAddToSafeStackDisabled = useComputed(() => {
 		const pending = currentPendingTransactionOrSignableMessage.value
-		if (pending?.type !== 'Transaction' || getSafeTransactionPendingFlow(pending)?.kind !== 'proposal') return true
-		if (pending.approvalStatus.status === 'WaitingForSigner') return true
-		if (pending.transactionOrMessageCreationStatus !== 'Simulated' || pending.popupVisualisation.statusCode !== 'success') return true
-		if (pending.popupVisualisation.data.visualizedSimulationState.success === false) return true
-		const lastTx = getResultsForTransaction(pending.popupVisualisation.data.visualizedSimulationState, pending.transactionIdentifier)
-		return lastTx === undefined || lastTx.transactionStatus !== 'Transaction Succeeded' || lastTx.quarantine
+		if (pending?.type !== 'Transaction' || getGnosisSafeTransactionPendingFlow(pending)?.kind !== 'proposal') return true
+		// Adding to the Gnosis Safe stack has no send-anyway override and requires the same background-reviewed result.
+		return shouldDisableConfirm(pending, false)
 	})
 
 	function getCurrentAddressBookEntries() {
@@ -1043,7 +1087,7 @@ export function ConfirmTransaction() {
 		}
 	}
 
-	const getLoadingText = (current: PendingTransactionOrSignableMessage | undefined) => {
+	const getLoadingText = (current: ShownPendingTransactionOrSignableMessage | undefined) => {
 		if (current === undefined) return 'Initializing...'
 		if (current.transactionOrMessageCreationStatus === 'Crafting') return 'Crafting Transaction...'
 		if (current.transactionOrMessageCreationStatus === 'Simulating') return 'Simulating Transaction...'
@@ -1065,7 +1109,7 @@ export function ConfirmTransaction() {
 					<Hint>
 						<ConfirmTransactionModal modalState = { modalState } activeAddress = { currentPendingTransactionOrSignableMessage.value?.activeAddress } rpcEntries = { rpcEntries }/>
 						<div class = 'block popup-block popup-block-scroll' style = 'padding: 0px;'>
-							<ConfirmTransactionAlerts unexpectedError = { unexpectedError.value } clearUnexpectedError = { clearUnexpectedError } rpcConnectionStatus = { rpcConnectionStatus } currentPendingTransaction = { currentPendingTransactionOrSignableMessage }/>
+							<ConfirmTransactionAlerts unexpectedError = { unexpectedError.value } clearUnexpectedError = { clearUnexpectedError } rpcConnectionStatus = { rpcConnectionStatus } currentPendingTransaction = { currentPendingTransactionOrSignableMessage } backgroundCopyUnavailable = { backgroundCopyUnavailable } reviewRefusal = { reviewRefusal.value }/>
 								<CenterToPageTextSpinner text = { loadingText }/>
 					</div>
 				</Hint>
@@ -1078,7 +1122,7 @@ export function ConfirmTransaction() {
 					<ConfirmTransactionModal modalState = { modalState } activeAddress = { currentPendingTransactionOrSignableMessage.value?.activeAddress } rpcEntries = { rpcEntries }/>
 					<div class = 'block popup-block popup-block-scroll' style = 'padding: 0px'>
 						<div style = 'position: sticky; top: 0; z-index: 1;'>
-							<ConfirmTransactionAlerts unexpectedError = { unexpectedError.value } clearUnexpectedError = { clearUnexpectedError } rpcConnectionStatus = { rpcConnectionStatus } currentPendingTransaction = { currentPendingTransactionOrSignableMessage }/>
+							<ConfirmTransactionAlerts unexpectedError = { unexpectedError.value } clearUnexpectedError = { clearUnexpectedError } rpcConnectionStatus = { rpcConnectionStatus } currentPendingTransaction = { currentPendingTransactionOrSignableMessage } backgroundCopyUnavailable = { backgroundCopyUnavailable } reviewRefusal = { reviewRefusal.value }/>
 					</div>
 					<div class = 'popup-contents'>
 						<div style = 'margin: 10px'>
@@ -1091,11 +1135,11 @@ export function ConfirmTransaction() {
 								/>
 								: <></>
 							}
-							{ currentSafeTransactionFlow.value?.kind === 'proposal' ? <SafeProposalDetails safeTx = { currentSafeTransactionFlow.value.pending.safeTransaction.safeTx } messageReview = { currentSafeTransactionFlow.value.pending.safeTransaction.messageReview } /> : <></> }
+							{ currentSafeTransactionFlow.value?.kind === 'proposal' ? <GnosisSafeProposalDetails safeTx = { currentSafeTransactionFlow.value.pending.safeFlow.safeTransaction.safeTx } messageReview = { currentSafeTransactionFlow.value.pending.safeFlow.safeTransaction.messageReview } /> : <></> }
 							{ currentSafeTransactionFlow.value?.kind === 'proposal'
 								? <DinoSaysNotification
-									text = { `This transaction will be wrapped as Gnosis Safe transaction nonce ${ currentSafeTransactionFlow.value.pending.safeTransaction.safeTx.message.nonce.toString() }. Both choices add it to the local optimistic Gnosis Safe stack: Sign & add includes the signature from the owner selected in your wallet, while Add unsigned stores it without a signature. It will not be broadcast automatically.` }
-									narrowSummary = { `Gnosis Safe transaction nonce ${ currentSafeTransactionFlow.value.pending.safeTransaction.safeTx.message.nonce.toString() }` }
+									text = { `This transaction will be wrapped as Gnosis Safe transaction nonce ${ currentSafeTransactionFlow.value.pending.safeFlow.safeTransaction.safeTx.message.nonce.toString() }. Both choices add it to the local optimistic Gnosis Safe stack: Sign & add includes the signature from the owner selected in your wallet, while Add unsigned stores it without a signature. It will not be broadcast automatically.` }
+									narrowSummary = { `Gnosis Safe transaction nonce ${ currentSafeTransactionFlow.value.pending.safeFlow.safeTransaction.safeTx.message.nonce.toString() }` }
 									close = { () => undefined }
 								/>
 								: <></>
@@ -1141,7 +1185,7 @@ export function ConfirmTransaction() {
 						approve = { approve }
 						approveButtonState = { approveButtonState.value.state }
 						confirmDisabled = { isConfirmDisabled.value }
-						addToSafeStack = { currentSafeTransactionFlow.value?.kind === 'proposal' ? addToSafeStack : undefined }
+						addToGnosisSafeStack = { currentSafeTransactionFlow.value?.kind === 'proposal' ? addToGnosisSafeStack : undefined }
 						addToSafeStackButtonState = { addToSafeStackButtonState.value.state }
 						addToSafeStackDisabled = { isAddToSafeStackDisabled.value }
 					/>

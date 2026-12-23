@@ -1,7 +1,7 @@
 
 import { sendPopupMessageToBackgroundPage, sendPopupMessageToBackgroundPageWithoutUnexpectedErrorReport } from '../../background/backgroundUtils.js'
 import { MessageToPopup, type ImportSettingsReply } from '../../types/interceptor-messages.js'
-import { type RpcEntries, RpcEntry } from '../../types/rpc.js'
+import { RpcEntry } from '../../types/rpc.js'
 import { useEffect } from 'preact/hooks'
 import { ErrorComponent } from '../subcomponents/Error.js'
 import { DinoSaysNotification } from '../subcomponents/DinoSays.js'
@@ -9,15 +9,15 @@ import { ConfigureRpcConnection } from '../subcomponents/ConfigureRpcConnection.
 import { Collapsible } from '../subcomponents/Collapsible.js'
 import { DEFAULT_RPCS } from '../../config/defaults.js'
 import { getChainName } from '../../utils/constants.js'
-import { getRpcList } from '../../background/storageVariables.js'
 import { useComputed, useSignal } from '@preact/signals'
 import { serialize } from '../../types/wire-types.js'
 import { noReplyExpectingBrowserRuntimeOnMessageListener } from '../../utils/browser.js'
 import { resolveSignal, type SignalOrValue } from '../../utils/signals.js'
 import { useAsyncState } from '../../utils/preact-utilities.js'
 import { AsyncActionButton } from '../subcomponents/AsyncAction.js'
-import { shouldApplyInitialRpcEntries, shouldOfferBundledRpcReset } from '../../utils/rpcConnectionUi.js'
-import { reportUnexpectedError } from '../../utils/errors.js'
+import { shouldOfferBundledRpcReset } from '../../utils/rpcConnectionUi.js'
+import { requestPopupSettingsChange } from '../popupSettingsChange.js'
+import { RpcConnectionsProvider, useRpcConnectionsState } from '../hooks/useRpcConnectionsList.js'
 
 type CheckBoxSettingParam = {
 	text: string
@@ -94,9 +94,7 @@ function ImportExport() {
 			downloadFile('interceptorSettingsAndAddressbook.json', parsed.data.fileContents)
 			return false
 		}
-		noReplyExpectingBrowserRuntimeOnMessageListener(popupMessageListener)
-
-		return () => browser.runtime.onMessage.removeListener(popupMessageListener)
+		return noReplyExpectingBrowserRuntimeOnMessageListener(popupMessageListener)
 	}, [])
 
 	const importSettings = (inputElement: { target: EventTarget | EventTarget & { files: FileList } | null }) => {
@@ -144,6 +142,10 @@ function ImportExport() {
 }
 
 export function SettingsView() {
+	return <RpcConnectionsProvider><SettingsContent /></RpcConnectionsProvider>
+}
+
+function SettingsContent() {
 	const useTabsInsteadOfPopup = useSignal<boolean>(false)
 	const metamaskCompatibilityMode = useSignal<boolean>(false)
 	const safeAppsCompatibilityMode = useSignal<boolean>(false)
@@ -163,8 +165,7 @@ export function SettingsView() {
 			useTabsInsteadOfPopup.value = parsed.data.useTabsInsteadOfPopup
 			return false
 		}
-		noReplyExpectingBrowserRuntimeOnMessageListener(popupMessageListener)
-		return () => browser.runtime.onMessage.removeListener(popupMessageListener)
+		return noReplyExpectingBrowserRuntimeOnMessageListener(popupMessageListener)
 	}, [])
 
 	useEffect(() => { sendPopupMessageToBackgroundPage({ method: 'popup_requestSettings' }) }, [])
@@ -181,7 +182,7 @@ export function SettingsView() {
 			data: { metamaskCompatibilityMode: checked }
 		})
 	}
-	async function requestToSafeAppsCompatibilityMode(checked: boolean) {
+	async function requestToGnosisSafeAppsCompatibilityMode(checked: boolean) {
 		await sendPopupMessageToBackgroundPage({
 			method: 'popup_ChangeSettings',
 			data: { safeAppsCompatibilityMode: checked }
@@ -217,9 +218,9 @@ export function SettingsView() {
 							onInput = { requestToMetamaskCompatibilityMode }
 						/>
 						<CheckBoxSetting
-							text = { 'Advertise as a Gnosis Safe wallet to Safe Apps (experimental).' }
+							text = { 'Advertise as a Gnosis Safe wallet to Gnosis Safe Apps (experimental).' }
 							checked = { safeAppsCompatibilityMode.value }
-							onInput = { requestToSafeAppsCompatibilityMode }
+							onInput = { requestToGnosisSafeAppsCompatibilityMode }
 						/>
 					</li>
 					<li>
@@ -240,14 +241,16 @@ export function SettingsView() {
 	</main>
 }
 
-const RpcListings = () => {
-	const rpcEntries = useRpcConnectionsList()
+export const RpcListings = () => {
+	const rpcEntries = useRpcConnectionsState().value
 	const { value: resetRpcListState, waitFor: waitForResetDefaultRpcs } = useAsyncState<void>()
-	const loadDefaultRpcs = () => void waitForResetDefaultRpcs(() => sendPopupMessageToBackgroundPage({ method: 'popup_set_rpc_list', data: DEFAULT_RPCS }))
+	const loadDefaultRpcs = () => void waitForResetDefaultRpcs(() => requestPopupSettingsChange({ method: 'popup_set_rpc_list', data: DEFAULT_RPCS }))
 
-	if (shouldOfferBundledRpcReset(rpcEntries.value)) {
+	if (rpcEntries === undefined) return <p role = 'status'>Loading RPC connections…</p>
+	if (shouldOfferBundledRpcReset(rpcEntries)) {
 		return (
-			<aside class = 'report' style = { { display: 'grid', height: '9rem', textAlign: 'center', rowGap: '0.5rem'} }>
+			<aside class = 'report' style = { { display: 'grid', minHeight: '9rem', textAlign: 'center', rowGap: '0.5rem'} }>
+				{ resetRpcListState.value.state === 'rejected' ? <ErrorComponent text = { resetRpcListState.value.error.message } /> : <></> }
 				<p style = { { color: 'var(--disabled-text-color)' } }>Interceptor requires at least one RPC connection. Do you want to restore the bundled default RPC list?</p>
 				<AsyncActionButton
 					class = 'btn btn--outline'
@@ -263,7 +266,7 @@ const RpcListings = () => {
 
 	return (
 		<ul class = 'grid' style = '--gap-y: 0.5rem'>
-			{ rpcEntries.value.map((entry) => <RpcSummary key = { JSON.stringify(serialize(RpcEntry, entry)) } info = { entry } />) }
+			{ rpcEntries.map((entry) => <RpcSummary key = { JSON.stringify(serialize(RpcEntry, entry)) } info = { entry } />) }
 		</ul>
 	)
 }
@@ -288,44 +291,4 @@ const RpcSummary = ({ info }: { info: SignalOrValue<RpcEntry | undefined> }) => 
 			</div>
 		</li>
 	)
-}
-
-export function useRpcConnectionsList() {
-	const entries = useSignal<RpcEntries>([])
-
-	useEffect(() => {
-		let disposed = false
-		let updateVersion = 0
-		const trackRpcListChanges = (message: unknown): false => {
-			const parsedMessage = MessageToPopup.safeParse(message)
-			if (parsedMessage.success === false) return false
-			if (parsedMessage.value.method === 'popup_update_rpc_list') {
-				updateVersion += 1
-				entries.value = parsedMessage.value.data
-			}
-			return false
-		}
-		noReplyExpectingBrowserRuntimeOnMessageListener(trackRpcListChanges)
-		const initialUpdateVersion = updateVersion
-		const initiallyLoadEntriesFromStorage = async () => {
-			try {
-				const initialEntries = await getRpcList()
-				if (shouldApplyInitialRpcEntries(disposed, initialUpdateVersion, updateVersion)) entries.value = initialEntries
-			} catch(error: unknown) {
-				await reportUnexpectedError(error, {
-					source: 'settingsView',
-					code: 'rpc_list_initial_load_failed',
-					displayMessage: 'Failed to load RPC connections.',
-					suppressExpectedHandledErrors: false,
-				})
-			}
-		}
-		void initiallyLoadEntriesFromStorage()
-		return () => {
-			disposed = true
-			browser.runtime.onMessage.removeListener(trackRpcListChanges)
-		}
-	}, [])
-
-	return entries
 }

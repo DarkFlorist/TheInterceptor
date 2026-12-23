@@ -12,9 +12,11 @@ import { CompleteVisualizedSimulation, type BlockTimeManipulation, type PreSimul
 import { MessageToPopup, PopupMessage, UpdateHomePage, type Settings } from '../../app/ts/types/interceptor-messages.js'
 import { serialize, type EthereumUnsignedTransaction } from '../../app/ts/types/wire-types.js'
 import { installDomMock } from './domMock.js'
+import { waitForRender } from './domQueries.js'
 import { getSimulationStackTargetHash } from '../../app/ts/utils/simulationStackTargets.js'
 import type { AddressBookEntry } from '../../app/ts/types/addressBookTypes.js'
 import type { EnrichedRichListElement } from '../../app/ts/types/interceptor-reply-messages.js'
+import { getNetworkWithoutRpcWarningText } from '../../app/ts/utils/networkWithoutRpcUi.js'
 
 type RuntimeMessageListener = (message: unknown, sender: unknown, sendResponse: (response?: unknown) => void) => boolean | undefined
 type TestDomNode = {
@@ -410,7 +412,7 @@ function createStackHomePageUpdate(tabId: number, popupRefreshGeneration: number
 			...update.data,
 			tabState: { ...update.data.tabState, signerConnected: true, signerAccounts: [safeOwnerAddress], activeSigningAddress: safeOwnerAddress },
 			activeSigningAddressInThisTab: safeAddress,
-			activeAddresses: [{ type: 'safe', name: 'Test Safe', address: safeAddress, chainId: 1n, entrySource: 'User', useAsActiveAddress: true, safeSimulationSignerAddress: safeOwnerAddress, safeSignerAddresses: [safeOwnerAddress] }],
+			activeAddresses: [{ type: 'safe', name: 'Test Gnosis Safe', address: safeAddress, chainId: 1n, entrySource: 'User', useAsActiveAddress: true, safeSimulationSignerAddress: safeOwnerAddress, safeSignerAddresses: [safeOwnerAddress] }],
 			visualizedSimulatorState: createSimulatedCompleteVisualizedSimulation(serializableSettings, transactionIdentifiers, numberOfAddressesMadeRich),
 			settings: serializableSettings,
 			rpcEntries: [serializableSettings.activeRpcNetwork],
@@ -419,14 +421,14 @@ function createStackHomePageUpdate(tabId: number, popupRefreshGeneration: number
 	}
 }
 
-function createNonSafeStackHomePageUpdate(tabId: number, popupRefreshGeneration: number, iconReason: string): UpdateHomePage {
+function createNonGnosisSafeStackHomePageUpdate(tabId: number, popupRefreshGeneration: number, iconReason: string): UpdateHomePage {
 	const update = createStackHomePageUpdate(tabId, popupRefreshGeneration, iconReason)
 	const nonSafeAddress = 0x4000000000000000000000000000000000000004n
 	return {
 		...update,
 		data: {
 			...update.data,
-			activeAddresses: [{ type: 'contact', name: 'Not a Safe', address: nonSafeAddress, entrySource: 'User', useAsActiveAddress: true, askForAddressAccess: true }],
+			activeAddresses: [{ type: 'contact', name: 'Not a Gnosis Safe', address: nonSafeAddress, entrySource: 'User', useAsActiveAddress: true, askForAddressAccess: true }],
 			activeSigningAddressInThisTab: nonSafeAddress,
 			settings: { ...update.data.settings, activeSigningSafeAddress: undefined },
 		},
@@ -621,7 +623,7 @@ describe('simulation visualizer open replies', () => {
 		}
 	})
 
-	test('main popup hook keeps Safe simulation results without a simulation-mode address', async () => {
+	test('main popup hook keeps Gnosis Safe simulation results without a simulation-mode address', async () => {
 		const dom = installDomMock()
 		const { dispatchMessage: listener } = installBrowserMock()
 		try {
@@ -630,7 +632,7 @@ describe('simulation visualizer open replies', () => {
 			})
 
 			await act(() => {
-				listener({ role: 'all', ...serialize(UpdateHomePage, createStackHomePageUpdate(12, 1, 'Safe stack')) }, {}, () => undefined)
+				listener({ role: 'all', ...serialize(UpdateHomePage, createStackHomePageUpdate(12, 1, 'Gnosis Safe stack')) }, {}, () => undefined)
 			})
 
 			assert.equal(dom.document.body.textContent, 'simulated')
@@ -721,7 +723,7 @@ describe('simulation visualizer open replies', () => {
 			})
 
 			assert.equal(dom.document.body.textContent?.includes('Pending transaction'), true)
-			assert.equal(dom.document.body.textContent?.includes('Import, export, and adjust the simulation stack.'), true)
+			assert.equal(dom.document.body.textContent?.includes('Share simulation operations and SAFE proposals with their owner signatures.'), true)
 			assert.equal(dom.document.body.textContent?.includes('Loading...'), false)
 			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Import simulation stack'), true)
 			assert.equal(hasButtonWithText(dom.document.body, 'Export'), true)
@@ -745,10 +747,10 @@ describe('simulation visualizer open replies', () => {
 		}
 	})
 
-	test('stack visualizer uses the signing Safe as the visualized address in signing mode', async () => {
+	test('stack visualizer uses the signing Gnosis Safe as the visualized address in signing mode', async () => {
 		const dom = installDomMock()
 		const { dispatchMessage: listener } = installBrowserMock()
-		const update = createStackHomePageUpdate(13, 1, 'Safe signing stack', [1n], 1)
+		const update = createStackHomePageUpdate(13, 1, 'Gnosis Safe signing stack', [1n], 1)
 		try {
 			await act(() => {
 				render(h(SimulationStackPage, {}), dom.document.body)
@@ -764,16 +766,16 @@ describe('simulation visualizer open replies', () => {
 				}, {}, () => undefined)
 			})
 
-			assert.equal(collectElements(dom.document.body, 'p').some((paragraph) => paragraph.getAttribute?.('aria-label') === 'Address being made rich is Test Safe.'), true)
+			assert.equal(collectElements(dom.document.body, 'p').some((paragraph) => paragraph.getAttribute?.('aria-label') === 'Address being made rich is Test Gnosis Safe.'), true)
 		} finally {
 			dom.restore()
 		}
 	})
 
-	test('stack visualizer remains a Gnosis Safe stack when the current tab cannot resolve the Safe owner', async () => {
+	test('stack visualizer remains a Gnosis Safe stack when the current tab cannot resolve the Gnosis Safe owner', async () => {
 		const dom = installDomMock()
 		const { dispatchMessage: listener } = installBrowserMock()
-		const update = createStackHomePageUpdate(13, 1, 'Safe signing stack', [1n], 0)
+		const update = createStackHomePageUpdate(13, 1, 'Gnosis Safe signing stack', [1n], 0)
 		try {
 			await act(() => {
 				render(h(SimulationStackPage, {}), dom.document.body)
@@ -794,9 +796,9 @@ describe('simulation visualizer open replies', () => {
 			})
 
 			assert.equal(dom.document.body.textContent?.includes('Gnosis Safe Stack'), true)
-			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Import Gnosis Safe stack'), true)
+			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Merge Gnosis Safe signatures'), true)
 			assert.equal(dom.document.body.textContent?.includes('Pending transaction'), true)
-			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Import simulation stack'), false)
+			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Import simulation stack'), true)
 		} finally {
 			dom.restore()
 		}
@@ -906,6 +908,55 @@ describe('simulation visualizer open replies', () => {
 		}
 	})
 
+	test('stack visualizer only reads cached home data after an address-book change and after the stored simulation is re-labelled', async () => {
+		const dom = installDomMock()
+		const { dispatchMessage: listener, sentMessages } = installBrowserMock()
+		try {
+			await act(() => {
+				render(h(SimulationStackPage, {}), dom.document.body)
+			})
+			await act(() => {
+				listener({ role: 'all', ...serialize(UpdateHomePage, createSimulationStackHomePageUpdate(19, 1, 'Stack tab')) }, {}, () => undefined)
+			})
+
+			// The background broadcasts the change at once and re-labels the stored simulation afterwards, announcing it with popup_simulationsRelabelled; the view neither re-labels nor simulates and only reads cached home data each time.
+			for (const method of ['popup_addressBookEntriesChanged', 'popup_simulationsRelabelled'] as const) {
+				sentMessages.splice(0)
+				await act(async () => {
+					listener(serialize(MessageToPopup, { role: 'all', method }), {}, () => undefined)
+					await new Promise((resolve) => setTimeout(resolve, 0))
+				})
+
+				assert.equal(sentMessages.length, 1, method)
+				assert.equal(isHomeDataRequest(sentMessages[0], false, true), true, method)
+			}
+		} finally {
+			dom.restore()
+		}
+	})
+
+	test('stack visualizer asks for fresh home data when the stored simulation is re-labelled before its first fresh home data', async () => {
+		const dom = installDomMock()
+		const { dispatchMessage: listener, sentMessages } = installBrowserMock()
+		const getSentMethods = () => sentMessages.map((message) => typeof message === 'object' && message !== null && 'method' in message ? message.method : undefined)
+		try {
+			await act(() => {
+				render(h(SimulationStackPage, {}), dom.document.body)
+			})
+			sentMessages.splice(0)
+
+			await act(async () => {
+				listener(serialize(MessageToPopup, { role: 'all', method: 'popup_simulationsRelabelled' }), {}, () => undefined)
+				await new Promise((resolve) => setTimeout(resolve, 0))
+			})
+
+			// Cached replies are discarded until the first fresh home data arrives, so only a fresh request can show the re-labelled names.
+			assert.deepEqual(getSentMethods(), ['popup_refreshHomeData'])
+		} finally {
+			dom.restore()
+		}
+	})
+
 	test('stack visualizer failure banner stays readable outside blurred simulation content', async () => {
 		const dom = installDomMock()
 		const { dispatchMessage: listener } = installBrowserMock()
@@ -964,7 +1015,7 @@ describe('simulation visualizer open replies', () => {
 		}
 	})
 
-	test('stack visualizer hides a simulation export error after switching to Safe mode', async () => {
+	test('stack visualizer hides a simulation export error after switching to Gnosis Safe mode', async () => {
 		const dom = installDomMock()
 		const exportError = 'Simulation stack export failed.'
 		const { dispatchMessage: listener } = installBrowserMock((message) => {
@@ -977,7 +1028,9 @@ describe('simulation visualizer open replies', () => {
 			await act(() => {
 				render(h(SimulationStackPage, {}), dom.document.body)
 			})
-			const simulationUpdate = createSimulationStackHomePageUpdate(26, 1, 'Simulation stack tab')
+			const baseUpdate = createSimulationStackHomePageUpdate(26, 1, 'Simulation stack tab')
+			const safeUpdate = createStackHomePageUpdate(26, 1, 'SAFE stack tab')
+			const simulationUpdate = { ...baseUpdate, data: { ...baseUpdate.data, activeAddresses: [...baseUpdate.data.activeAddresses, ...safeUpdate.data.activeAddresses], settings: { ...baseUpdate.data.settings, activeSigningSafeAddress: safeUpdate.data.settings.activeSigningSafeAddress } } }
 			await act(() => {
 				listener({ role: 'all', ...serialize(UpdateHomePage, simulationUpdate) }, {}, () => undefined)
 			})
@@ -997,15 +1050,26 @@ describe('simulation visualizer open replies', () => {
 				await Promise.resolve()
 			})
 			assert.equal(dom.document.body.textContent?.includes(exportError), false)
+			assert.equal(dom.document.body.textContent?.includes('Gnosis Safe Stack'), true)
+			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Merge Gnosis Safe signatures'), true)
+			// Whole-stack export remains available in SAFE mode and must show failures from that new context.
+			await act(async () => { await clickElement(getButtonByText(dom.document.body, 'Export')); await new Promise((resolve) => setTimeout(resolve, 0)) })
+			assert.equal(dom.document.body.textContent?.includes(exportError), true)
+			await act(async () => {
+				listener(serialize(MessageToPopup, { role: 'all', method: 'popup_settingsUpdated', popupRefreshGeneration: 3, data: simulationUpdate.data.settings }), {}, () => undefined)
+				await Promise.resolve()
+			})
+			assert.equal(dom.document.body.textContent?.includes(exportError), false)
+
 		} finally {
 			dom.restore()
 		}
 	})
 
-	test('stack visualizer Safe export copies with feedback and a cooldown', async () => {
+	test('stack visualizer Gnosis Safe export copies with feedback and a cooldown', async () => {
 		const dom = installDomMock()
 		const clipboardMock = installClipboardMock()
-		const safeExportPayload = '{ "name": "Interceptor Safe Stack" }'
+		const safeExportPayload = '{ "name": "Interceptor Gnosis Safe Stack" }'
 		const { dispatchMessage: listener } = installBrowserMock((message) => {
 			if (typeof message === 'object' && message !== null && 'method' in message && message.method === 'popup_requestSafeStackExport') {
 				return { method: 'popup_requestSafeStackExport', ok: true, safeStackJson: safeExportPayload }
@@ -1021,20 +1085,20 @@ describe('simulation visualizer open replies', () => {
 			})
 
 			await act(async () => {
-				await clickElement(getButtonByText(dom.document.body, 'Export'))
+				await clickElement(getButtonByText(dom.document.body, 'Copy signatures'))
 				await new Promise((resolve) => setTimeout(resolve, 0))
 			})
 
 			assert.deepStrictEqual(clipboardMock.copiedText, [safeExportPayload])
 			assert.equal(dom.document.body.textContent?.includes('Copied!'), true)
-			assert.notEqual(getButtonByText(dom.document.body, 'Export').getAttribute?.('disabled'), null)
+			assert.notEqual(getButtonByText(dom.document.body, 'Copy signatures').getAttribute?.('disabled'), null)
 		} finally {
 			clipboardMock.restore()
 			dom.restore()
 		}
 	})
 
-	test('stack visualizer hides simulation import and export in Safe signing mode', async () => {
+	test('stack visualizer offers whole stack sharing alongside signature sharing in Gnosis Safe signing mode', async () => {
 		const dom = installDomMock()
 		const { dispatchMessage: listener } = installBrowserMock()
 		try {
@@ -1045,18 +1109,18 @@ describe('simulation visualizer open replies', () => {
 			await act(() => {
 				listener({ role: 'all', ...serialize(UpdateHomePage, createStackHomePageUpdate(20, 1, 'Stack tab')) }, {}, () => undefined)
 			})
-			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Import simulation stack'), false)
-			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Export simulation stack'), false)
-			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Import Gnosis Safe stack'), true)
-			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Export Gnosis Safe stack'), true)
+			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Import simulation stack'), true)
+			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Export simulation stack'), true)
+			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Merge Gnosis Safe signatures'), true)
+			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Copy Gnosis Safe signatures'), true)
 		} finally {
 			dom.restore()
 		}
 	})
 
-	test('stack visualizer shows the reason when copying Safe transactions is refused', async () => {
+	test('stack visualizer shows the reason when copying Gnosis Safe transactions is refused', async () => {
 		const dom = installDomMock()
-		const exportError = 'The simulation stack has no Safe proposals to export.'
+		const exportError = 'The simulation stack has no Gnosis Safe proposals to export.'
 		const { dispatchMessage: listener } = installBrowserMock((message) => {
 			if (typeof message === 'object' && message !== null && 'method' in message && message.method === 'popup_requestSafeStackExport') {
 				return { method: 'popup_requestSafeStackExport', ok: false, message: exportError }
@@ -1072,7 +1136,7 @@ describe('simulation visualizer open replies', () => {
 				listener({ role: 'all', ...serialize(UpdateHomePage, createStackHomePageUpdate(21, 1, 'Stack tab')) }, {}, () => undefined)
 			})
 			await act(async () => {
-				await clickElement(getButtonByText(dom.document.body, 'Export'))
+				await clickElement(getButtonByText(dom.document.body, 'Copy signatures'))
 				await new Promise((resolve) => setTimeout(resolve, 0))
 			})
 
@@ -1083,7 +1147,7 @@ describe('simulation visualizer open replies', () => {
 		}
 	})
 
-	test('stack visualizer shows Safe actions only when signing with an active Safe', async () => {
+	test('stack visualizer shows Gnosis Safe actions only when signing with an active Gnosis Safe', async () => {
 		const dom = installDomMock()
 		const { dispatchMessage: listener } = installBrowserMock(() => undefined)
 		try {
@@ -1092,16 +1156,16 @@ describe('simulation visualizer open replies', () => {
 			})
 			const update = createStackHomePageUpdate(23, 1, 'Stack tab')
 			const activeSafe = update.data.activeAddresses[0]
-			if (activeSafe?.type !== 'safe') throw new Error('Expected a Safe fixture')
-			const contactWithSafeAddress = { type: 'contact', name: 'Safe address contact', address: activeSafe.address, entrySource: 'User', useAsActiveAddress: true, askForAddressAccess: true } as const
+			if (activeSafe?.type !== 'safe') throw new Error('Expected a Gnosis Safe fixture')
+			const contactWithSafeAddress = { type: 'contact', name: 'Gnosis Safe address contact', address: activeSafe.address, entrySource: 'User', useAsActiveAddress: true, askForAddressAccess: true } as const
 
 			await act(() => {
-				listener({ role: 'all', ...serialize(UpdateHomePage, createNonSafeStackHomePageUpdate(23, 2, 'Non-Safe stack tab')) }, {}, () => undefined)
+				listener({ role: 'all', ...serialize(UpdateHomePage, createNonGnosisSafeStackHomePageUpdate(23, 2, 'Non-Gnosis Safe stack tab')) }, {}, () => undefined)
 			})
 
 			assert.equal(dom.document.body.textContent?.includes('Gnosis Safe Stack'), false)
-			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Import Gnosis Safe stack'), false)
-			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Export Gnosis Safe stack'), false)
+			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Merge Gnosis Safe signatures'), false)
+			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Copy Gnosis Safe signatures'), false)
 			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Import simulation stack'), false)
 			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Export simulation stack'), false)
 			assert.equal(dom.document.body.textContent?.includes('Pending transaction'), false)
@@ -1111,23 +1175,23 @@ describe('simulation visualizer open replies', () => {
 				listener({ role: 'all', ...serialize(UpdateHomePage, { ...update, popupRefreshGeneration: 3, data: { ...update.data, activeAddresses: [contactWithSafeAddress, { ...activeSafe, safeSimulationSignerAddress: undefined }], hasSafeTransactionsToExport: false } }) }, {}, () => undefined)
 			})
 
-			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Import Gnosis Safe stack'), true)
-			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Export Gnosis Safe stack'), true)
-			assert.notEqual(getButtonByText(dom.document.body, 'Export').getAttribute?.('disabled'), null)
-			assert.equal(getButtonByText(dom.document.body, 'Export').getAttribute?.('title'), 'There are no Gnosis Safe proposals to export on the selected chain.')
+			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Merge Gnosis Safe signatures'), true)
+			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Copy Gnosis Safe signatures'), true)
+			assert.notEqual(getButtonByText(dom.document.body, 'Copy signatures').getAttribute?.('disabled'), null)
+			assert.equal(getButtonByText(dom.document.body, 'Copy signatures').getAttribute?.('title'), 'There are no Gnosis Safe proposals to export on the selected chain.')
 
 			await act(() => {
 				listener({ role: 'all', ...serialize(UpdateHomePage, { ...update, popupRefreshGeneration: 4, data: { ...update.data, tabState: { ...update.data.tabState, signerAccounts: [0x9999999999999999999999999999999999999999n] } } }) }, {}, () => undefined)
 			})
 
-			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Import Gnosis Safe stack'), true)
-			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Export Gnosis Safe stack'), true)
+			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Merge Gnosis Safe signatures'), true)
+			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Copy Gnosis Safe signatures'), true)
 		} finally {
 			dom.restore()
 		}
 	})
 
-	test('stack visualizer switches between mutually exclusive Safe and simulation controls', async () => {
+	test('stack visualizer keeps whole stack sharing available when switching modes', async () => {
 		const dom = installDomMock()
 		const { dispatchMessage: listener } = installBrowserMock()
 		try {
@@ -1138,14 +1202,14 @@ describe('simulation visualizer open replies', () => {
 			await act(() => {
 				listener({ role: 'all', ...serialize(UpdateHomePage, createStackHomePageUpdate(22, 1, 'Stack tab')) }, {}, () => undefined)
 			})
-			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Export Gnosis Safe stack'), true)
-			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Export simulation stack'), false)
+			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Copy Gnosis Safe signatures'), true)
+			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Export simulation stack'), true)
 
 			await act(() => {
 				listener({ role: 'all', ...serialize(UpdateHomePage, createSimulationStackHomePageUpdate(22, 2, 'Simulation stack tab')) }, {}, () => undefined)
 			})
-			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Export Gnosis Safe stack'), false)
-			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Import Gnosis Safe stack'), false)
+			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Copy Gnosis Safe signatures'), false)
+			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Merge Gnosis Safe signatures'), false)
 			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Export simulation stack'), true)
 			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Import simulation stack'), true)
 		} finally {
@@ -1242,8 +1306,10 @@ describe('simulation visualizer open replies', () => {
 				await clickElement(getButtonByText(dom.document.body, 'Change'))
 				await new Promise((resolve) => setTimeout(resolve, 0))
 			})
-			await act(async () => { await import('../../app/ts/components/pages/ChangeActiveAddress.js') })
-			const nextCard = collectElements(dom.document.body, 'div').find((element) => element.getAttribute?.('class') === 'card hoverable' && element.textContent?.includes('Next wallet'))
+			// The picker is a lazy popup page; a second import of its module can resolve before the page's own loader, so wait for the rendered card.
+			const findNextWalletCard = () => collectElements(dom.document.body, 'div').find((element) => element.getAttribute?.('class') === 'card hoverable' && element.textContent?.includes('Next wallet'))
+			await waitForRender(() => findNextWalletCard() !== undefined, { description: 'the next wallet in the address picker' })
+			const nextCard = findNextWalletCard()
 			if (nextCard === undefined) throw new Error('Expected the next wallet in the address picker')
 			await act(async () => { await clickElement(nextCard) })
 			assert.ok(changeRequested)
@@ -1324,7 +1390,7 @@ describe('simulation visualizer open replies', () => {
 			await act(() => {
 				render(h(SimulationStackPage, {}), dom.document.body)
 			})
-			const safeUpdate = createStackHomePageUpdate(25, 1, 'Safe stack tab')
+			const safeUpdate = createStackHomePageUpdate(25, 1, 'Gnosis Safe stack tab')
 
 			await act(() => {
 				listener({ role: 'all', ...serialize(UpdateHomePage, safeUpdate) }, {}, () => undefined)
@@ -1343,7 +1409,7 @@ describe('simulation visualizer open replies', () => {
 			assert.equal(dom.document.body.textContent?.includes('Simulation Stack'), true)
 			assert.equal(dom.document.body.textContent?.includes('Gnosis Safe Stack'), false)
 			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Import simulation stack'), true)
-			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Import Gnosis Safe stack'), false)
+			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Merge Gnosis Safe signatures'), false)
 			assert.equal(dom.document.body.textContent?.includes('Pending transaction'), false)
 
 			await act(() => {
@@ -1391,14 +1457,14 @@ describe('simulation visualizer open replies', () => {
 			})
 			assert.equal(dom.document.body.textContent?.includes('Gnosis Safe Stack'), true)
 			assert.equal(dom.document.body.textContent?.includes('Simulation Stack'), false)
-			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Import Gnosis Safe stack'), true)
-			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Import simulation stack'), false)
+			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Merge Gnosis Safe signatures'), true)
+			assert.equal(hasButtonWithAriaLabel(dom.document.body, 'Import simulation stack'), true)
 		} finally {
 			dom.restore()
 		}
 	})
 
-	test('stack visualizer releases its refresh barrier when the active Safe changes independently', async () => {
+	test('stack visualizer releases its refresh barrier when the active Gnosis Safe changes independently', async () => {
 		const dom = installDomMock()
 		let resolveVisualizationRefresh: ((reply: unknown) => void) | undefined
 		const visualizationRefresh = new Promise<unknown>((resolve) => { resolveVisualizationRefresh = resolve })
@@ -1412,7 +1478,7 @@ describe('simulation visualizer open replies', () => {
 				render(h(SimulationStackPage, {}), dom.document.body)
 			})
 			const simulationUpdate = createSimulationStackHomePageUpdate(27, 1, 'Simulation stack tab')
-			const safeSettings = createStackHomePageUpdate(27, 2, 'Safe stack tab').data.settings
+			const safeSettings = createStackHomePageUpdate(27, 2, 'Gnosis Safe stack tab').data.settings
 
 			await act(() => {
 				listener({ role: 'all', ...serialize(UpdateHomePage, simulationUpdate) }, {}, () => undefined)
@@ -1682,5 +1748,47 @@ describe('simulation visualizer open replies', () => {
 		} finally {
 			dom.restore()
 		}
+	})
+
+	function withNetworkWithoutRpc(update: UpdateHomePage): UpdateHomePage {
+		return {
+			...update,
+			data: {
+				...update.data,
+				settings: {
+					...update.data.settings,
+					activeRpcNetwork: { name: 'Signer only', chainId: 1n, httpsRpc: undefined, currencyName: 'Ether?', currencyTicker: 'ETH?', primary: false, minimized: true },
+				},
+			},
+		}
+	}
+
+	async function renderStackPageText(update: UpdateHomePage) {
+		const dom = installDomMock()
+		const { dispatchMessage: listener } = installBrowserMock()
+		try {
+			await act(() => {
+				render(h(SimulationStackPage, {}), dom.document.body)
+			})
+			await act(() => {
+				listener({ role: 'all', ...serialize(UpdateHomePage, update) }, {}, () => undefined)
+			})
+			return dom.document.body.textContent ?? ''
+		} finally {
+			render(null, dom.document.body)
+			dom.restore()
+		}
+	}
+
+	test('stack page asks for an RPC instead of claiming the Interceptor is disabled on a network without an RPC in simulation mode', async () => {
+		const text = await renderStackPageText(withNetworkWithoutRpc(createSimulationStackHomePageUpdate(18, 1, 'Simulation stack without RPC')))
+		assert.equal(text.includes('The Interceptor is disabled'), false)
+		assert.equal(text.includes(getNetworkWithoutRpcWarningText('Signer only', { kind: 'noRpcNeedsConfig' })), true)
+	})
+
+	test('stack page does not claim the Interceptor is disabled on a network without an RPC in signing mode', async () => {
+		const text = await renderStackPageText(withNetworkWithoutRpc(createStackHomePageUpdate(19, 1, 'Signing stack without RPC')))
+		assert.equal(text.includes('The Interceptor is disabled'), false)
+		assert.equal(text.includes(getNetworkWithoutRpcWarningText('Signer only', { kind: 'noRpcMayBypass' })), true)
 	})
 	})

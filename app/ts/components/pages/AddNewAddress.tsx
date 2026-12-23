@@ -1,13 +1,12 @@
-import { isAddress } from '../../utils/ethereumPrimitives.js'
 import { useEffect } from 'preact/hooks'
 import type { AddAddressParam } from '../../types/user-interface-types.js'
 import { ErrorCheckBox, ErrorText } from '../subcomponents/Error.js'
 import { checksummedAddress, stringToAddress } from '../../utils/bigint.js'
-import { getMissingPopupReplyErrorMessage, requestPopupAbiAndNameFromBlockExplorer, requestPopupIdentifyAddress, requestPopupSafeContractState, sendPopupMessageToBackgroundPage, sendPopupMessageWithReply } from '../../background/backgroundUtils.js'
+import { getMissingPopupReplyErrorMessage, requestPopupAbiAndNameFromBlockExplorer, requestPopupIdentifyAddress, requestPopupGnosisSafeContractState, sendPopupMessageToBackgroundPage, sendPopupMessageWithReply } from '../../background/backgroundUtils.js'
 import { AddressIcon, getActiveAddressEntry, SmallAddress } from '../subcomponents/address.js'
 import { assertUnreachable, modifyObject } from '../../utils/typescript.js'
 import { createRef } from 'preact'
-import type { AddressBookEntries, AddressBookEntry, AddressBookEntryType, ChainIdWithUniversal, DeclarativeNetRequestBlockMode } from '../../types/addressBookTypes.js'
+import { isCuratedEntrySource, type AddressBookEntries, type AddressBookEntry, type AddressBookEntryType, type ChainIdWithUniversal, type DeclarativeNetRequestBlockMode } from '../../types/addressBookTypes.js'
 import { isBlockExplorerAvailableForChain, isValidAbi } from '../../simulation/services/EtherScanAbiFetcher.js'
 import type { ModifyAddressWindowState } from '../../types/visualizer-types.js'
 import { MessageToPopup } from '../../types/interceptor-messages.js'
@@ -21,7 +20,10 @@ import { NonHexBigInt } from '../../types/wire-types.js'
 import { AsyncActionButton } from '../subcomponents/AsyncAction.js'
 import { type AsyncStates, useAsyncState } from '../../utils/preact-utilities.js'
 import { isValidAddressBookEntryName, MAX_ADDRESS_BOOK_ENTRY_NAME_LENGTH } from '../../utils/addressBookValidation.js'
+import { parseUserEnteredAddress } from '../../utils/addressValidation.js'
 import { isValidErc20Decimals } from '../../utils/erc20.js'
+import { ON_CHAIN_TOKEN_METADATA_WARNING } from '../subcomponents/onChainTokenWarnings.js'
+import { requiresOnChainTokenMetadataConfirmation } from '../../utils/onChainTokenMetadata.js'
 
 export function mergeAddressWindowErrorState(
 	currentErrorState: ModifyAddressWindowState['errorState'],
@@ -60,18 +62,18 @@ export type AddressIdentificationKey = {
 	address: bigint
 	chainId: ChainIdWithUniversal
 	windowStateId: string
-	requestSafeContractState: boolean
+	requestGnosisSafeContractState: boolean
 }
 
 export function getAddressIdentificationKey(state: ModifyAddressWindowState): AddressIdentificationKey | undefined {
 	if (!state.incompleteAddressBookEntry.addingAddress && state.incompleteAddressBookEntry.type !== 'safe') return undefined
-	const address = stringToAddress(state.incompleteAddressBookEntry.address)
+	const address = parseUserEnteredAddress(state.incompleteAddressBookEntry.address, state.incompleteAddressBookEntry.chainId)
 	if (address === undefined) return undefined
-	return { address, chainId: state.incompleteAddressBookEntry.chainId, windowStateId: state.windowStateId, requestSafeContractState: state.incompleteAddressBookEntry.type === 'safe' }
+	return { address, chainId: state.incompleteAddressBookEntry.chainId, windowStateId: state.windowStateId, requestGnosisSafeContractState: state.incompleteAddressBookEntry.type === 'safe' }
 }
 
 export function areAddressIdentificationKeysEqual(left: AddressIdentificationKey | undefined, right: AddressIdentificationKey | undefined) {
-	return left?.address === right?.address && left?.chainId === right?.chainId && left?.windowStateId === right?.windowStateId && left?.requestSafeContractState === right?.requestSafeContractState
+	return left?.address === right?.address && left?.chainId === right?.chainId && left?.windowStateId === right?.windowStateId && left?.requestGnosisSafeContractState === right?.requestGnosisSafeContractState
 }
 
 export function isIdentificationRequestCurrent(state: ModifyAddressWindowState, requestedIdentification: AddressIdentificationKey) {
@@ -134,11 +136,12 @@ function NameInput({ nameInput, setNameInput, disabled }: NameInputParams) {
 type AddressInputParams = {
 	disabled: boolean
 	addressInput: string | undefined
+	entryChainId: ChainIdWithUniversal
 	setAddress: (input: string) => void
 	ariaLabel?: string
 }
 
-function AddressInput({ disabled, addressInput, setAddress, ariaLabel = 'Address' }: AddressInputParams) {
+function AddressInput({ disabled, addressInput, entryChainId, setAddress, ariaLabel = 'Address' }: AddressInputParams) {
 	return <textarea
 		disabled = { disabled }
 		class = 'input address-editor-address-input'
@@ -148,7 +151,7 @@ function AddressInput({ disabled, addressInput, setAddress, ariaLabel = 'Address
 		value = { addressInput }
 		placeholder = { '0x0...' }
 		onInput = { e => setAddress(e.currentTarget.value.replaceAll('\n', '').replaceAll('\r', '')) }
-		style = { addressInput === undefined || isAddress(addressInput.trim()) ? undefined : 'color: var(--danger-color);' }
+		style = { addressInput === undefined || parseUserEnteredAddress(addressInput, entryChainId) !== undefined ? undefined : 'color: var(--danger-color);' }
 	/>
 }
 
@@ -160,7 +163,7 @@ type RenderinCompleteAddressBookParams = {
 	safeSignerLookupState: AsyncStates
 	safeSimulationSignerAddressBookEntries: Signal<AddressBookEntries>
 	fetchAbiAndNameFromBlockExplorer: () => Promise<void>
-	refreshSafeSigners: () => void
+	refreshGnosisSafeSigners: () => void
 }
 
 type AbiInputParams = {
@@ -202,8 +205,8 @@ export async function updateModifyAddressWindowState(
 	}
 }
 
-function RenderIncompleteAddressBookEntry({ modifyAddressWindowState, rpcEntries, canFetchFromEtherScan, blockExplorerLookupState, safeSignerLookupState, safeSimulationSignerAddressBookEntries, fetchAbiAndNameFromBlockExplorer, refreshSafeSigners }: RenderinCompleteAddressBookParams) {
-	const disableDueToSource = modifyAddressWindowState.value.incompleteAddressBookEntry.entrySource === 'DarkFloristMetadata' || modifyAddressWindowState.value.incompleteAddressBookEntry.entrySource === 'Interceptor'
+function RenderIncompleteAddressBookEntry({ modifyAddressWindowState, rpcEntries, canFetchFromEtherScan, blockExplorerLookupState, safeSignerLookupState, safeSimulationSignerAddressBookEntries, fetchAbiAndNameFromBlockExplorer, refreshGnosisSafeSigners }: RenderinCompleteAddressBookParams) {
+	const disableDueToSource = isCuratedEntrySource(modifyAddressWindowState.value.incompleteAddressBookEntry.entrySource)
 	const logoUri = modifyAddressWindowState.value.incompleteAddressBookEntry.addingAddress === false && 'logoUri' in modifyAddressWindowState.value.incompleteAddressBookEntry ? modifyAddressWindowState.value.incompleteAddressBookEntry.logoUri : undefined
 	const selectedChainId = useComputed(() => modifyAddressWindowState.value.incompleteAddressBookEntry.chainId ?? 1n)
 	const blockExplorerAvailable = useComputed(() => isBlockExplorerAvailableForChain(selectedChainId.value, rpcEntries.value))
@@ -238,7 +241,7 @@ function RenderIncompleteAddressBookEntry({ modifyAddressWindowState, rpcEntries
 		safeVersion: undefined,
 	} : { chainId: chainEntry.chainId }))
 	const setAbi = async (abi: string) => updateIncompleteAddressBookEntry(previousEntry => modifyObject(previousEntry, { abi: abi.trim().length === 0 ? undefined : abi }))
-	const setSafeSignerAddress = async (safeSimulationSignerAddress: string) => updateIncompleteAddressBookEntry(previousEntry => modifyObject(previousEntry, { safeSimulationSignerAddress }))
+	const setGnosisSafeSignerAddress = async (safeSimulationSignerAddress: string) => updateIncompleteAddressBookEntry(previousEntry => modifyObject(previousEntry, { safeSimulationSignerAddress }))
 	const setSymbol = async (symbol: string) => updateIncompleteAddressBookEntry(previousEntry => modifyObject(previousEntry, { symbol }))
 	const setDecimals = async (inputEvent: Event) => updateIncompleteAddressBookEntry(previousEntry => {
 		if (!(inputEvent.target instanceof HTMLInputElement) || inputEvent.target === null) return previousEntry
@@ -268,7 +271,7 @@ function RenderIncompleteAddressBookEntry({ modifyAddressWindowState, rpcEntries
 			<div class = 'address-editor-identity'>
 				<div class = 'address-editor-primary-identity'>
 					<div class = 'address-editor-address-icon'>
-						<AddressIcon address = { stringToAddress(entry.address) } logoUri = { logoUri } isBig = { true } backgroundColor = 'var(--text-color)'/>
+						<AddressIcon address = { parseUserEnteredAddress(entry.address, entry.chainId) } logoUri = { logoUri } isBig = { true } backgroundColor = 'var(--text-color)'/>
 					</div>
 					<div class = 'address-editor-identity-controls'>
 						<label class = 'address-editor-field address-editor-name-field'>
@@ -288,33 +291,33 @@ function RenderIncompleteAddressBookEntry({ modifyAddressWindowState, rpcEntries
 				<label class = 'address-editor-field address-editor-address-field'>
 					<span>Address</span>
 					{ entry.addingAddress
-						? <AddressInput disabled = { disableDueToSource } addressInput = { entry.address } setAddress = { setAddress } />
+						? <AddressInput disabled = { disableDueToSource } addressInput = { entry.address } entryChainId = { entry.chainId } setAddress = { setAddress } />
 						: <code class = 'address-editor-readonly-address' title = { entry.address }>{ entry.address }</code>
 					}
 				</label>
 			</div>
 			{ entry.type === 'safe' ? <section class = 'address-editor-section address-editor-field--wide address-editor-safe-section'>
 				<div class = 'address-editor-section-heading'>
-					<p class = 'address-editor-heading'>Safe owners{ hasSafeSigners ? ` · ${ safeSignerAddresses.value.length }` : '' }</p>
+					<p class = 'address-editor-heading'>Gnosis Safe owners{ hasSafeSigners ? ` · ${ safeSignerAddresses.value.length }` : '' }</p>
 					<AsyncActionButton
 						class = 'btn btn--outline is-small'
 						state = { safeSignerLookupState }
 						text = 'Refresh owners'
 						pendingText = { hasSafeSigners ? 'Refreshing...' : 'Retrieving...' }
-						disabled = { disableDueToSource || stringToAddress(entry.address) === undefined }
-						onClick = { refreshSafeSigners }
+						disabled = { disableDueToSource || parseUserEnteredAddress(entry.address, entry.chainId) === undefined }
+						onClick = { refreshGnosisSafeSigners }
 					/>
 				</div>
 				{ hasSafeSigners
-					? <div class = 'safe-signer-owner-picker'>
-						<p>Safe signer in simulation</p>
-						<div class = 'safe-signer-owner-list' role = 'radiogroup' aria-label = 'Safe signer in simulation'>
+					? <div class = 'gnosis-safe-signer-owner-picker'>
+						<p>Gnosis Safe signer in simulation</p>
+						<div class = 'gnosis-safe-signer-owner-list' role = 'radiogroup' aria-label = 'Gnosis Safe signer in simulation'>
 							{ safeSignerAddresses.value.map((safeSignerAddress) => {
 								const parsedAddress = stringToAddress(safeSignerAddress)
 								if (parsedAddress === undefined) return <></>
 								const addressBookEntry = getActiveAddressEntry(parsedAddress, safeSimulationSignerAddressBookEntries.value)
-								return <label class = 'safe-signer-owner-option' key = { safeSignerAddress }>
-									<input type = 'radio' name = 'safe-simulation-signer' value = { safeSignerAddress } checked = { selectedSafeSignerAddress.value.toLowerCase() === safeSignerAddress.toLowerCase() } disabled = { disableDueToSource } onChange = { () => { void setSafeSignerAddress(safeSignerAddress) } } />
+								return <label class = 'gnosis-safe-signer-owner-option' key = { safeSignerAddress }>
+									<input type = 'radio' name = 'safe-simulation-signer' value = { safeSignerAddress } checked = { selectedSafeSignerAddress.value.toLowerCase() === safeSignerAddress.toLowerCase() } disabled = { disableDueToSource } onChange = { () => { void setGnosisSafeSignerAddress(safeSignerAddress) } } />
 									<SmallAddress addressBookEntry = { addressBookEntry } renameAddressCallBack = { () => undefined } noEditAddress = { true } nonInteractive = { true } />
 								</label>
 							}) }
@@ -346,7 +349,7 @@ function RenderIncompleteAddressBookEntry({ modifyAddressWindowState, rpcEntries
 							state = { blockExplorerLookupState }
 							text = 'Fetch from Block Explorer'
 							pendingText = 'Fetching...'
-							disabled = { stringToAddress(modifyAddressWindowState.value.incompleteAddressBookEntry.address) === undefined || !canFetchFromEtherScan.value || !blockExplorerAvailable.value }
+							disabled = { parseUserEnteredAddress(entry.address, entry.chainId) === undefined || !canFetchFromEtherScan.value || !blockExplorerAvailable.value }
 							onClick = { fetchAbiAndNameFromBlockExplorer }
 						/>
 					</div>
@@ -393,8 +396,15 @@ export function AddNewAddress(param: AddAddressParam) {
 	const safeSimulationSignerAddressBookEntries = useSignal<AddressBookEntries>([])
 	const { value: blockExplorerLookup, waitFor: waitForBlockExplorerLookup, reset: resetBlockExplorerLookup } = useAsyncState<void>()
 	const { value: safeSignerLookup, waitFor: waitForSafeSignerLookup } = useAsyncState<void>()
+	const { value: addressLookup, waitFor: waitForAddressLookup } = useAsyncState<void>()
 	const { value: saveEntryState, waitFor: waitForSaveEntry } = useAsyncState<void>()
 	const isBlockExplorerLookupPending = useComputed(() => blockExplorerLookup.value.state === 'pending')
+	const currentAddressLookupError = useComputed(() => {
+		const lookup = addressLookup.value
+		const identification = getAddressIdentificationKey(param.modifyAddressWindowState.value)
+		return lookup.state === 'rejected' && identification?.requestGnosisSafeContractState === false && areAddressIdentificationKeysEqual(lastCompletedIdentification.value, identification)
+			? lookup.error.message : undefined
+	})
 
 	useEffect(() => {
 		const popupMessageListener = (msg: unknown): false => {
@@ -409,42 +419,46 @@ export function AddNewAddress(param: AddAddressParam) {
 			}
 			return false
 		}
-		noReplyExpectingBrowserRuntimeOnMessageListener(popupMessageListener)
-		return () => browser.runtime.onMessage.removeListener(popupMessageListener)
+		return noReplyExpectingBrowserRuntimeOnMessageListener(popupMessageListener)
 	}, [])
 
 	useSignalEffect(() => {
 		safeSignerRefreshGeneration.value
-		const setSafeContractStateError = (message: string) => {
+		const setGnosisSafeContractStateError = (message: string) => {
 			const currentState = param.modifyAddressWindowState.peek()
 			param.modifyAddressWindowState.value = modifyObject(currentState, {
 				errorState: { blockEditing: false, message },
 			})
 		}
 		const identifyAddress = async (requestedIdentification: AddressIdentificationKey) => {
+			const requestedEntry = param.modifyAddressWindowState.peek().incompleteAddressBookEntry
 			inFlightIdentifications.value = [...inFlightIdentifications.peek(), requestedIdentification]
 			try {
 				const [identifiedAddress, safeContractStateReply] = await Promise.all([
-					requestPopupIdentifyAddress({ address: requestedIdentification.address, chainId: requestedIdentification.chainId }),
-					requestedIdentification.requestSafeContractState
-						? requestPopupSafeContractState({ address: requestedIdentification.address, chainId: requestedIdentification.chainId })
+					// Safe state already supplies owner metadata; optional token identification must not delay it.
+					requestedIdentification.requestGnosisSafeContractState ? Promise.resolve(undefined)
+						: requestPopupIdentifyAddress({ address: requestedIdentification.address, chainId: requestedIdentification.chainId }),
+					requestedIdentification.requestGnosisSafeContractState
+						? requestPopupGnosisSafeContractState({ address: requestedIdentification.address, chainId: requestedIdentification.chainId })
 						: Promise.resolve(undefined),
 				])
 				if (!isIdentificationRequestCurrent(param.modifyAddressWindowState.peek(), requestedIdentification)) return
-				lastCompletedIdentification.value = requestedIdentification
+				if (!requestedIdentification.requestGnosisSafeContractState && (identifiedAddress === undefined || identifiedAddress.data.chainId !== requestedIdentification.chainId)) {
+					throw new Error(getMissingPopupReplyErrorMessage('Looking up address metadata'))
+				}
 				const identifiedAddressBookEntry = identifiedAddress?.data.chainId === requestedIdentification.chainId ? identifiedAddress.data.addressBookEntry : undefined
-				if (requestedIdentification.requestSafeContractState && (safeContractStateReply === undefined || safeContractStateReply.data.chainId !== requestedIdentification.chainId)) {
-					setSafeContractStateError('Interceptor did not return the current Gnosis Safe signers.')
-				} else if (requestedIdentification.requestSafeContractState && safeContractStateReply !== undefined) {
-					const safeContractState = safeContractStateReply.data.result
-					if (!safeContractState.ok) {
-						setSafeContractStateError(safeContractState.message)
+				if (requestedIdentification.requestGnosisSafeContractState && (safeContractStateReply === undefined || safeContractStateReply.data.chainId !== requestedIdentification.chainId)) {
+					setGnosisSafeContractStateError('Interceptor did not return the current Gnosis Safe signers.')
+				} else if (requestedIdentification.requestGnosisSafeContractState && safeContractStateReply !== undefined) {
+					const gnosisSafeContractState = safeContractStateReply.data.result
+					if (!gnosisSafeContractState.ok) {
+						setGnosisSafeContractStateError(gnosisSafeContractState.message)
 						return
 					}
 					lastSuccessfulSafeIdentification.value = requestedIdentification
-					safeSimulationSignerAddressBookEntries.value = safeContractState.ownerAddressBookEntries
+					safeSimulationSignerAddressBookEntries.value = gnosisSafeContractState.ownerAddressBookEntries
 					const currentState = param.modifyAddressWindowState.peek()
-					const safeSignerAddresses = safeContractState.owners.map(checksummedAddress)
+					const safeSignerAddresses = gnosisSafeContractState.owners.map(checksummedAddress)
 					const currentSafeSignerAddress = currentState.incompleteAddressBookEntry.safeSimulationSignerAddress
 					const safeSimulationSignerAddress = currentSafeSignerAddress === undefined
 						? safeSignerAddresses[0]
@@ -453,7 +467,7 @@ export function AddNewAddress(param: AddAddressParam) {
 						incompleteAddressBookEntry: modifyObject(currentState.incompleteAddressBookEntry, {
 							safeSignerAddresses,
 							safeSimulationSignerAddress,
-							safeVersion: safeContractState.version,
+							safeVersion: gnosisSafeContractState.version,
 						}),
 						errorState: undefined,
 					})
@@ -462,25 +476,27 @@ export function AddNewAddress(param: AddAddressParam) {
 					const currentState = param.modifyAddressWindowState.peek()
 					param.modifyAddressWindowState.value = modifyObject(currentState, { incompleteAddressBookEntry: {
 						...currentState.incompleteAddressBookEntry,
-						name: identifiedAddressBookEntry.name,
-						decimals: identifiedAddressBookEntry.decimals,
+						name: currentState.incompleteAddressBookEntry.name === requestedEntry.name ? identifiedAddressBookEntry.name : currentState.incompleteAddressBookEntry.name,
+						decimals: currentState.incompleteAddressBookEntry.decimals === requestedEntry.decimals ? identifiedAddressBookEntry.decimals : currentState.incompleteAddressBookEntry.decimals,
 					} })
 				}
 			} finally {
+				// Record failures too: clearing in-flight state must not automatically retry an unchanged key.
+				if (isIdentificationRequestCurrent(param.modifyAddressWindowState.peek(), requestedIdentification)) lastCompletedIdentification.value = requestedIdentification
 				inFlightIdentifications.value = inFlightIdentifications.peek().filter((identification) => !areAddressIdentificationKeysEqual(identification, requestedIdentification))
 			}
 		}
 		const currentIdentification = getAddressIdentificationKey(param.modifyAddressWindowState.value)
 		if (currentIdentification === undefined || areAddressIdentificationKeysEqual(lastCompletedIdentification.value, currentIdentification)) return
 		if (inFlightIdentifications.value.some((identification) => areAddressIdentificationKeysEqual(identification, currentIdentification))) return
-		if (currentIdentification.requestSafeContractState) {
+		if (currentIdentification.requestGnosisSafeContractState) {
 			void waitForSafeSignerLookup(async () => await identifyAddress(currentIdentification))
 			return
 		}
-		void identifyAddress(currentIdentification)
+		void waitForAddressLookup(async () => await identifyAddress(currentIdentification))
 	})
 
-	const refreshSafeSigners = () => {
+	const refreshGnosisSafeSigners = () => {
 		safeSignerRefreshGeneration.value += 1
 		lastCompletedIdentification.value = undefined
 		lastSuccessfulSafeIdentification.value = undefined
@@ -489,7 +505,8 @@ export function AddNewAddress(param: AddAddressParam) {
 	useEffect(() => {
 		activeAddress.value = param.activeAddress
 		if (param.modifyAddressWindowState.value !== undefined) {
-			canFetchFromEtherScan.value = stringToAddress(param.modifyAddressWindowState.value.incompleteAddressBookEntry.address) !== undefined
+			const entry = param.modifyAddressWindowState.value.incompleteAddressBookEntry
+			canFetchFromEtherScan.value = parseUserEnteredAddress(entry.address, entry.chainId) !== undefined
 		}
 		resetBlockExplorerLookup()
 	}, [
@@ -501,7 +518,7 @@ export function AddNewAddress(param: AddAddressParam) {
 
 	function getCompleteAddressBookEntry(): AddressBookEntry | { type: 'error', error: string } {
 		const incompleteAddressBookEntry = param.modifyAddressWindowState.peek().incompleteAddressBookEntry
-		const inputedAddressBigInt = stringToAddress(incompleteAddressBookEntry.address)
+		const inputedAddressBigInt = parseUserEnteredAddress(incompleteAddressBookEntry.address, incompleteAddressBookEntry.chainId)
 		if (inputedAddressBigInt === undefined) return { type: 'error', error: 'Address is not valid' }
 		const safeSimulationSignerAddressStrings = (incompleteAddressBookEntry.safeSignerAddresses ?? [])
 			.map((address) => address.trim())
@@ -612,17 +629,18 @@ export function AddNewAddress(param: AddAddressParam) {
 	const areInputsValid = useComputed(() => completeAddressBookEntryOrError.value.type !== 'error')
 	const isCurrentSafeLookupComplete = useComputed(() => {
 		const currentIdentification = getAddressIdentificationKey(param.modifyAddressWindowState.value)
-		return currentIdentification?.requestSafeContractState !== true
+		return currentIdentification?.requestGnosisSafeContractState !== true
 			|| areAddressIdentificationKeysEqual(lastSuccessfulSafeIdentification.value, currentIdentification)
 	})
 
 	async function fetchAbiAndNameFromBlockExplorer() {
-		const address = stringToAddress(param.modifyAddressWindowState.value.incompleteAddressBookEntry.address)
+		const requestedEntry = param.modifyAddressWindowState.peek().incompleteAddressBookEntry
+		const requestedChainId = requestedEntry.chainId
+		const address = parseUserEnteredAddress(requestedEntry.address, requestedChainId)
 		if (address === undefined) return
-		const requestedChainId = param.modifyAddressWindowState.peek().incompleteAddressBookEntry.chainId
 		const isCurrentLookup = () => {
 			const currentEntry = param.modifyAddressWindowState.peek().incompleteAddressBookEntry
-			return stringToAddress(currentEntry.address) === address && currentEntry.chainId === requestedChainId
+			return parseUserEnteredAddress(currentEntry.address, currentEntry.chainId) === address && currentEntry.chainId === requestedChainId
 		}
 		waitForBlockExplorerLookup(async () => {
 			const reply = await requestPopupAbiAndNameFromBlockExplorer({
@@ -659,16 +677,13 @@ export function AddNewAddress(param: AddAddressParam) {
 		})
 	}
 
-	const showOnChainVerificationErrorBox = useComputed(() => {
-		const incompleteAddressBookEntry = param.modifyAddressWindowState.value.incompleteAddressBookEntry
-		return incompleteAddressBookEntry.entrySource === 'OnChain' && (incompleteAddressBookEntry.type === 'ERC20' || incompleteAddressBookEntry.type === 'ERC721')
-	})
+	const requiresOnChainTokenMetadataVerification = useComputed(() => requiresOnChainTokenMetadataConfirmation(param.modifyAddressWindowState.value.incompleteAddressBookEntry))
 
 	const isSubmitButtonDisabled = useComputed(() => {
 		return saveEntryState.value.state === 'pending' || !isCurrentSafeLookupComplete.value || isAddressBookSubmissionDisabled({
 			areInputsValid: areInputsValid.value,
 			blockEditing: param.modifyAddressWindowState.value.errorState?.blockEditing === true,
-			requiresOnChainVerification: showOnChainVerificationErrorBox.value,
+			requiresOnChainVerification: requiresOnChainTokenMetadataVerification.value,
 			isOnChainInformationVerified: onChainInformationVerifiedByUser.value,
 			isBlockExplorerLookupPending: isBlockExplorerLookupPending.value,
 		})
@@ -699,16 +714,17 @@ export function AddNewAddress(param: AddAddressParam) {
 							safeSignerLookupState = { safeSignerLookup.value.state }
 							safeSimulationSignerAddressBookEntries = { safeSimulationSignerAddressBookEntries }
 							fetchAbiAndNameFromBlockExplorer = { fetchAbiAndNameFromBlockExplorer }
-								refreshSafeSigners = { refreshSafeSigners }
+								refreshGnosisSafeSigners = { refreshGnosisSafeSigners }
 						/>
 					<div class = 'address-editor-errors'>
 					{ completeAddressBookEntryOrError.value.type !== 'error' || !isCurrentSafeLookupComplete.value ? <></> : <ErrorText text = { completeAddressBookEntryOrError.value.error } /> }
 
 					{ param.modifyAddressWindowState.value.errorState === undefined ? <></> : <ErrorText text = { param.modifyAddressWindowState.value.errorState.message } /> }
+					{ currentAddressLookupError.value === undefined ? <></> : <ErrorText text = { currentAddressLookupError.value } /> }
 					{ saveEntryState.value.state === 'rejected' ? <ErrorText text = { saveEntryState.value.error.message } /> : <></> }
-					{ !showOnChainVerificationErrorBox.value ? <></> :
+					{ !requiresOnChainTokenMetadataVerification.value ? <></> :
 						<ErrorCheckBox
-							text = { `The name and symbol for this token was provided by the token itself and we have not validated its legitimacy. A token may claim to have a name/symbol that is the same as another popular token (e.g., USDC or DAI) in an attempt to trick you. If you recognize this token's name, please verify elsewhere that this is the correct address for it.` }
+							text = { ON_CHAIN_TOKEN_METADATA_WARNING }
 							checked = { onChainInformationVerifiedByUser }
 						/>
 					}
@@ -716,8 +732,8 @@ export function AddNewAddress(param: AddAddressParam) {
 			</section>
 				<footer class = 'modal-card-foot window-footer address-editor-footer'>
 					<button class = 'btn btn--outline' onClick = { param.close } disabled = { isBlockExplorerLookupPending.value }>Cancel</button>
-					{ param.setActiveAddressAndInformAboutIt === undefined || param.modifyAddressWindowState.value.incompleteAddressBookEntry === undefined || activeAddress.value === stringToAddress(param.modifyAddressWindowState.value.incompleteAddressBookEntry.address) ? <></> : <AsyncActionButton class = 'btn btn--outline' state = { saveEntryState.value.state } onClick = { createAndSwitch } disabled = { isSubmitButtonDisabled.value } text = { param.modifyAddressWindowState.value.incompleteAddressBookEntry.addingAddress ? 'Create and switch' : 'Modify and switch' } pendingText = { param.modifyAddressWindowState.value.incompleteAddressBookEntry.addingAddress ? 'Creating and switching...' : 'Modifying and switching...' } /> }
-					<AsyncActionButton class = 'btn btn--primary' state = { saveEntryState.value.state } onClick = { modifyOrAddEntry } disabled = { isSubmitButtonDisabled.value } text = { param.modifyAddressWindowState.value.incompleteAddressBookEntry.addingAddress ? 'Create address' : 'Save changes' } pendingText = { param.modifyAddressWindowState.value.incompleteAddressBookEntry.addingAddress ? 'Creating...' : 'Saving...' } />
+					{ param.setActiveAddressAndInformAboutIt === undefined || param.modifyAddressWindowState.value.incompleteAddressBookEntry === undefined || activeAddress.value === parseUserEnteredAddress(param.modifyAddressWindowState.value.incompleteAddressBookEntry.address, param.modifyAddressWindowState.value.incompleteAddressBookEntry.chainId) ? <></> : <AsyncActionButton class = 'btn btn--outline' state = { saveEntryState.value.state } onClick = { createAndSwitch } disabled = { isSubmitButtonDisabled.value } text = { param.modifyAddressWindowState.value.incompleteAddressBookEntry.addingAddress ? 'Create and switch' : 'Modify and switch' } pendingText = { incompleteAddressBookEntry.value.type === 'safe' ? 'Validating Gnosis Safe and switching...' : incompleteAddressBookEntry.value.addingAddress ? 'Creating and switching...' : 'Modifying and switching...' } /> }
+					<AsyncActionButton class = 'btn btn--primary' state = { saveEntryState.value.state } onClick = { modifyOrAddEntry } disabled = { isSubmitButtonDisabled.value } text = { param.modifyAddressWindowState.value.incompleteAddressBookEntry.addingAddress ? 'Create address' : 'Save changes' } pendingText = { incompleteAddressBookEntry.value.type === 'safe' ? 'Validating Gnosis Safe...' : incompleteAddressBookEntry.value.addingAddress ? 'Creating...' : 'Saving...' } />
 				</footer>
 		</div>
 	</> )

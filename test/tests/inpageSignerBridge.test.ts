@@ -1,6 +1,6 @@
 import * as assert from 'assert'
 import { describe, test } from 'bun:test'
-import { createFakeWindow, withFakeInpageWindow, type InpageRequest, type SignerRequest } from './inpageSignerBridgeHarness.js'
+import { createFakeWindow, getPageProvider, waitOneEventLoopTurn, withFakeInpageWindow, type InpageRequest, type SignerRequest } from './inpageSignerBridgeHarness.js'
 import { waitFor } from '../harness/async.js'
 import { isRecord } from '../harness/assertions.js'
 
@@ -258,6 +258,18 @@ describe('inpage signer bridge', () => {
 		assert.deepEqual(connectedToSignerParams, [[false, 'NoSigner', 1]])
 	})
 
+	test('marks an in-place patched provider with isMetaMask false as MetaMask in compatibility mode', async () => {
+		const { fakeWindow, fakeSigner } = createFakeWindow()
+		fakeSigner.isMetaMask = false
+
+		await withFakeInpageWindow(fakeWindow, 'explicit-false-metamask-marker-compatibility', async () => {
+			const provider = getPageProvider(fakeWindow)
+			await waitFor(() => provider.isMetaMask === true)
+			assert.strictEqual(provider.object, fakeSigner)
+			assert.equal(provider.isInterceptor, true)
+		})
+	})
+
 	test('preserves large chain IDs in the legacy networkVersion compatibility property', async () => {
 		const largeChainId = '0x20000000000001'
 		const { fakeWindow } = createFakeWindow({
@@ -292,6 +304,51 @@ describe('inpage signer bridge', () => {
 			assert.equal(provider.networkVersion, '9007199254740993')
 		})
 	})
+
+	for (const { method, params, result } of [
+		{ method: 'eth_requestAccounts', params: undefined, result: ['0x1111111111111111111111111111111111111111'] },
+		{ method: 'wallet_requestPermissions', params: [{ eth_accounts: {} }], result: [{ parentCapability: 'eth_accounts' }] },
+	]) {
+		test(`account connections wait for the latest startup signer handshake: ${ method }`, async () => {
+			const handshakes: (() => void)[] = []
+			let accountRequests = 0
+			const { fakeWindow, sendBackgroundMessage } = createFakeWindow({
+				handleRequest: (request, reply) => {
+					const replyWithResult = (value: unknown) => reply({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: request.method, result: value })
+					switch (request.method) {
+						case 'connected_to_signer':
+							handshakes.push(() => replyWithResult({ metamaskCompatibilityMode: false }))
+							return true
+						case 'eth_chainId':
+							replyWithResult('0x1')
+							return true
+						case method:
+							accountRequests++
+							replyWithResult(result)
+							return true
+						default: return false
+					}
+				},
+			})
+			await withFakeInpageWindow(fakeWindow, `startup-account-handshake-${ method }`, async () => {
+				await waitFor(() => handshakes.length === 1)
+				const provider = getPageProvider(fakeWindow)
+				const pending = provider.request({ method, ...(params === undefined ? {} : { params }) })
+				await waitOneEventLoopTurn()
+				assert.equal(accountRequests, 0, 'connection must not use an unconfirmed signer epoch')
+				assert.equal(await provider.request({ method: 'eth_chainId' }), '0x1', 'independent RPC reads remain available during signer initialization')
+				// The content script asks for a fresh status while the initial report is in flight.
+				sendBackgroundMessage({ interceptorApproved: true, type: 'result', method: 'request_signer_connection_status', result: [] })
+				await waitFor(() => handshakes.length === 2)
+				handshakes[0]?.()
+				await waitOneEventLoopTurn()
+				assert.equal(accountRequests, 0, 'the superseded report must not release account requests')
+				handshakes[1]?.()
+				assert.deepEqual(await pending, result)
+				assert.equal(accountRequests, 1, 'dispatch once after initialization, without retrying wallet prompts')
+			})
+		})
+	}
 
 	test('reports a fresh signer epoch when the background requests reconnect status', async () => {
 		const connectedToSignerParams: unknown[][] = []
@@ -661,6 +718,35 @@ describe('inpage signer bridge', () => {
 
 			sendBackgroundMessage(rejection)
 			await new Promise((resolve) => setTimeout(resolve, 0))
+			assert.deepEqual(interceptorErrorPayloads, [])
+		})
+	})
+
+	test('emits the initial syncing notification to message listeners after the eth_subscribe request resolves', async () => {
+		const subscriptionId = `0x${ '12'.repeat(20) }`
+		const { fakeWindow, interceptorErrorPayloads } = createFakeWindow({
+			handleRequest: (request, sendBackgroundMessage) => {
+				if (request.method !== 'eth_subscribe') return false
+				// Mirrors the background: the subscription id reply is posted before the initial notification on the same port.
+				sendBackgroundMessage({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: 'eth_subscribe', result: subscriptionId })
+				sendBackgroundMessage({ interceptorApproved: true, type: 'result', method: 'syncing', subscription: subscriptionId, result: { subscription: subscriptionId, result: false } })
+				return true
+			},
+		})
+
+		await withFakeInpageWindow(fakeWindow, 'syncing-subscription', async () => {
+			const provider = getPageProvider(fakeWindow)
+			let resolvedSubscriptionId: unknown
+			const notifications: { readonly message: unknown, readonly subscriptionIdWasResolved: boolean }[] = []
+			provider.on('message', (message) => notifications.push({ message, subscriptionIdWasResolved: resolvedSubscriptionId === subscriptionId }))
+			resolvedSubscriptionId = await provider.request({ method: 'eth_subscribe', params: ['syncing'] })
+			await waitFor(() => notifications.length > 0)
+			await waitOneEventLoopTurn()
+			assert.equal(resolvedSubscriptionId, subscriptionId)
+			assert.deepEqual(notifications, [{
+				message: { type: 'eth_subscription', data: { subscription: subscriptionId, result: false } },
+				subscriptionIdWasResolved: true,
+			}])
 			assert.deepEqual(interceptorErrorPayloads, [])
 		})
 	})

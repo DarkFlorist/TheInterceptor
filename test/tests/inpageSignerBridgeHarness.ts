@@ -11,10 +11,12 @@
 //
 // createFakeWindow plays both sides of the page: the dapp window (events, postMessage and an injected fake MetaMask signer) and the background script behind the bridge MessagePort. handleRequest sees every bridge request first and returns true when it answered or deliberately swallowed it; otherwise the default background replies in handleInpageRequest answer.
 import { canReadObjectProperties, type PropertiesOf } from '../harness/assertions.js'
-import { replaceGlobal } from '../harness/globals.js'
+import { replaceGlobal, replaceProperty } from '../harness/globals.js'
 
-export type PageEvent = { readonly type: string, readonly data?: unknown, readonly detail?: unknown, readonly ports?: readonly MessagePort[], readonly origin?: string, readonly source?: unknown }
+export type PageEvent = { readonly type: string, readonly data?: unknown, readonly detail?: unknown, readonly ports?: readonly MessagePort[], readonly origin?: string, readonly source?: unknown, readonly stopImmediatePropagation?: () => void }
 export type PageEventListener = (event: PageEvent) => void
+type PageEventListenerOptions = boolean | { readonly capture?: boolean }
+type PageEventRegistration = { readonly listener: PageEventListener, readonly capture: boolean }
 export type InpageRequest = { readonly method: string, readonly requestId: number, readonly params?: readonly unknown[], readonly internal?: true, readonly replayOnDisconnect?: true }
 export type SignerRequest = { readonly method: string, readonly params?: readonly unknown[] | Readonly<Record<string, unknown>> }
 export type SendBackgroundMessage = (data: unknown) => void
@@ -24,8 +26,8 @@ export type FakePageWindow = {
 	ethereum?: unknown
 	web3?: unknown
 	readonly location: { readonly origin: string }
-	readonly addEventListener: (type: string, listener: PageEventListener) => void
-	readonly removeEventListener: (type: string, listener: PageEventListener) => void
+	readonly addEventListener: (type: string, listener: PageEventListener, options?: PageEventListenerOptions) => void
+	readonly removeEventListener: (type: string, listener: PageEventListener, options?: PageEventListenerOptions) => void
 	readonly dispatchEvent: (event: PageEvent) => boolean
 	readonly postMessage: (data: unknown, targetOrigin?: string, transfer?: readonly Transferable[]) => void
 }
@@ -35,6 +37,8 @@ type FakeWindowOptions = {
 	readonly handleRequest?: (request: InpageRequest, sendBackgroundMessage: SendBackgroundMessage) => boolean
 	// Returns the fake signer's answer for a request, or undefined to fall back to the default fake MetaMask answers.
 	readonly handleSignerRequest?: (request: SignerRequest) => unknown
+	// The compatibility mode that the default fake background reports in its connected_to_signer reply; true unless a test overrides it.
+	readonly metamaskCompatibilityMode?: boolean
 	readonly signerChainIdReply?: unknown
 	readonly signerInitialSelectedAddress?: string
 }
@@ -49,15 +53,15 @@ export const isSignerReplyCandidate = createPropertiesGuard<'success' | 'reply' 
 export const isForwardRequestCandidate = createPropertiesGuard<'requestId' | 'method' | 'params'>()
 export const isChainSwitchReplyCandidate = createPropertiesGuard<'accept' | 'chainId' | 'walletSwitchRequestId' | 'error'>()
 export const isEthAccountsReplyCandidate = createPropertiesGuard<'type' | 'accounts' | 'requestAccounts' | 'error' | 'signerProviderGeneration' | 'signerUnavailable'>()
-export const isSafeAppsEnvelopeCandidate = createPropertiesGuard<'method' | 'params' | 'safeRequestContext'>()
-const isSafeAppsReplyCandidate = createPropertiesGuard<'id' | 'success' | 'data' | 'error' | 'version'>()
+export const isGnosisSafeAppsEnvelopeCandidate = createPropertiesGuard<'method' | 'params' | 'safeRequestContext'>()
+const isGnosisSafeAppsReplyCandidate = createPropertiesGuard<'id' | 'success' | 'data' | 'error' | 'version'>()
 export const isJsonRpcResponseCandidate = createPropertiesGuard<'jsonrpc' | 'id' | 'result' | 'error'>()
 
-export type SafeAppsReply = PropertiesOf<'id' | 'data' | 'error' | 'version'> & { readonly success: boolean }
+export type GnosisSafeAppsReply = PropertiesOf<'id' | 'data' | 'error' | 'version'> & { readonly success: boolean }
 export type EthAccountsReplyCandidate = PropertiesOf<'type' | 'accounts' | 'requestAccounts' | 'error' | 'signerProviderGeneration' | 'signerUnavailable'>
 
-// Safe Apps SDK replies are the window messages that carry a boolean success flag.
-export const isSafeAppsReply = (value: unknown): value is SafeAppsReply => isSafeAppsReplyCandidate(value) && typeof value.success === 'boolean'
+// Gnosis Safe Apps SDK replies are the window messages that carry a boolean success flag.
+export const isGnosisSafeAppsReply = (value: unknown): value is GnosisSafeAppsReply => isGnosisSafeAppsReplyCandidate(value) && typeof value.success === 'boolean'
 
 export function getRpcError(value: unknown) {
 	if (!isRpcErrorCandidate(value)) throw new Error('Expected a JSON-RPC error object')
@@ -88,8 +92,10 @@ function parseInpageRequest(value: unknown): InpageRequest | undefined {
 	}
 }
 
-export function createFakeWindow({ onConnectedToSignerRequest, handleRequest, handleSignerRequest, signerChainIdReply = '0x1', signerInitialSelectedAddress }: FakeWindowOptions = {}) {
-	const listeners = new Map<string, Set<PageEventListener>>()
+const isCaptureListener = (options: PageEventListenerOptions | undefined) => typeof options === 'object' ? options.capture === true : options === true
+
+export function createFakeWindow({ onConnectedToSignerRequest, handleRequest, handleSignerRequest, metamaskCompatibilityMode = true, signerChainIdReply = '0x1', signerInitialSelectedAddress }: FakeWindowOptions = {}) {
+	const listeners = new Map<string, PageEventRegistration[]>()
 	const signerRequests: string[] = []
 	const backgroundEthAccountsReplies: EthAccountsReplyCandidate[] = []
 	const backgroundSignerChainChanges: unknown[] = []
@@ -146,20 +152,30 @@ export function createFakeWindow({ onConnectedToSignerRequest, handleRequest, ha
 		ethereum: fakeSigner,
 		location: { origin: 'https://safe-app.example' },
 		...(signerInitialSelectedAddress === undefined ? {} : { web3: { accounts: [signerInitialSelectedAddress], currentProvider: fakeSigner } }),
-		addEventListener: (type, listener) => {
-			const existing = listeners.get(type)
-			if (existing === undefined) {
-				listeners.set(type, new Set([listener]))
-				return
-			}
-			existing.add(listener)
+		addEventListener: (type, listener, options) => {
+			const capture = isCaptureListener(options)
+			const registrations = listeners.get(type) ?? []
+			if (registrations.some((registration) => registration.listener === listener && registration.capture === capture)) return
+			listeners.set(type, [...registrations, { listener, capture }])
 		},
-		removeEventListener: (type, listener) => {
-			listeners.get(type)?.delete(listener)
+		removeEventListener: (type, listener, options) => {
+			const capture = isCaptureListener(options)
+			listeners.set(type, (listeners.get(type) ?? []).filter((registration) => registration.listener !== listener || registration.capture !== capture))
 		},
+		// Like a real event target, runs capture listeners before the others and lets a listener stop the ones after it. inpage.ts uses both to replace a wallet announcement before the dapp sees it.
 		dispatchEvent: (event) => {
-			for (const listener of listeners.get(event.type) ?? []) listener(event)
-			return true
+			const registrations = listeners.get(event.type) ?? []
+			let immediatePropagationStopped = false
+			const restoreStopImmediatePropagation = replaceProperty(event, 'stopImmediatePropagation', () => { immediatePropagationStopped = true })
+			try {
+				for (const { listener } of [...registrations.filter(({ capture }) => capture), ...registrations.filter(({ capture }) => !capture)]) {
+					listener(event)
+					if (immediatePropagationStopped) break
+				}
+				return true
+			} finally {
+				restoreStopImmediatePropagation()
+			}
 		},
 		postMessage: (data, _targetOrigin, transfer) => {
 			if (isMessageWithType(data) && data.type === 'interceptor_bridge_port') {
@@ -191,7 +207,7 @@ export function createFakeWindow({ onConnectedToSignerRequest, handleRequest, ha
 						requestId: request.requestId,
 						type: 'result',
 						method: 'connected_to_signer',
-						result: { metamaskCompatibilityMode: true },
+						result: { metamaskCompatibilityMode },
 					})
 					return
 				case 'InterceptorError':
