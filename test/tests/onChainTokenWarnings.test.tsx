@@ -131,7 +131,7 @@ describe('on-chain token warnings', () => {
 			assert.equal(leadingSign?.getAttribute?.('role'), 'alert')
 			assert.equal(leadingSign?.getAttribute?.('aria-label'), expectedMessage)
 			assert.equal(trailingSign?.getAttribute?.('role'), null)
-			assert.equal(trailingSign?.getAttribute?.('aria-hidden'), true)
+			assert.equal(trailingSign?.getAttribute?.('aria-hidden'), 'true')
 		}
 	})
 

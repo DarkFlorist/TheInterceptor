@@ -12,7 +12,7 @@ import { CompleteVisualizedSimulation, type BlockTimeManipulation, type PreSimul
 import { MessageToPopup, PopupMessage, UpdateHomePage, type Settings } from '../../app/ts/types/interceptor-messages.js'
 import { serialize, type EthereumUnsignedTransaction } from '../../app/ts/types/wire-types.js'
 import { installDomMock } from './domMock.js'
-import { waitForRenderedCondition } from './preactRenderWait.js'
+import { waitForRender } from './domQueries.js'
 import { getSimulationStackTargetHash } from '../../app/ts/utils/simulationStackTargets.js'
 import type { AddressBookEntry } from '../../app/ts/types/addressBookTypes.js'
 import type { EnrichedRichListElement } from '../../app/ts/types/interceptor-reply-messages.js'
@@ -1308,7 +1308,7 @@ describe('simulation visualizer open replies', () => {
 			})
 			// The picker is a lazy popup page; a second import of its module can resolve before the page's own loader, so wait for the rendered card.
 			const findNextWalletCard = () => collectElements(dom.document.body, 'div').find((element) => element.getAttribute?.('class') === 'card hoverable' && element.textContent?.includes('Next wallet'))
-			await waitForRenderedCondition(() => findNextWalletCard() !== undefined, 'the next wallet in the address picker')
+			await waitForRender(() => findNextWalletCard() !== undefined, { description: 'the next wallet in the address picker' })
 			const nextCard = findNextWalletCard()
 			if (nextCard === undefined) throw new Error('Expected the next wallet in the address picker')
 			await act(async () => { await clickElement(nextCard) })
