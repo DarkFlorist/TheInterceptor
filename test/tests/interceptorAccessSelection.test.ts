@@ -1,10 +1,14 @@
 import * as assert from 'assert'
 import { describe, test } from 'bun:test'
-import { getSelectedPendingAccessRequest } from '../../app/ts/components/pages/InterceptorAccess.js'
-import { filterAccessDialogAddressesForChain } from '../../app/ts/background/windows/interceptorAccess.js'
 import { assertActiveAddressSelectionAllowed } from '../../app/ts/utils/activeAddressSelection.js'
 import type { PendingAccessRequest } from '../../app/ts/types/accessRequest.js'
 import type { AddressBookEntries } from '../../app/ts/types/addressBookTypes.js'
+import { installBrowserMockForModuleLoad } from '../harness/perTest.js'
+
+// The access page and dialog modules still import background.ts, whose module setup needs the extension globals, so install them before loading those modules.
+installBrowserMockForModuleLoad({ extensionId: 'test-extension' })
+const { getSelectedPendingAccessRequest } = await import('../../app/ts/components/pages/InterceptorAccess.js')
+const { filterAccessDialogAddressesForChain } = await import('../../app/ts/background/windows/interceptorAccess.js')
 
 function createPendingAccessRequest(accessRequestId: string, signerAccount: bigint): PendingAccessRequest {
 	return {
@@ -66,14 +70,14 @@ describe('InterceptorAccess modal request selection', () => {
 		const contactAddress = 0x5000000000000000000000000000000000000005n
 		const entries: AddressBookEntries = [{
 			type: 'safe',
-			name: 'Current-chain Safe',
+			name: 'Current-chain Gnosis Safe',
 			address: currentChainSafeAddress,
 			chainId: 1n,
 			entrySource: 'User',
 			useAsActiveAddress: true,
 		}, {
 			type: 'safe',
-			name: 'Wrong-chain Safe',
+			name: 'Wrong-chain Gnosis Safe',
 			address: wrongChainSafeAddress,
 			chainId: 2n,
 			entrySource: 'User',

@@ -1,21 +1,23 @@
-const SAFE_APPS_RESPONSE_VERSION = '9.1.0'
-const SAFE_APPS_PENDING_REQUEST_LIMIT = 32
+import { INTERCEPTOR_DIAGNOSTIC_REQUEST, INTERCEPTOR_BRIDGE_PORT_MESSAGE, INTERCEPTOR_BRIDGE_REQUEST_MESSAGE } from '../../shared/ts/bridgeWireProtocol.js'
+import { isAccountConnectionMethod } from '../../shared/ts/accountRequestMethods.js'
+const GNOSIS_SAFE_APPS_RESPONSE_VERSION = '9.1.0'
+const GNOSIS_SAFE_APPS_PENDING_REQUEST_LIMIT = 32
 
-type SafeAppsWindow = {
+type GnosisSafeAppsWindow = {
 	readonly location: { readonly origin: string }
 	addEventListener(type: 'message', listener: (event: Event) => void): void
 	removeEventListener(type: 'message', listener: (event: Event) => void): void
 	postMessage(message: unknown, targetOrigin: string): void
 }
 
-type SafeAppsRequest = {
+type GnosisSafeAppsRequest = {
 	readonly id: string
 	readonly method: string
 	readonly params?: unknown
 }
 
-type ParsedSafeAppsRequest =
-	| { readonly id: string, readonly request: SafeAppsRequest }
+type ParsedGnosisSafeAppsRequest =
+	| { readonly id: string, readonly request: GnosisSafeAppsRequest }
 	| { readonly id: string, readonly error: string }
 
 type SafeAppsMessageEvent = { readonly data: unknown, readonly origin: string, readonly source: unknown }
@@ -24,49 +26,49 @@ const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
 
 type SafeAppsRequestCandidate = { readonly id?: unknown, readonly method?: unknown, readonly env?: unknown, readonly params?: unknown }
 type SafeAppsEnvironmentCandidate = { readonly sdkVersion?: unknown }
-type SafeAppsCompatibilityCandidate = { readonly enabled?: unknown, readonly canRequestAccess?: unknown }
-type SafeAppsCommandCandidate = { readonly kind?: unknown, readonly value?: unknown, readonly method?: unknown, readonly params?: unknown, readonly mapResult?: unknown, readonly message?: unknown, readonly isTypedData?: unknown, readonly safeAddress?: unknown, readonly chainId?: unknown, readonly safeRequestContext?: unknown }
+type GnosisSafeAppsCompatibilityCandidate = { readonly enabled?: unknown, readonly canRequestAccess?: unknown }
+type GnosisSafeAppsCommandCandidate = { readonly kind?: unknown, readonly value?: unknown, readonly method?: unknown, readonly params?: unknown, readonly mapResult?: unknown, readonly message?: unknown, readonly isTypedData?: unknown, readonly safeAddress?: unknown, readonly chainId?: unknown, readonly safeRequestContext?: unknown }
 
 const isSafeAppsRequestCandidate = (value: unknown): value is SafeAppsRequestCandidate => isRecord(value)
 const isSafeAppsEnvironmentCandidate = (value: unknown): value is SafeAppsEnvironmentCandidate => isRecord(value)
-const isSafeAppsCompatibilityCandidate = (value: unknown): value is SafeAppsCompatibilityCandidate => isRecord(value)
-const isSafeAppsCommandCandidate = (value: unknown): value is SafeAppsCommandCandidate => isRecord(value)
+const isGnosisSafeAppsCompatibilityCandidate = (value: unknown): value is GnosisSafeAppsCompatibilityCandidate => isRecord(value)
+const isGnosisSafeAppsCommandCandidate = (value: unknown): value is GnosisSafeAppsCommandCandidate => isRecord(value)
 
 function parseSafeAppsMessageEvent(event: Event): SafeAppsMessageEvent | undefined {
 	if (!('data' in event) || !('origin' in event) || !('source' in event) || typeof event.origin !== 'string') return undefined
 	return { data: event.data, origin: event.origin, source: event.source }
 }
 
-function parseSafeAppsRequest(data: unknown): ParsedSafeAppsRequest | undefined {
+function parseGnosisSafeAppsRequest(data: unknown): ParsedGnosisSafeAppsRequest | undefined {
 	if (!isSafeAppsRequestCandidate(data) || typeof data.id !== 'string') return undefined
 	// The SDK envelope distinguishes Safe Apps requests from unrelated page postMessage protocols.
 	if (!isSafeAppsEnvironmentCandidate(data.env)) return undefined
 	if (typeof data.env.sdkVersion !== 'string' || !/^[1-9][0-9]*\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$/.test(data.env.sdkVersion)) {
-		return { id: data.id, error: 'Safe Apps env.sdkVersion must be a supported semantic version.' }
+		return { id: data.id, error: 'Gnosis Safe Apps env.sdkVersion must be a supported semantic version.' }
 	}
-	if (typeof data.method !== 'string') return { id: data.id, error: 'Safe Apps method must be a string.' }
+	if (typeof data.method !== 'string') return { id: data.id, error: 'Gnosis Safe Apps method must be a string.' }
 	return { id: data.id, request: { id: data.id, method: data.method, ...(data.params === undefined ? {} : { params: data.params }) } }
 }
 
-function parseSafeAppsCompatibility(value: unknown) {
-	if (!isSafeAppsCompatibilityCandidate(value) || typeof value.enabled !== 'boolean') return undefined
+function parseGnosisSafeAppsCompatibility(value: unknown) {
+	if (!isGnosisSafeAppsCompatibilityCandidate(value) || typeof value.enabled !== 'boolean') return undefined
 	if (value.canRequestAccess !== undefined && typeof value.canRequestAccess !== 'boolean') return undefined
 	return { enabled: value.enabled, canRequestAccess: value.canRequestAccess === true }
 }
 
-async function executeSafeAppsCommand(command: unknown, requestEthereum: EthereumRequest, requestSafeApps: (request: Pick<SafeAppsRequest, 'method' | 'params'>) => Promise<unknown>): Promise<unknown> {
-	if (!isSafeAppsCommandCandidate(command) || (command.kind !== 'result' && command.kind !== 'ethereumRequest')) throw new Error('Interceptor returned an invalid Safe Apps command.')
+async function executeGnosisSafeAppsCommand(command: unknown, requestEthereum: EthereumRequest, requestSafeApps: (request: Pick<GnosisSafeAppsRequest, 'method' | 'params'>) => Promise<unknown>): Promise<unknown> {
+	if (!isGnosisSafeAppsCommandCandidate(command) || (command.kind !== 'result' && command.kind !== 'ethereumRequest')) throw new Error('Interceptor returned an invalid Gnosis Safe Apps command.')
 	if (command.kind === 'result') return command.value
-	if (typeof command.method !== 'string' || !Array.isArray(command.params) || (command.mapResult !== 'passthrough' && command.mapResult !== 'safeTxHash' && command.mapResult !== 'safeMessage')) throw new Error('Interceptor returned an invalid Safe Apps Ethereum request.')
-	if (command.mapResult === 'safeMessage' && (typeof command.message !== 'string' || typeof command.safeAddress !== 'string' || typeof command.chainId !== 'string')) throw new Error('Interceptor returned an invalid Safe message request.')
+	if (typeof command.method !== 'string' || !Array.isArray(command.params) || (command.mapResult !== 'passthrough' && command.mapResult !== 'safeTxHash' && command.mapResult !== 'safeMessage')) throw new Error('Interceptor returned an invalid Gnosis Safe Apps Ethereum request.')
+	if (command.mapResult === 'safeMessage' && (typeof command.message !== 'string' || typeof command.safeAddress !== 'string' || typeof command.chainId !== 'string')) throw new Error('Interceptor returned an invalid Gnosis Safe message request.')
 	const result = command.safeRequestContext === undefined
 		? await requestEthereum({ method: command.method, params: command.params })
 		: await requestSafeApps({ method: 'execute', params: command })
 	if (command.mapResult === 'passthrough') return result
 	if (command.mapResult === 'safeMessage') {
-		if (typeof result !== 'string' || !/^0x[0-9a-f]{130}$/i.test(result)) throw new Error('Interceptor returned an invalid Safe owner signature.')
+		if (typeof result !== 'string' || !/^0x[0-9a-f]{130}$/i.test(result)) throw new Error('Interceptor returned an invalid Gnosis Safe owner signature.')
 		const submitted = await requestSafeApps({ method: 'submitOffChainMessage', params: { message: command.message, signature: result, safeAddress: command.safeAddress, chainId: command.chainId, ...(command.isTypedData === true ? { isTypedData: true } : {}) } })
-		if (!isSafeAppsCommandCandidate(submitted) || submitted.kind !== 'result') throw new Error('Interceptor returned an invalid Safe message submission response.')
+		if (!isGnosisSafeAppsCommandCandidate(submitted) || submitted.kind !== 'result') throw new Error('Interceptor returned an invalid Gnosis Safe message submission response.')
 		return submitted.value
 	}
 	if (typeof result !== 'string') throw new Error('Interceptor returned an invalid transaction hash.')
@@ -74,20 +76,20 @@ async function executeSafeAppsCommand(command: unknown, requestEthereum: Ethereu
 }
 
 // Retain read-only discovery while ineligible and reissue it after eligibility changes so stale account data is never published.
-const isSafeAppsDiscoveryRequest = (request: ParsedSafeAppsRequest) => 'request' in request && (request.request.method === 'getSafeInfo' || request.request.method === 'getChainInfo' || request.request.method === 'getEnvironmentInfo')
+const isGnosisSafeAppsDiscoveryRequest = (request: ParsedGnosisSafeAppsRequest) => 'request' in request && (request.request.method === 'getSafeInfo' || request.request.method === 'getChainInfo' || request.request.method === 'getEnvironmentInfo')
 
-function createSafeAppsRequestHandler(requestBackground: (request: unknown) => Promise<unknown>, requestEthereum: EthereumRequest) {
+function createGnosisSafeAppsRequestHandler(requestBackground: (request: unknown) => Promise<unknown>, requestEthereum: EthereumRequest) {
 	let offChainSigning = true
-	return async (request: Pick<SafeAppsRequest, 'method' | 'params'>) => {
+	return async (request: Pick<GnosisSafeAppsRequest, 'method' | 'params'>) => {
 		const signingRequest = request.method === 'signMessage' || request.method === 'signTypedMessage'
 		const command = await requestBackground({ method: request.method, ...(request.params === undefined ? {} : { params: request.params }), ...(signingRequest ? { offChainSigning } : {}) })
-		const result = await executeSafeAppsCommand(command, requestEthereum, requestBackground)
+		const result = await executeGnosisSafeAppsCommand(command, requestEthereum, requestBackground)
 		if (request.method === 'rpcCall' && isRecord(request.params)) {
 			const { call } = request.params
 			if (call === 'safe_setSettings') {
-				if (!isRecord(result)) throw new Error('Interceptor returned invalid Safe Apps settings.')
+				if (!isRecord(result)) throw new Error('Interceptor returned invalid Gnosis Safe Apps settings.')
 				const { offChainSigning: updated } = result
-				if (typeof updated !== 'boolean') throw new Error('Interceptor returned invalid Safe Apps settings.')
+				if (typeof updated !== 'boolean') throw new Error('Interceptor returned invalid Gnosis Safe Apps settings.')
 				offChainSigning = updated
 			}
 		}
@@ -95,16 +97,16 @@ function createSafeAppsRequestHandler(requestBackground: (request: unknown) => P
 	}
 }
 
-function createSafeAppsBridge(windowObject: SafeAppsWindow, requestSafeApps: (request: Pick<SafeAppsRequest, 'method' | 'params'>) => Promise<unknown>, requestAccess: () => Promise<void>) {
+function createGnosisSafeAppsBridge(windowObject: GnosisSafeAppsWindow, requestSafeApps: (request: Pick<GnosisSafeAppsRequest, 'method' | 'params'>) => Promise<unknown>, requestAccess: () => Promise<void>) {
 	let enabled = false
 	let enablementGeneration = 0
 	let canRequestAccess = false
 	let accessRequested = false
 	let accessFailure: string | undefined
-	const pendingRequests: { readonly parsedRequest: ParsedSafeAppsRequest, readonly origin: string }[] = []
-	const answerRequest = (parsedRequest: ParsedSafeAppsRequest, origin: string) => {
+	const pendingRequests: { readonly parsedRequest: ParsedGnosisSafeAppsRequest, readonly origin: string }[] = []
+	const answerRequest = (parsedRequest: ParsedGnosisSafeAppsRequest, origin: string) => {
 		if ('error' in parsedRequest) {
-			windowObject.postMessage({ id: parsedRequest.id, success: false, error: parsedRequest.error, version: SAFE_APPS_RESPONSE_VERSION }, origin)
+			windowObject.postMessage({ id: parsedRequest.id, success: false, error: parsedRequest.error, version: GNOSIS_SAFE_APPS_RESPONSE_VERSION }, origin)
 			return
 		}
 		const request = parsedRequest.request
@@ -112,9 +114,9 @@ function createSafeAppsBridge(windowObject: SafeAppsWindow, requestSafeApps: (re
 		const isCurrentResponse = () => {
 			if (enabled && requestEnablementGeneration === enablementGeneration) return true
 			// Startup queries must survive a temporary loss of eligibility, but their old account data must never be published.
-			if (isSafeAppsDiscoveryRequest(parsedRequest)) {
+			if (isGnosisSafeAppsDiscoveryRequest(parsedRequest)) {
 				if (enabled) answerRequest(parsedRequest, origin)
-				else if (pendingRequests.length < SAFE_APPS_PENDING_REQUEST_LIMIT) {
+				else if (pendingRequests.length < GNOSIS_SAFE_APPS_PENDING_REQUEST_LIMIT) {
 					pendingRequests.push({ parsedRequest, origin })
 					requestAccessForDiscovery()
 				}
@@ -124,21 +126,21 @@ function createSafeAppsBridge(windowObject: SafeAppsWindow, requestSafeApps: (re
 		void requestSafeApps(request).then(
 			(data) => {
 				if (!isCurrentResponse()) return
-				windowObject.postMessage({ id: request.id, success: true, data, version: SAFE_APPS_RESPONSE_VERSION }, origin)
+				windowObject.postMessage({ id: request.id, success: true, data, version: GNOSIS_SAFE_APPS_RESPONSE_VERSION }, origin)
 			},
 			(error: unknown) => {
 				if (!isCurrentResponse()) return
-				windowObject.postMessage({ id: request.id, success: false, error: error instanceof Error ? error.message : 'Safe Apps request failed.', version: SAFE_APPS_RESPONSE_VERSION }, origin)
+				windowObject.postMessage({ id: request.id, success: false, error: error instanceof Error ? error.message : 'Gnosis Safe Apps request failed.', version: GNOSIS_SAFE_APPS_RESPONSE_VERSION }, origin)
 			},
 		)
 	}
 	const rejectPendingDiscovery = (message: string) => {
 		for (const { parsedRequest, origin } of pendingRequests.splice(0)) {
-			windowObject.postMessage({ id: parsedRequest.id, success: false, error: message, version: SAFE_APPS_RESPONSE_VERSION }, origin)
+			windowObject.postMessage({ id: parsedRequest.id, success: false, error: message, version: GNOSIS_SAFE_APPS_RESPONSE_VERSION }, origin)
 		}
 	}
 	const requestAccessForDiscovery = () => {
-		if (enabled || !canRequestAccess || !pendingRequests.some(({ parsedRequest }) => isSafeAppsDiscoveryRequest(parsedRequest))) return
+		if (enabled || !canRequestAccess || !pendingRequests.some(({ parsedRequest }) => isGnosisSafeAppsDiscoveryRequest(parsedRequest))) return
 		if (accessFailure !== undefined) {
 			rejectPendingDiscovery(accessFailure)
 			return
@@ -146,7 +148,7 @@ function createSafeAppsBridge(windowObject: SafeAppsWindow, requestSafeApps: (re
 		if (accessRequested) return
 		accessRequested = true
 		void requestAccess().catch((error: unknown) => {
-			accessFailure = error instanceof Error ? error.message : 'Safe Apps connection failed.'
+			accessFailure = error instanceof Error ? error.message : 'Gnosis Safe Apps connection failed.'
 			if (!canRequestAccess || enabled) return
 			rejectPendingDiscovery(accessFailure)
 		})
@@ -155,12 +157,12 @@ function createSafeAppsBridge(windowObject: SafeAppsWindow, requestSafeApps: (re
 		const messageEvent = parseSafeAppsMessageEvent(event)
 		if (messageEvent === undefined) return
 		if (messageEvent.source !== windowObject || messageEvent.origin !== windowObject.location.origin) return
-		const parsedRequest = parseSafeAppsRequest(messageEvent.data)
+		const parsedRequest = parseGnosisSafeAppsRequest(messageEvent.data)
 		if (parsedRequest === undefined) return
-		if (!enabled && isSafeAppsDiscoveryRequest(parsedRequest)) {
-			if (pendingRequests.length >= SAFE_APPS_PENDING_REQUEST_LIMIT) {
+		if (!enabled && isGnosisSafeAppsDiscoveryRequest(parsedRequest)) {
+			if (pendingRequests.length >= GNOSIS_SAFE_APPS_PENDING_REQUEST_LIMIT) {
 				if (enabled === false && !canRequestAccess) return
-				windowObject.postMessage({ id: parsedRequest.id, success: false, error: 'Interceptor Safe Apps request queue is full. Retry after the connection finishes initializing.', version: SAFE_APPS_RESPONSE_VERSION }, messageEvent.origin)
+				windowObject.postMessage({ id: parsedRequest.id, success: false, error: 'Interceptor Gnosis Safe Apps request queue is full. Retry after the connection finishes initializing.', version: GNOSIS_SAFE_APPS_RESPONSE_VERSION }, messageEvent.origin)
 				return
 			}
 			pendingRequests.push({ parsedRequest, origin: messageEvent.origin })
@@ -180,7 +182,7 @@ function createSafeAppsBridge(windowObject: SafeAppsWindow, requestSafeApps: (re
 				for (const { parsedRequest, origin } of queuedRequests) answerRequest(parsedRequest, origin)
 			} else {
 				// Never defer signing or transaction requests across a disabled state.
-				pendingRequests.push(...queuedRequests.filter(({ parsedRequest }) => isSafeAppsDiscoveryRequest(parsedRequest)))
+				pendingRequests.push(...queuedRequests.filter(({ parsedRequest }) => isGnosisSafeAppsDiscoveryRequest(parsedRequest)))
 				requestAccessForDiscovery()
 			}
 		},
@@ -294,9 +296,8 @@ type InterceptedRequestForwardToSigner = InterceptedRequestBase & { readonly typ
 
 type InterceptedRequestForward = InterceptedRequestForwardWithResult | InterceptedRequestForwardWithError | InterceptedRequestForwardToSigner
 
-const INTERCEPTOR_BRIDGE_PORT_MESSAGE = 'interceptor_bridge_port'
-const INTERCEPTOR_BRIDGE_REQUEST_MESSAGE = 'interceptor_bridge_request'
 const REQUEST_SCOPED_PROVIDER_EVENT_METHODS = new Set(['accountsChanged', 'connect', 'disconnect', 'chainChanged'])
+// Account connections wait for signer ownership; reads can proceed independently. The shared account-method policy is bundled into this classic provider.
 
 function normalizeSignerChainId(chainId: string) {
 	// Coinbase historically emitted decimal chain IDs. Only normalize the entire value so malformed IDs are not silently truncated by Number.parseInt.
@@ -529,6 +530,8 @@ type InpageWindow = Window & {
 }
 
 const inpageWindow: InpageWindow = window
+// Build-time variant flag: scripts/inline-inpage-document-start.mts rewrites this literal per artifact; the source value false is the default inpage.js (non-compatibility) build.
+const metamaskCompatibilityModeAtPageLoad = false // [[metamaskCompatibilityModeAtPageLoad]]
 
 interface EIP6963ProviderInfo {
 	uuid: string
@@ -717,9 +720,9 @@ class InterceptorMessageListener {
 
 	private connected = false
 	private requestId = 0
-	private metamaskCompatibilityMode = false
+	private metamaskCompatibilityMode = metamaskCompatibilityModeAtPageLoad
 	// The page owns SDK settings; every signing request carries its mode across background port recreation.
-	private readonly safeAppsBridge = createSafeAppsBridge(inpageWindow, createSafeAppsRequestHandler(
+	private readonly gnosisSafeAppsBridge = createGnosisSafeAppsBridge(inpageWindow, createGnosisSafeAppsRequestHandler(
 		async (request) => await this.sendInternalMessageToBackgroundPage({ method: 'safe_apps_request', params: [request] }),
 		async (request) => await this.WindowEthereumRequest(request),
 	), async () => {
@@ -737,7 +740,9 @@ class InterceptorMessageListener {
 	private readonly subscribedSignerProviders = new WeakSet<object>()
 	private readonly rejectedSignerProviders = new WeakSet<object>()
 	private announcedMetaMaskUuid: string | undefined = undefined
+	private announcedMetaMaskProvider: WindowEthereum | undefined = undefined
 	private acceptingAnnouncedMetaMaskProviders = false
+	private readonly replacementMetaMaskAnnouncementEvents = new WeakSet<Event>()
 	private signerSelectionGeneration = 0
 	private signerProviderGeneration = 0
 	private latestSignerConnectionTransition: Promise<void> = Promise.resolve()
@@ -764,8 +769,10 @@ class InterceptorMessageListener {
 	private pendingSignerAddressRequest: Promise<SignerAccountsResolution> | undefined = undefined
 
 	public constructor() {
+		window.addEventListener('eip6963:announceProvider', this.replaceMetaMaskAnnouncementForCompatibilityMode, { capture: true })
 		this.connectToContentScript()
 		this.injectEthereumIntoWindow()
+		if (this.metamaskCompatibilityMode) this.enableMetamaskCompatibilityMode(true)
 		this.onPageLoad()
 	}
 
@@ -927,10 +934,9 @@ class InterceptorMessageListener {
 			if (this.extensionMessagePort === undefined) return
 			const message: BridgeRequest = {
 				type: INTERCEPTOR_BRIDGE_REQUEST_MESSAGE,
-				method: 'InterceptorError',
+				...INTERCEPTOR_DIAGNOSTIC_REQUEST,
 				params: [diagnostics],
 				usingInterceptorWithoutSigner: this.signerWindowEthereumRequest === undefined,
-				requestId: -1,
 				internal: true,
 			}
 			this.extensionMessagePort.postMessage(message)
@@ -949,6 +955,8 @@ class InterceptorMessageListener {
 		try {
 			if (isInternalBackgroundMethod(methodAndParams.method)) throw new EthereumJsonRpcError(METAMASK_METHOD_NOT_SUPPORTED, `Method not supported: ${ methodAndParams.method }`)
 			const params = normalizeInterceptorEthereumRequestParameters(methodAndParams.method, methodAndParams.params)
+			// Startup can receive a fresh signer-status request while the initial report is in flight. Dispatch account connections only after the latest report, so background ownership checks do not reject initialization as a wallet replacement.
+			if (isAccountConnectionMethod(methodAndParams.method)) await this.waitForLatestSignerConnectionTransition()
 			// make a message that the background script will catch and reply us. We'll wait until the background script replies to us and return only after that
 			return await this.sendMessageToBackgroundPage({
 				method: methodAndParams.method,
@@ -1150,26 +1158,58 @@ class InterceptorMessageListener {
 		return undefined
 	}
 
-	private readonly useAnnouncedMetaMaskProvider = (event: Event) => {
-		if (!this.acceptingAnnouncedMetaMaskProviders) return
+	private readonly readMetaMaskAnnouncement = (event: Event) => {
 		let announcement: ReturnType<typeof getEip6963MetaMaskAnnouncement>
 		try {
 			announcement = getEip6963MetaMaskAnnouncement(event)
 		} catch (error: unknown) {
 			this.reportSignerDiscoveryError('read EIP-6963 MetaMask announcement', error)
-			return
+			return undefined
 		}
-		if (announcement === undefined) return
+		return announcement
+	}
+
+	private readonly useMetaMaskAnnouncement = (announcement: NonNullable<ReturnType<typeof getEip6963MetaMaskAnnouncement>>) => {
 		const { provider, info } = announcement
-		if (provider === this.signerWindowEthereumProvider) return
-		if (this.announcedMetaMaskUuid !== undefined) return
-		if (!canAnnouncedMetaMaskReplaceSigner(this.signerName)) return
+		if (provider === this.announcedMetaMaskProvider && info.uuid === this.announcedMetaMaskUuid) return true
+		if (!this.acceptingAnnouncedMetaMaskProviders) return false
+		if (provider === this.signerWindowEthereumProvider) return this.signerName === 'MetaMask'
+		if (this.announcedMetaMaskUuid !== undefined) return false
+		if (!canAnnouncedMetaMaskReplaceSigner(this.signerName)) return false
 		const preparedSigner = this.prepareSignerProvider(provider, 'MetaMask')
-		if (preparedSigner === undefined) return
+		if (preparedSigner === undefined) return false
 		this.announcedMetaMaskUuid = info.uuid
+		this.announcedMetaMaskProvider = preparedSigner.provider
 		this.setSignerProvider(preparedSigner.provider, preparedSigner.request)
 		this.connected = preparedSigner.connected
 		this.connectToSigner('MetaMask')
+		return true
+	}
+
+	private readonly useAnnouncedMetaMaskProvider = (event: Event) => {
+		if (!this.acceptingAnnouncedMetaMaskProviders) return
+		const announcement = this.readMetaMaskAnnouncement(event)
+		if (announcement === undefined) return
+		this.useMetaMaskAnnouncement(announcement)
+	}
+
+	private readonly replaceMetaMaskAnnouncementForCompatibilityMode = (event: Event) => {
+		if (!this.metamaskCompatibilityMode || this.acceptingAnnouncedMetaMaskProviders || this.replacementMetaMaskAnnouncementEvents.has(event)) return
+		const announcement = this.readMetaMaskAnnouncement(event)
+		if (announcement === undefined) return
+		// Compatibility replacement may rebrand only the selected signer; it must not participate in signer discovery.
+		if (this.signerName !== 'MetaMask' || announcement.provider !== this.signerWindowEthereumProvider) return
+		const provider = inpageWindow.ethereum
+		if (provider === undefined || provider.isInterceptor !== true) {
+			this.reportSignerDiscoveryError('replace EIP-6963 MetaMask announcement', new Error('The Interceptor provider was not initialized'))
+			return
+		}
+		event.stopImmediatePropagation()
+		const replacementEvent = new CustomEvent('eip6963:announceProvider', {
+			detail: Object.freeze({ info: announcement.info, provider }),
+		})
+		this.replacementMetaMaskAnnouncementEvents.add(replacementEvent)
+		window.dispatchEvent(replacementEvent)
 	}
 
 	private readonly WindowEthereumSend = (payload: { readonly id: string | number | null, readonly method: string, readonly params: readonly unknown[] } | string, maybeCallBack: undefined | LegacyJsonRpcCallback) => {
@@ -1604,8 +1644,8 @@ class InterceptorMessageListener {
 					return
 				}
 				case 'safe_apps_compatibility': {
-					const safeAppsCompatibility = parseSafeAppsCompatibility(replyRequest.result)
-					if (safeAppsCompatibility !== undefined) this.safeAppsBridge.setEnabled(safeAppsCompatibility.enabled, safeAppsCompatibility.canRequestAccess)
+					const safeAppsCompatibility = parseGnosisSafeAppsCompatibility(replyRequest.result)
+					if (safeAppsCompatibility !== undefined) this.gnosisSafeAppsBridge.setEnabled(safeAppsCompatibility.enabled, safeAppsCompatibility.canRequestAccess)
 					return
 				}
 				case 'request_signer_to_eth_requestAccounts': return await this.requestAccountsFromSigner()
@@ -1773,7 +1813,10 @@ class InterceptorMessageListener {
 		this.metamaskCompatibilityMode = enable
 		if (enable) {
 			if (inpageWindow.ethereum === undefined) return
-			if (!('isMetamask' in inpageWindow.ethereum)) setCompatibilityProperty(inpageWindow.ethereum, 'isMetaMask', true, 'window.ethereum.isMetaMask')
+			// A patched-in-place signer may carry its own `isMetaMask: false`; compatibility mode must still present `true`.
+			let reportsMetaMask = false
+			try { reportsMetaMask = inpageWindow.ethereum.isMetaMask === true } catch (error: unknown) { this.reportSignerDiscoveryError('read compatibility MetaMask marker', error) }
+			if (!reportsMetaMask) setCompatibilityProperty(inpageWindow.ethereum, 'isMetaMask', true, 'window.ethereum.isMetaMask')
 			const legacyWeb3 = getLegacyWeb3WithoutInvokingAccessors(inpageWindow)
 			if (legacyWeb3 !== undefined) {
 				setCompatibilityProperty(legacyWeb3, 'currentProvider', inpageWindow.ethereum, 'window.web3.currentProvider')

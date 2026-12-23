@@ -1,14 +1,13 @@
-import { getRpcEntryIdentityKey } from '../../utils/rpcNetworkChange.js'
+import { getRpcEntryIdentityKey, getRpcNetworkChange, resolveRpcNetworkAfterListChange } from '../../utils/rpcNetworkChange.js'
 import { createContext, type ComponentChildren } from 'preact'
 import { useComputed, useSignal, useSignalEffect } from '@preact/signals'
 import { useContext, useRef } from 'preact/hooks'
 import { useAsyncState } from '../../utils/preact-utilities.js'
 import { TextInput } from './TextField.js'
 import type { RpcEntries, RpcEntry, RpcNetwork } from '../../types/rpc.js'
-import { sendPopupMessageToBackgroundPageWithoutUnexpectedErrorReport } from '../../background/backgroundUtils.js'
-import { getSettings } from '../../background/settings.js'
+import { getActiveRpcNetworkForConfigurationEditing } from '../../background/settings.js'
 import { getChainName } from '../../utils/constants.js'
-import { useRpcConnectionsList } from '../pages/SettingsView.js'
+import { useRpcConnectionsState } from '../hooks/useRpcConnectionsList.js'
 import { EthereumJSONRpcRequestHandler } from '../../simulation/services/EthereumJSONRpcRequestHandler.js'
 import { ETH_SIMULATE_SUPPORT_PROBE, ethSimulateSupportProbeReturnedEthLog } from '../../simulation/ethSimulateSupportProbe.js'
 import { JsonRpcResponseError } from '../../utils/errors.js'
@@ -84,25 +83,33 @@ function useQueryRpc() {
 }
 
 export const ConfigureRpcConnection = ({ rpcInfo }: { rpcInfo?: RpcEntry }) => {
-	const rpcEntries = useRpcConnectionsList()
+	const rpcEntries = useRpcConnectionsState()
 	const modalRef = useRef<HTMLDialogElement>(null)
+
+	if (rpcEntries.value === undefined) return <></>
+
+	// Read after the active-network lookup so edits include updates received during that await.
+	const currentEntries = () => {
+		if (rpcEntries.value === undefined) throw new Error('RPC connections are still loading.')
+		return rpcEntries.value
+	}
 
 	const showConfigurationModal = () => modalRef.current?.showModal()
 
 	const cancelAndCloseModal = () => modalRef.current?.close()
 
 	const saveRpcEntry = async (rpcEntry: RpcEntry) => {
-		const { activeRpcNetwork } = await getSettings()
-		await saveRpcEntryAndKeepActiveRpcConsistent(rpcEntry, rpcInfo, rpcEntries.value, activeRpcNetwork,
-			async (entries) => await sendPopupMessageToBackgroundPageWithoutUnexpectedErrorReport({ method: 'popup_set_rpc_list', data: entries }),
+		const activeRpcNetwork = await getActiveRpcNetworkForConfigurationEditing()
+		await saveRpcEntryAndKeepActiveRpcConsistent(rpcEntry, rpcInfo, currentEntries(), activeRpcNetwork,
+			async (entries) => await requestPopupSettingsChange({ method: 'popup_set_rpc_list', data: entries }),
 			async (entry) => await requestPopupSettingsChange({ method: 'popup_changeActiveRpc', data: entry })
 		)
 	}
 
 	const removeRpcEntry = async (entry: RpcEntry) => {
-		const { activeRpcNetwork } = await getSettings()
-		await removeRpcEntryAndKeepActiveRpcConsistent(entry, rpcEntries.value, activeRpcNetwork,
-			async (entries) => await sendPopupMessageToBackgroundPageWithoutUnexpectedErrorReport({ method: 'popup_set_rpc_list', data: entries }),
+		const activeRpcNetwork = await getActiveRpcNetworkForConfigurationEditing()
+		await removeRpcEntryAndKeepActiveRpcConsistent(entry, currentEntries(), activeRpcNetwork,
+			async (entries) => await requestPopupSettingsChange({ method: 'popup_set_rpc_list', data: entries }),
 			async (entry) => await requestPopupSettingsChange({ method: 'popup_changeActiveRpc', data: entry })
 		)
 	}
@@ -122,29 +129,33 @@ export const ConfigureRpcConnection = ({ rpcInfo }: { rpcInfo?: RpcEntry }) => {
 
 type PersistRpcEntries = (entries: RpcEntries) => Promise<void>
 type ChangeActiveRpc = (entry: RpcEntry) => Promise<void>
-export async function saveRpcEntryAndKeepActiveRpcConsistent(rpcEntry: RpcEntry, originalEntry: RpcEntry | undefined, rpcEntries: RpcEntries, activeRpcNetwork: RpcNetwork, persistRpcEntries: PersistRpcEntries, changeActiveRpc: ChangeActiveRpc) {
+export async function saveRpcEntryAndKeepActiveRpcConsistent(rpcEntry: RpcEntry, originalEntry: RpcEntry | undefined, rpcEntries: RpcEntries, activeRpcNetwork: RpcNetwork | undefined, persistRpcEntries: PersistRpcEntries, changeActiveRpc: ChangeActiveRpc) {
 	const originalIndex = originalEntry === undefined ? -1 : rpcEntries.findIndex(entry => getRpcEntryIdentityKey(entry) === getRpcEntryIdentityKey(originalEntry))
 	if (originalEntry !== undefined && originalIndex === -1) throw new Error('This RPC connection changed. Reopen the editor and try again.')
 	if (rpcEntries.some((entry, index) => index !== originalIndex && getRpcEntryIdentityKey(entry) === getRpcEntryIdentityKey(rpcEntry))) throw new Error('An identical RPC connection already exists.')
 	const previousEntry = rpcEntries[originalIndex]
 	const savedEntry = previousEntry === undefined ? rpcEntry : { ...rpcEntry, primary: previousEntry.primary, minimized: previousEntry.minimized }
 	const updatedRpcEntries = originalIndex === -1 ? [...rpcEntries, savedEntry] : rpcEntries.map((entry, index) => index === originalIndex ? savedEntry : entry)
-	if (originalEntry !== undefined && getRpcEntryIdentityKey(activeRpcNetwork) === getRpcEntryIdentityKey(originalEntry)) {
-		if (activeRpcNetwork.chainId !== savedEntry.chainId) throw new Error('Switch to another RPC before changing the active connection chain ID.')
-		await changeActiveRpc(savedEntry)
-	}
+	const editingActive = activeRpcNetwork !== undefined && originalEntry !== undefined && getRpcEntryIdentityKey(activeRpcNetwork) === getRpcEntryIdentityKey(originalEntry)
+	if (editingActive && activeRpcNetwork.chainId !== savedEntry.chainId) throw new Error('Switch to another RPC before changing the active connection chain ID.')
+	// Endpoint edits require a successful selection change first; same-endpoint metadata edits are reconciled by the list command while the previous selection still identifies its entry.
+	if (editingActive && getRpcNetworkChange(activeRpcNetwork, savedEntry).endpointChanged) await changeActiveRpc(savedEntry)
+
 	await persistRpcEntries(updatedRpcEntries)
 }
 
-export async function removeRpcEntryAndKeepActiveRpcConsistent(removedEntry: RpcEntry, rpcEntries: RpcEntries, activeRpcNetwork: RpcNetwork, persistRpcEntries: PersistRpcEntries, changeActiveRpc: ChangeActiveRpc) {
+export async function removeRpcEntryAndKeepActiveRpcConsistent(removedEntry: RpcEntry, rpcEntries: RpcEntries, activeRpcNetwork: RpcNetwork | undefined, persistRpcEntries: PersistRpcEntries, changeActiveRpc: ChangeActiveRpc) {
 	const removedIndex = rpcEntries.findIndex(entry => getRpcEntryIdentityKey(entry) === getRpcEntryIdentityKey(removedEntry))
 	if (removedIndex === -1) throw new Error('This RPC connection changed. Reopen the editor and try again.')
 	const reducedRpcEntries = rpcEntries.filter((_entry, index) => index !== removedIndex)
-	if (getRpcEntryIdentityKey(removedEntry) === getRpcEntryIdentityKey(activeRpcNetwork)) {
-		const rpcToSwitchTo = reducedRpcEntries.find(entry => entry.chainId === activeRpcNetwork.chainId)
-		if (rpcToSwitchTo === undefined) throw new Error('Switch to another RPC on this chain before removing the active connection.')
-		await changeActiveRpc(rpcToSwitchTo)
+	if (activeRpcNetwork === undefined) {
+		await persistRpcEntries(reducedRpcEntries)
+		return
 	}
+	const nextActive = resolveRpcNetworkAfterListChange(activeRpcNetwork, rpcEntries, reducedRpcEntries)
+	if (getRpcEntryIdentityKey(removedEntry) === getRpcEntryIdentityKey(activeRpcNetwork) && nextActive === undefined) throw new Error('Switch to another RPC on this chain before removing the active connection.')
+	if (nextActive !== undefined && getRpcEntryIdentityKey(nextActive) !== getRpcEntryIdentityKey(activeRpcNetwork)) await changeActiveRpc(nextActive)
+
 	await persistRpcEntries(reducedRpcEntries)
 }
 

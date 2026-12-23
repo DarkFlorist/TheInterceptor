@@ -1,9 +1,128 @@
 import * as assert from 'assert'
-import { test } from 'bun:test'
+import { spyOn, test } from 'bun:test'
 import { getLatestUnexpectedError } from '../../app/ts/background/storageVariables.js'
 import { addressString } from '../../app/ts/utils/bigint.js'
 import { METAMASK_ERROR_USER_REJECTED_REQUEST } from '../../app/ts/utils/constants.js'
-import { activeAddress, browserMock, bytes32String, createDisconnectedPort, createRecordingPort, createSafeAddressBookEntry, createSafeTx, EIP712Message, fakeRpcNetwork, fakeSafeContract, getSafeTxHash, isRecord, modules, pendingTransaction, privateKeyToAccount, recipientAddress, safeTestOwnerAccount, safeTestOwnerAddress, safeTxToTypedDataJson, signedTransaction, simulator, uniqueRequestIdentifier, waitForPendingTransactionsToClear, withSilencedConsole } from './confirmTransactionTestHarness.js'
+import { activeAddress, browserMock, bytes32String, createAcceptConfirmation, createDisconnectedPort, createRecordingPort, createGnosisSafeAddressBookEntry, createGnosisSafeTx, EIP712Message, fakeRpcNetwork, fakeGnosisSafeContract, getGnosisSafeTxHash, isRecord, modules, pendingTransaction, privateKeyToAccount, recipientAddress, gnosisSafeTestOwnerAccount, gnosisSafeTestOwnerAddress, gnosisSafeTxToTypedDataJson, signedTransaction, simulator, uniqueRequestIdentifier, waitForPendingTransactionsToClear, withSilencedConsole, withSimulatedTransactionResult } from './confirmTransactionTestHarness.js'
+import * as retrySchedulers from '../../app/ts/utils/retryScheduler.js'
+
+async function withControlledRecoveryRetries(run: (fireNext: () => Promise<number>) => Promise<void>) {
+	const scheduled: { retry: () => void, timer: ReturnType<typeof setTimeout>, delayMs: number }[] = []
+	const createScheduler = retrySchedulers.createBackoffRetryScheduler
+	const schedulerSpy = spyOn(retrySchedulers, 'createBackoffRetryScheduler').mockImplementation((initialDelayMs) => createScheduler(initialDelayMs, (retry, delayMs) => {
+		const timer = setTimeout(() => undefined, 60_000)
+		scheduled.push({ retry, timer, delayMs })
+		return timer
+	}))
+	try {
+		await withSilencedConsole(async () => await run(async () => {
+			const next = scheduled.shift()
+			assert.ok(next, 'Expected a scheduled recovery retry')
+			clearTimeout(next.timer)
+			next.retry()
+			await new Promise((resolve) => setTimeout(resolve, 0))
+			return next.delayMs
+		}))
+	} finally {
+		schedulerSpy.mockRestore()
+		for (const retry of scheduled) clearTimeout(retry.timer)
+		browserMock.setStorageGetHandler(undefined)
+	}
+}
+
+test('connected reply recovery backs off and stops after a successful manual flush', async () => {
+	const socket = uniqueRequestIdentifier.requestSocket
+	const socketKey = modules.websiteSocketToString(socket)
+	const port = createRecordingPort([])
+	const connections = new Map([[socket.tabId, { connections: {
+		[socketKey]: { port, socket, websiteOrigin: 'https://example.com', approved: true, wantsToConnect: true },
+	} }]])
+	let reads = 0
+	let fail = true
+	await withControlledRecoveryRetries(async (fireNext) => {
+		browserMock.setStorageGetHandler(async (keys, readStoredItems) => {
+			if (Array.isArray(keys) && keys.includes('pendingTerminalReplies')) {
+				reads += 1
+				if (fail) throw new Error('persistent outbox read failure')
+			}
+			return readStoredItems()
+		})
+		await modules.flushPendingTerminalRepliesForConnectedPortWithRetry(connections, socket, port)
+		assert.equal(await fireNext(), 50)
+		assert.equal(await fireNext(), 100)
+		assert.equal(await fireNext(), 200)
+		assert.equal(reads, 4)
+		fail = false
+		await modules.flushPendingTerminalRepliesForConnectedPortWithRetry(connections, socket, port)
+		assert.equal(reads, 5)
+		assert.equal(await fireNext(), 400)
+		assert.equal(reads, 5, 'A cancelled retry must not repeat storage work')
+	})
+})
+
+test('stale port recovery does not cancel retries belonging to its replacement', async () => {
+	const socket = uniqueRequestIdentifier.requestSocket
+	const socketKey = modules.websiteSocketToString(socket)
+	const port = createRecordingPort([])
+	const replacement = createRecordingPort([])
+	const connection = { port, socket, websiteOrigin: 'https://example.com', approved: true, wantsToConnect: true }
+	const connections = new Map([[socket.tabId, { connections: { [socketKey]: connection } }]])
+	let reads = 0
+	await withControlledRecoveryRetries(async (fireNext) => {
+		browserMock.setStorageGetHandler(async (keys, readStoredItems) => {
+			if (Array.isArray(keys) && keys.includes('pendingTerminalReplies')) {
+				reads += 1
+				throw new Error('persistent outbox read failure')
+			}
+			return readStoredItems()
+		})
+		await modules.flushPendingTerminalRepliesForConnectedPortWithRetry(connections, socket, port)
+		connection.port = replacement
+		await modules.flushPendingTerminalRepliesForConnectedPortWithRetry(connections, socket, replacement)
+		await modules.flushPendingTerminalRepliesForConnectedPortWithRetry(connections, socket, port)
+		assert.equal(reads, 2)
+		assert.equal(await fireNext(), 50)
+		assert.equal(reads, 2, 'The old port timer must be cancelled')
+		assert.equal(await fireNext(), 50)
+		assert.equal(reads, 3, 'The replacement must retain its recovery timer')
+		connections.clear()
+		assert.equal(await fireNext(), 100)
+		assert.equal(reads, 3, 'Disconnected sockets must stop retrying')
+	})
+})
+
+test('popup-close rejection backs off persistent storage failures and delivers once after recovery', async () => {
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [{ ...pendingTransaction, simulationMode: false, approvalStatus: { status: 'WaitingForUser' } }] })
+	const postedMessages: unknown[] = []
+	const socket = uniqueRequestIdentifier.requestSocket
+	const socketKey = modules.websiteSocketToString(socket)
+	const port = createRecordingPort(postedMessages)
+	const connections = new Map([[socket.tabId, { connections: {
+		[socketKey]: { port, socket, websiteOrigin: 'https://example.com', approved: true, wantsToConnect: true },
+	} }]])
+	let reads = 0
+	let fail = true
+	await withControlledRecoveryRetries(async (fireNext) => {
+		browserMock.setStorageGetHandler(async (keys, readStoredItems) => {
+			if (Array.isArray(keys) && keys.includes('pendingTerminalReplies')) {
+				reads += 1
+				if (fail) throw new Error('persistent outbox read failure')
+			}
+			return readStoredItems()
+		})
+		await modules.onCloseWindowOrTab({ type: 'popup', id: 1 }, simulator.ethereum, simulator.tokenPriceService, connections)
+		assert.equal(await fireNext(), 50)
+		assert.equal(await fireNext(), 100)
+		assert.equal(await fireNext(), 200)
+		assert.equal(reads, 4)
+		assert.equal(postedMessages.length, 0)
+		fail = false
+		assert.equal(await fireNext(), 400)
+		assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
+		assert.deepEqual(await modules.getPendingTerminalReplies(), [])
+		assert.equal(postedMessages.length, 1)
+	})
+})
 
 test('failed signer delivery keeps the request and replaces the waiting spinner with a wallet-neutral error', async () => {
 	await browser.storage.local.set({ simulationMode: false })
@@ -25,15 +144,12 @@ test('failed signer delivery keeps the request and replaces the waiting spinner 
 	for (const connectionCase of connectionCases) {
 		browserMock.sentMessages.length = 0
 		await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [{
-			...pendingTransaction,
+			...withSimulatedTransactionResult(pendingTransaction),
 			simulationMode: false,
 			approvalStatus: { status: 'WaitingForUser' },
 		}] })
 
-		const delivered = await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, connectionCase.connections, {
-			method: 'popup_confirmDialog',
-			data: { action: 'accept', uniqueRequestIdentifier },
-		})
+		const delivered = await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, connectionCase.connections, await createAcceptConfirmation())
 		const retainedRequests = await modules.getPendingTransactionsAndMessages()
 		const retainedRequest = retainedRequests[0]
 
@@ -68,7 +184,7 @@ test('reject and result replies remain durable after their pending request is re
 		{
 			name: 'result',
 			confirmation: { method: 'popup_confirmDialog' as const, data: { action: 'signerIncluded' as const, signerReply: modules.EthereumBytes32.serialize(signedTransaction.hash), uniqueRequestIdentifier } },
-			transaction: { ...pendingTransaction, simulationMode: false as const },
+			transaction: { ...pendingTransaction, simulationMode: false as const, approvalStatus: { status: 'WaitingForSigner' as const } },
 		},
 	]
 
@@ -103,7 +219,7 @@ test('terminal replies are persisted before removing the pending rejection or re
 		{
 			name: 'result',
 			confirmation: { method: 'popup_confirmDialog' as const, data: { action: 'signerIncluded' as const, signerReply: modules.EthereumBytes32.serialize(signedTransaction.hash), uniqueRequestIdentifier } },
-			transaction: { ...pendingTransaction, simulationMode: false as const },
+			transaction: { ...pendingTransaction, simulationMode: false as const, approvalStatus: { status: 'WaitingForSigner' as const } },
 		},
 	]
 
@@ -748,13 +864,11 @@ async function assertConfirmationViewFailureWasReported() {
 }
 
 test('approving a simulated transaction answers the website before the window cleanup, whose failure is reported', async () => {
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [withSimulatedTransactionResult(pendingTransaction)] })
 	const { postedMessages, websiteTabConnections } = connectRequestingWebsite()
 	const repliesReceivedBeforeCleanup = failFocusingTheWebsiteTab(postedMessages)
 
-	const delivered = await withSilencedConsole(async () => await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, websiteTabConnections, {
-		method: 'popup_confirmDialog',
-		data: { action: 'accept', uniqueRequestIdentifier },
-	}))
+	const delivered = await withSilencedConsole(async () => await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, websiteTabConnections, await createAcceptConfirmation()))
 
 	assert.equal(delivered, true)
 	assert.deepEqual(repliesReceivedBeforeCleanup, [1])
@@ -806,10 +920,7 @@ test('approving a simulated message signature answers the website before the win
 	assert.deepEqual(await modules.openConfirmTransactionDialogForMessage(simulator.ethereum, simulator.tokenPriceService, request, { kind: 'message', parameters: signRequest }, true, activeAddress, website, websiteTabConnections), { type: 'doNotReply' })
 	const repliesReceivedBeforeCleanup = failFocusingTheWebsiteTab(postedMessages)
 
-	const delivered = await withSilencedConsole(async () => await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, websiteTabConnections, {
-		method: 'popup_confirmDialog',
-		data: { action: 'accept', uniqueRequestIdentifier },
-	}))
+	const delivered = await withSilencedConsole(async () => await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, websiteTabConnections, await createAcceptConfirmation()))
 
 	assert.equal(delivered, true)
 	assert.deepEqual(repliesReceivedBeforeCleanup, [1])
@@ -829,6 +940,7 @@ test('approving a simulated message signature answers the website before the win
 })
 
 test('a request the website sends while the previous window is still being cleaned up opens its own window and the previous window is closed', async () => {
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [withSimulatedTransactionResult(pendingTransaction)] })
 	const { postedMessages, websiteTabConnections } = connectRequestingWebsite()
 	const previousWindow = pendingTransaction.popupOrTabId
 	// The mock browser opens every new window with id 99.
@@ -847,10 +959,7 @@ test('a request the website sends while the previous window is still being clean
 		nextRequestOutcome = await modules.openConfirmTransactionDialogForMessage(simulator.ethereum, simulator.tokenPriceService, nextRequest, { kind: 'message', parameters: nextSignRequest }, true, activeAddress, pendingTransaction.website, websiteTabConnections)
 	})
 
-	const delivered = await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, websiteTabConnections, {
-		method: 'popup_confirmDialog',
-		data: { action: 'accept', uniqueRequestIdentifier },
-	})
+	const delivered = await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, websiteTabConnections, await createAcceptConfirmation())
 
 	assert.equal(delivered, true)
 	assert.deepEqual(nextRequestOutcome, { type: 'doNotReply' })
@@ -869,38 +978,38 @@ function failOpeningTheSimulationStackWindow(postedMessages: readonly unknown[])
 }
 
 // A signing-mode Gnosis Safe proposal from the requesting website, reviewed against a Safe whose only owner is the test owner.
-async function storeSafeProposalRequest(approvalStatus: { readonly status: 'WaitingForUser' } | { readonly status: 'WaitingForSigner' }) {
-	fakeSafeContract.owners = [safeTestOwnerAddress]
-	const safeTx = createSafeTx(fakeRpcNetwork.chainId, activeAddress, { to: recipientAddress, value: 0n, input: new Uint8Array() }, 0n)
-	const safeTxHash = BigInt(getSafeTxHash(safeTx))
+async function storeGnosisSafeProposalRequest(approvalStatus: { readonly status: 'WaitingForUser' } | { readonly status: 'WaitingForSigner' }) {
+	fakeGnosisSafeContract.owners = [gnosisSafeTestOwnerAddress]
+	const safeTx = createGnosisSafeTx(fakeRpcNetwork.chainId, activeAddress, { to: recipientAddress, value: 0n, input: new Uint8Array() }, 0n)
+	const safeTxHash = BigInt(getGnosisSafeTxHash(safeTx))
 	await modules.updateSafeTransactionStacks(() => [])
 	await (await import('../../app/ts/background/settings.js')).changeSimulationMode({ simulationMode: false, rpcNetwork: fakeRpcNetwork, activeSigningSafeAddress: activeAddress })
 	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [{
 		...pendingTransaction,
 		simulationMode: false,
 		approvalStatus,
-		safeTransaction: {
+		safeFlow: { kind: 'proposal', state: 'created', safeTransaction: {
 			safeAddress: activeAddress,
-			safeSignerAddress: safeTestOwnerAddress,
+			safeSignerAddress: gnosisSafeTestOwnerAddress,
 			safeVersion: '1.4.1',
 			threshold: 2n,
-			reviewedSafeState: { version: '1.4.1', nonce: 0n, owners: [safeTestOwnerAddress], threshold: 2n },
+			reviewedSafeState: { version: '1.4.1', nonce: 0n, owners: [gnosisSafeTestOwnerAddress], threshold: 2n },
 			safeTxHash,
 			safeTx,
-		},
+		} },
 	}] })
 	return { safeTx, safeTxHash }
 }
 
 // The proposal is stored once in its Gnosis Safe stack and mirrored once on the simulation stack, both with the expected owner signatures, even though opening the stack window failed afterwards.
-async function assertSafeProposalWasStoredAndAnswered(postedMessages: readonly unknown[], safeTxHash: bigint, expectedSignatures: readonly { readonly signer: bigint, readonly signature: string }[]) {
+async function assertGnosisSafeProposalWasStoredAndAnswered(postedMessages: readonly unknown[], safeTxHash: bigint, expectedSignatures: readonly { readonly signer: bigint, readonly signature: string }[]) {
 	const [reply] = getRepliesToWebsite(postedMessages)
 	if (!isRecord(reply)) throw new Error('Missing reply to the website')
 	assert.equal(reply.method, 'eth_sendTransaction')
 	assert.equal(reply.result, modules.EthereumBytes32.serialize(safeTxHash))
 	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
 	assert.deepEqual(await modules.getPendingTerminalReplies(), [])
-	const safeStacks = await modules.getSafeTransactionStacks()
+	const safeStacks = await modules.getGnosisSafeTransactionStacks()
 	assert.equal(safeStacks.length, 1)
 	assert.deepEqual(safeStacks[0]?.transactions.map((transaction) => ({ safeTxHash: transaction.safeTxHash, signatures: transaction.signatures })), [{ safeTxHash, signatures: expectedSignatures }])
 	const mirroredProposals = (await modules.getInterceptorTransactionStack()).operations.flatMap((operation) =>
@@ -913,7 +1022,7 @@ async function assertSafeProposalWasStoredAndAnswered(postedMessages: readonly u
 
 test('adding a Gnosis Safe proposal to its stack answers the website with the proposal hash before opening the stack window, whose failure is reported', async () => {
 	const { postedMessages, websiteTabConnections } = connectRequestingWebsite()
-	const { safeTxHash } = await storeSafeProposalRequest({ status: 'WaitingForUser' })
+	const { safeTxHash } = await storeGnosisSafeProposalRequest({ status: 'WaitingForUser' })
 	const repliesReceivedBeforeCleanup = failOpeningTheSimulationStackWindow(postedMessages)
 
 	const delivered = await withSilencedConsole(async () => await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, websiteTabConnections, {
@@ -923,14 +1032,14 @@ test('adding a Gnosis Safe proposal to its stack answers the website with the pr
 
 	assert.equal(delivered, true)
 	assert.deepEqual(repliesReceivedBeforeCleanup, [1])
-	await assertSafeProposalWasStoredAndAnswered(postedMessages, safeTxHash, [])
+	await assertGnosisSafeProposalWasStoredAndAnswered(postedMessages, safeTxHash, [])
 })
 
 test('a Gnosis Safe owner signature answers the website with the proposal hash before opening the stack window, whose failure is reported', async () => {
 	const { postedMessages, websiteTabConnections } = connectRequestingWebsite()
-	await modules.updateUserAddressBookEntries(() => [createSafeAddressBookEntry({ safeSimulationSignerAddress: safeTestOwnerAddress })])
-	const { safeTx, safeTxHash } = await storeSafeProposalRequest({ status: 'WaitingForSigner' })
-	const signature = await safeTestOwnerAccount.signTypedData(EIP712Message.parse(safeTxToTypedDataJson(safeTx)))
+	await modules.updateUserAddressBookEntries(() => [createGnosisSafeAddressBookEntry({ safeSimulationSignerAddress: gnosisSafeTestOwnerAddress })])
+	const { safeTx, safeTxHash } = await storeGnosisSafeProposalRequest({ status: 'WaitingForSigner' })
+	const signature = await gnosisSafeTestOwnerAccount.signTypedData(EIP712Message.parse(gnosisSafeTxToTypedDataJson(safeTx)))
 	const repliesReceivedBeforeCleanup = failOpeningTheSimulationStackWindow(postedMessages)
 
 	const delivered = await withSilencedConsole(async () => await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, websiteTabConnections, {
@@ -940,7 +1049,7 @@ test('a Gnosis Safe owner signature answers the website with the proposal hash b
 
 	assert.equal(delivered, true)
 	assert.deepEqual(repliesReceivedBeforeCleanup, [1])
-	await assertSafeProposalWasStoredAndAnswered(postedMessages, safeTxHash, [{ signer: safeTestOwnerAddress, signature }])
+	await assertGnosisSafeProposalWasStoredAndAnswered(postedMessages, safeTxHash, [{ signer: gnosisSafeTestOwnerAddress, signature }])
 })
 
 // Records the website tab focused and the windows closed by the confirmation window cleanup, with the confirmation window of the pending request still open.
@@ -956,7 +1065,7 @@ function recordConfirmationWindowCleanup() {
 
 test('failing to open the stack window after a Gnosis Safe proposal is stored still focuses the website and closes the confirmation window', async () => {
 	const { postedMessages, websiteTabConnections } = connectRequestingWebsite()
-	const { safeTxHash } = await storeSafeProposalRequest({ status: 'WaitingForUser' })
+	const { safeTxHash } = await storeGnosisSafeProposalRequest({ status: 'WaitingForUser' })
 	const repliesReceivedBeforeCleanup = failOpeningTheSimulationStackWindow(postedMessages)
 	const { focusedTabIds, removedWindowIds } = recordConfirmationWindowCleanup()
 
@@ -969,7 +1078,7 @@ test('failing to open the stack window after a Gnosis Safe proposal is stored st
 	assert.deepEqual(repliesReceivedBeforeCleanup, [1])
 	assert.deepEqual(focusedTabIds, [uniqueRequestIdentifier.requestSocket.tabId])
 	assert.deepEqual(removedWindowIds, [pendingTransaction.popupOrTabId.id])
-	await assertSafeProposalWasStoredAndAnswered(postedMessages, safeTxHash, [])
+	await assertGnosisSafeProposalWasStoredAndAnswered(postedMessages, safeTxHash, [])
 })
 
 test('a terminal reply delivery that throws still focuses the website and closes the confirmation window, and the delivery error reaches the caller', async () => {
@@ -996,4 +1105,38 @@ test('a terminal reply delivery that throws still focuses the website and closes
 	assert.deepEqual(removedWindowIds, [pendingTransaction.popupOrTabId.id])
 })
 
-await modules.updateInterceptorTransactionStack(() => ({ operations: [] }))
+
+// Dismissal is independent of simulation readiness: keep a durable rejection for disconnected websites.
+test.each(['Crafting', 'Simulating', 'gas edited'] as const)('closing a confirmation with %s simulation settles its request', async state => {
+	const editedRequest = {
+		...pendingTransaction.originalRequestParameters,
+		params: [{ ...pendingTransaction.originalRequestParameters.params[0], gas: 30_000n }],
+	} as const
+	const pending = state === 'gas edited'
+		? { ...pendingTransaction, originalRequestParameters: editedRequest }
+		: { ...pendingTransaction, transactionOrMessageCreationStatus: state }
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [pending] })
+	await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, new Map(), {
+		method: 'popup_confirmDialog', data: { action: 'noResponse', uniqueRequestIdentifier },
+	})
+	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
+	const replies = await modules.getPendingTerminalReplies()
+	assert.equal(replies.length, 1)
+	assert.ok(replies[0] && 'error' in replies[0])
+	assert.equal(replies[0].error.code, 4001)
+})
+
+test('wallet result settles a request even if its gas simulation is stale', async () => {
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [{
+		...pendingTransaction, simulationMode: false, approvalStatus: { status: 'WaitingForSigner' },
+		originalRequestParameters: {
+			...pendingTransaction.originalRequestParameters,
+			params: [{ ...pendingTransaction.originalRequestParameters.params[0], gas: 30_000n }],
+		},
+	}] })
+	await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, new Map(), {
+		method: 'popup_confirmDialog', data: { action: 'signerIncluded', signerReply: modules.EthereumBytes32.serialize(signedTransaction.hash), uniqueRequestIdentifier },
+	})
+	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
+	assert.equal((await modules.getPendingTerminalReplies())[0]?.result, signedTransaction.hash)
+})

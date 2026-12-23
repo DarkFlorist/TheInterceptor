@@ -1,36 +1,38 @@
 import * as assert from 'assert'
 import { describe, test } from 'bun:test'
 import type { RpcNetwork } from '../../app/ts/types/rpc.js'
-import { getSafeAppsRequestCommand } from '../../app/ts/background/safeAppsRequestPolicy.js'
+import { getGnosisSafeAppsRequestCommand } from '../../app/ts/background/gnosisSafeAppsRequestPolicy.js'
 
-type WindowEvent = { type: string, data?: unknown, detail?: unknown, ports?: readonly MessagePort[], origin?: string, source?: unknown }
+type WindowEvent = { type: string, data?: unknown, detail?: unknown, ports?: readonly MessagePort[], origin?: string, source?: unknown, stopImmediatePropagation?: () => void }
 type Listener = (event: WindowEvent) => void
+type ListenerRegistration = { readonly listener: Listener, readonly capture: boolean }
 type InpageRequest = { readonly method: string, readonly requestId: number, readonly params?: readonly unknown[], readonly internal?: true, readonly replayOnDisconnect?: true }
 type SignerRequest = { readonly method: string, readonly params?: readonly unknown[] | Readonly<Record<string, unknown>> }
 type FakeWindowOptions = {
 	readonly onConnectedToSignerRequest?: () => void
 	readonly handleRequest?: (request: InpageRequest, sendBackgroundMessage: (data: unknown) => void) => boolean
 	readonly handleSignerRequest?: (request: SignerRequest) => unknown | Promise<unknown>
+	readonly metamaskCompatibilityMode?: boolean
 	readonly signerChainIdReply?: unknown
 	readonly signerInitialSelectedAddress?: string
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
 
-function sendSafeAppsCompatibility(sendBackgroundMessage: (data: unknown) => void, enabled: boolean) {
+function sendGnosisSafeAppsCompatibility(sendBackgroundMessage: (data: unknown) => void, enabled: boolean) {
 	sendBackgroundMessage({ interceptorApproved: true, type: 'result', method: 'safe_apps_compatibility', result: { enabled } })
 }
 
-function getSafeAppsMethod(request: InpageRequest) {
+function getGnosisSafeAppsMethod(request: InpageRequest) {
 	const safeRequest = request.params?.[0]
 	return isRecord(safeRequest) && typeof safeRequest.method === 'string' ? safeRequest.method : undefined
 }
 
-function replyToSafeAppsRequest(request: InpageRequest, sendBackgroundMessage: (data: unknown) => void, result: unknown) {
+function replyToGnosisSafeAppsRequest(request: InpageRequest, sendBackgroundMessage: (data: unknown) => void, result: unknown) {
 	sendBackgroundMessage({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: 'safe_apps_request', result })
 }
 
-function rejectSafeAppsRequest(request: InpageRequest, sendBackgroundMessage: (data: unknown) => void, message: string) {
+function rejectGnosisSafeAppsRequest(request: InpageRequest, sendBackgroundMessage: (data: unknown) => void, message: string) {
 	sendBackgroundMessage({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: 'safe_apps_request', error: { code: -32602, message } })
 }
 
@@ -51,8 +53,8 @@ function parseInpageRequest(value: unknown): InpageRequest | undefined {
 	}
 }
 
-function createFakeWindow({ onConnectedToSignerRequest, handleRequest, handleSignerRequest, signerChainIdReply = '0x1', signerInitialSelectedAddress }: FakeWindowOptions = {}) {
-	const listeners = new Map<string, Set<Listener>>()
+function createFakeWindow({ onConnectedToSignerRequest, handleRequest, handleSignerRequest, metamaskCompatibilityMode = true, signerChainIdReply = '0x1', signerInitialSelectedAddress }: FakeWindowOptions = {}) {
+	const listeners = new Map<string, ListenerRegistration[]>()
 	const signerRequests: string[] = []
 	const backgroundEthAccountsReplies: unknown[] = []
 	const backgroundSignerChainChanges: unknown[] = []
@@ -109,20 +111,45 @@ function createFakeWindow({ onConnectedToSignerRequest, handleRequest, handleSig
 		ethereum: fakeSigner,
 		location: { origin: 'https://safe-app.example' },
 		...(signerInitialSelectedAddress === undefined ? {} : { web3: { accounts: [signerInitialSelectedAddress], currentProvider: fakeSigner } }),
-		addEventListener: (type: string, listener: Listener) => {
+		addEventListener: (type: string, listener: Listener, options?: boolean | { readonly capture?: boolean }) => {
+			const capture = options === true || (typeof options === 'object' && options.capture === true)
 			const existing = listeners.get(type)
 			if (existing === undefined) {
-				listeners.set(type, new Set([listener]))
+				listeners.set(type, [{ listener, capture }])
 				return
 			}
-			existing.add(listener)
+			if (existing.some((registration) => registration.listener === listener && registration.capture === capture)) return
+			existing.push({ listener, capture })
 		},
-		removeEventListener: (type: string, listener: Listener) => {
-			listeners.get(type)?.delete(listener)
+		removeEventListener: (type: string, listener: Listener, options?: boolean | { readonly capture?: boolean }) => {
+			const capture = options === true || (typeof options === 'object' && options.capture === true)
+			const existing = listeners.get(type)
+			if (existing === undefined) return
+			const registrationIndex = existing.findIndex((registration) => registration.listener === listener && registration.capture === capture)
+			if (registrationIndex !== -1) existing.splice(registrationIndex, 1)
 		},
 		dispatchEvent: (event: WindowEvent) => {
-			for (const listener of listeners.get(event.type) ?? []) listener(event)
-			return true
+			let immediatePropagationStopped = false
+			const originalStopImmediatePropagation = event.stopImmediatePropagation
+			event.stopImmediatePropagation = () => {
+				immediatePropagationStopped = true
+				originalStopImmediatePropagation?.call(event)
+			}
+			try {
+				const registrations = listeners.get(event.type) ?? []
+				const orderedRegistrations = [
+					...registrations.filter((registration) => registration.capture),
+					...registrations.filter((registration) => !registration.capture),
+				]
+				for (const registration of orderedRegistrations) {
+					registration.listener(event)
+					if (immediatePropagationStopped) break
+				}
+				return true
+			} finally {
+				if (originalStopImmediatePropagation === undefined) delete event.stopImmediatePropagation
+				else event.stopImmediatePropagation = originalStopImmediatePropagation
+			}
 		},
 		postMessage: (data: unknown, _targetOrigin?: string, transfer?: readonly Transferable[]) => {
 			if (isRecord(data) && data.type === 'interceptor_bridge_port') {
@@ -154,7 +181,7 @@ function createFakeWindow({ onConnectedToSignerRequest, handleRequest, handleSig
 						requestId: request.requestId,
 						type: 'result',
 						method: 'connected_to_signer',
-						result: { metamaskCompatibilityMode: true },
+						result: { metamaskCompatibilityMode },
 					})
 					return
 				case 'InterceptorError':
@@ -309,7 +336,7 @@ async function withFakeInpageWindow<T>(fakeWindow: ReturnType<typeof createFakeW
 }
 
 describe('inpage signer bridge', () => {
-	test('rejects unsafe or malformed Safe Apps messages before forwarding Ethereum requests', async () => {
+	test('rejects unsafe or malformed Gnosis Safe Apps messages before forwarding Ethereum requests', async () => {
 		const ethereumRequests: InpageRequest[] = []
 		let connected = false
 		const { fakeWindow } = createFakeWindow({
@@ -323,12 +350,12 @@ describe('inpage signer bridge', () => {
 						method: request.method,
 						result: { metamaskCompatibilityMode: false },
 					})
-					sendSafeAppsCompatibility(sendBackgroundMessage, true)
+					sendGnosisSafeAppsCompatibility(sendBackgroundMessage, true)
 					return true
 				}
 				if (request.method === 'safe_apps_request') {
-					const safeAppsMethod = getSafeAppsMethod(request)
-					rejectSafeAppsRequest(request, sendBackgroundMessage, safeAppsMethod === 'rpcCall' ? 'Unsupported Safe Apps RPC call.' : `Unsupported Safe Apps method: ${ safeAppsMethod }.`)
+					const safeAppsMethod = getGnosisSafeAppsMethod(request)
+					rejectGnosisSafeAppsRequest(request, sendBackgroundMessage, safeAppsMethod === 'rpcCall' ? 'Unsupported Gnosis Safe Apps RPC call.' : `Unsupported Gnosis Safe Apps method: ${ safeAppsMethod }.`)
 					return true
 				}
 				if (request.internal !== true) ethereumRequests.push(request)
@@ -358,21 +385,21 @@ describe('inpage signer bridge', () => {
 			fakeWindow.postMessage({ id: 'invalid-rpc-params', method: 'rpcCall', params: {}, env: { sdkVersion: '9.1.0' } }, fakeWindow.location.origin)
 			await waitFor(() => replies.length === 9)
 			assert.deepEqual(replies.sort((left, right) => String(left.id).localeCompare(String(right.id))), [
-				{ id: 'empty-version', success: false, error: 'Safe Apps env.sdkVersion must be a supported semantic version.', version: '9.1.0' },
-				{ id: 'invalid-env', success: false, error: 'Safe Apps env.sdkVersion must be a supported semantic version.', version: '9.1.0' },
-				{ id: 'invalid-method', success: false, error: 'Safe Apps method must be a string.', version: '9.1.0' },
-				{ id: 'invalid-method-and-env', success: false, error: 'Safe Apps env.sdkVersion must be a supported semantic version.', version: '9.1.0' },
-				{ id: 'invalid-rpc-params', success: false, error: 'Unsupported Safe Apps RPC call.', version: '9.1.0' },
-				{ id: 'invalid-version', success: false, error: 'Safe Apps env.sdkVersion must be a supported semantic version.', version: '9.1.0' },
-				{ id: 'missing-method', success: false, error: 'Safe Apps method must be a string.', version: '9.1.0' },
-				{ id: 'unknown-method', success: false, error: 'Unsupported Safe Apps method: notSafeApps.', version: '9.1.0' },
-				{ id: 'unsupported-version', success: false, error: 'Safe Apps env.sdkVersion must be a supported semantic version.', version: '9.1.0' },
+				{ id: 'empty-version', success: false, error: 'Gnosis Safe Apps env.sdkVersion must be a supported semantic version.', version: '9.1.0' },
+				{ id: 'invalid-env', success: false, error: 'Gnosis Safe Apps env.sdkVersion must be a supported semantic version.', version: '9.1.0' },
+				{ id: 'invalid-method', success: false, error: 'Gnosis Safe Apps method must be a string.', version: '9.1.0' },
+				{ id: 'invalid-method-and-env', success: false, error: 'Gnosis Safe Apps env.sdkVersion must be a supported semantic version.', version: '9.1.0' },
+				{ id: 'invalid-rpc-params', success: false, error: 'Unsupported Gnosis Safe Apps RPC call.', version: '9.1.0' },
+				{ id: 'invalid-version', success: false, error: 'Gnosis Safe Apps env.sdkVersion must be a supported semantic version.', version: '9.1.0' },
+				{ id: 'missing-method', success: false, error: 'Gnosis Safe Apps method must be a string.', version: '9.1.0' },
+				{ id: 'unknown-method', success: false, error: 'Unsupported Gnosis Safe Apps method: notSafeApps.', version: '9.1.0' },
+				{ id: 'unsupported-version', success: false, error: 'Gnosis Safe Apps env.sdkVersion must be a supported semantic version.', version: '9.1.0' },
 			])
 			assert.deepEqual(ethereumRequests, [])
 		})
 	})
 
-	test('queues an early Safe Apps request until the enabled setting arrives', async () => {
+	test('queues an early Gnosis Safe Apps request until the enabled setting arrives', async () => {
 		const account = '0x1111111111111111111111111111111111111111'
 		const safeState = { version: '1.4.1', nonce: 7n, owners: [0x3333333333333333333333333333333333333333n, 0x4444444444444444444444444444444444444444n], threshold: 2n }
 		const ethereumRequests: InpageRequest[] = []
@@ -382,12 +409,12 @@ describe('inpage signer bridge', () => {
 				if (request.method === 'connected_to_signer') {
 					replyToConnection = () => {
 						sendBackgroundMessage({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: request.method, result: { metamaskCompatibilityMode: false } })
-						sendSafeAppsCompatibility(sendBackgroundMessage, true)
+						sendGnosisSafeAppsCompatibility(sendBackgroundMessage, true)
 					}
 					return true
 				}
 				if (request.method === 'safe_apps_request') {
-					replyToSafeAppsRequest(request, sendBackgroundMessage, { kind: 'result', value: { safeAddress: account } })
+					replyToGnosisSafeAppsRequest(request, sendBackgroundMessage, { kind: 'result', value: { safeAddress: account } })
 					return true
 				}
 				if (request.internal === true) return false
@@ -465,13 +492,13 @@ describe('inpage signer bridge', () => {
 		const { fakeWindow } = createFakeWindow({
 			handleRequest: (request, sendBackgroundMessage) => {
 				if (request.method === 'connected_to_signer') {
-					publishCompatibility = (enabled) => sendSafeAppsCompatibility(sendBackgroundMessage, enabled)
+					publishCompatibility = (enabled) => sendGnosisSafeAppsCompatibility(sendBackgroundMessage, enabled)
 					sendBackgroundMessage({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: request.method, result: { metamaskCompatibilityMode: false } })
 					return true
 				}
 				if (request.method !== 'safe_apps_request') return false
-				forwardedMethods.push(getSafeAppsMethod(request))
-				replyToSafeAppsRequest(request, sendBackgroundMessage, { kind: 'result', value: { chainId: 1 } })
+				forwardedMethods.push(getGnosisSafeAppsMethod(request))
+				replyToGnosisSafeAppsRequest(request, sendBackgroundMessage, { kind: 'result', value: { chainId: 1 } })
 				return true
 			},
 		})
@@ -510,15 +537,15 @@ describe('inpage signer bridge', () => {
 			let forwarded = 0
 			const { fakeWindow } = createFakeWindow({ handleRequest: (request, sendBackgroundMessage) => {
 				if (request.method === 'connected_to_signer') {
-					publishCompatibility = (enabled) => sendSafeAppsCompatibility(sendBackgroundMessage, enabled)
+					publishCompatibility = (enabled) => sendGnosisSafeAppsCompatibility(sendBackgroundMessage, enabled)
 					sendBackgroundMessage({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: request.method, result: { metamaskCompatibilityMode: false } })
 					publishCompatibility(true)
 					return true
 				}
 				if (request.method !== 'safe_apps_request') return false
 				forwarded += 1
-				if (forwarded === 1) settleOldRequest = () => replyToSafeAppsRequest(request, sendBackgroundMessage, { kind: 'result', value: { safeAddress: 'old-safe' } })
-				else replyToSafeAppsRequest(request, sendBackgroundMessage, { kind: 'result', value: { safeAddress: 'current-safe' } })
+				if (forwarded === 1) settleOldRequest = () => replyToGnosisSafeAppsRequest(request, sendBackgroundMessage, { kind: 'result', value: { safeAddress: 'old-safe' } })
+				else replyToGnosisSafeAppsRequest(request, sendBackgroundMessage, { kind: 'result', value: { safeAddress: 'current-safe' } })
 				return true
 			} })
 			await withFakeInpageWindow(fakeWindow, `../../app/inpage/ts/inpage.js?safe-apps-inflight-discovery-${ settleWhileDisabled }`, async () => {
@@ -548,7 +575,7 @@ describe('inpage signer bridge', () => {
 	}
 
 	for (const rejected of [false, true]) {
-		test(`requests ordinary account access once for Safe discovery and ${ rejected ? 'returns rejection' : 'resumes discovery' }`, async () => {
+		test(`requests ordinary account access once for Gnosis Safe discovery and ${ rejected ? 'returns rejection' : 'resumes discovery' }`, async () => {
 			let accessRequests = 0
 			const { fakeWindow } = createFakeWindow({ handleRequest: (request, sendBackgroundMessage) => {
 				if (request.method === 'connected_to_signer') {
@@ -564,13 +591,13 @@ describe('inpage signer bridge', () => {
 					accessRequests += 1
 					if (rejected) sendBackgroundMessage({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: request.method, error: { code: 4001, message: 'Connection rejected.' } })
 					else {
-						sendSafeAppsCompatibility(sendBackgroundMessage, true)
+						sendGnosisSafeAppsCompatibility(sendBackgroundMessage, true)
 						sendBackgroundMessage({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: request.method, result: ['0x1111111111111111111111111111111111111111'] })
 					}
 					return true
 				}
 				if (request.method !== 'safe_apps_request') return false
-				replyToSafeAppsRequest(request, sendBackgroundMessage, { kind: 'result', value: { chainId: 1 } })
+				replyToGnosisSafeAppsRequest(request, sendBackgroundMessage, { kind: 'result', value: { chainId: 1 } })
 				return true
 			} })
 			await withFakeInpageWindow(fakeWindow, `../../app/inpage/ts/inpage.js?safe-connect-${ rejected }`, async () => {
@@ -592,19 +619,19 @@ describe('inpage signer bridge', () => {
 		})
 	}
 
-	test('bounds early discovery and ignores signing until Safe Apps is enabled', async () => {
+	test('bounds early discovery and ignores signing until Gnosis Safe Apps is enabled', async () => {
 		let replyToConnection: (() => void) | undefined
 		const { fakeWindow } = createFakeWindow({
 			handleRequest: (request, sendBackgroundMessage) => {
 				if (request.method === 'connected_to_signer') {
 					replyToConnection = () => {
 						sendBackgroundMessage({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: request.method, result: { metamaskCompatibilityMode: false } })
-						sendSafeAppsCompatibility(sendBackgroundMessage, true)
+						sendGnosisSafeAppsCompatibility(sendBackgroundMessage, true)
 					}
 					return true
 				}
 				if (request.method !== 'safe_apps_request') return false
-				rejectSafeAppsRequest(request, sendBackgroundMessage, 'Discovery fixture response.')
+				rejectGnosisSafeAppsRequest(request, sendBackgroundMessage, 'Discovery fixture response.')
 				return true
 			},
 		})
@@ -623,7 +650,7 @@ describe('inpage signer bridge', () => {
 			replyToConnection?.()
 			await waitFor(() => replies.length === 32)
 			assert.equal(replies.filter((reply) => reply.error === 'Discovery fixture response.').length, 32)
-			assert.equal(replies.filter((reply) => reply.error === 'Interceptor Safe Apps request queue is full. Retry after the connection finishes initializing.').length, 0)
+			assert.equal(replies.filter((reply) => reply.error === 'Interceptor Gnosis Safe Apps request queue is full. Retry after the connection finishes initializing.').length, 0)
 			await new Promise((resolve) => setTimeout(resolve, 0))
 			assert.equal(replies.length, 32)
 		})
@@ -655,11 +682,11 @@ describe('inpage signer bridge', () => {
 			await waitFor(() => replies.length === 40)
 			assert.equal(new Set(replies.map((reply) => reply.id)).size, 40)
 			assert.equal(replies.filter((reply) => reply.error === 'Connection rejected.').length, 32)
-			assert.equal(replies.filter((reply) => reply.error === 'Interceptor Safe Apps request queue is full. Retry after the connection finishes initializing.').length, 8)
+			assert.equal(replies.filter((reply) => reply.error === 'Interceptor Gnosis Safe Apps request queue is full. Retry after the connection finishes initializing.').length, 8)
 		})
 	})
 
-	test('drops an in-flight Safe Apps response when website approval is revoked', async () => {
+	test('drops an in-flight Gnosis Safe Apps response when website approval is revoked', async () => {
 		let pendingRpcRequest: InpageRequest | undefined
 		const { fakeWindow, sendBackgroundMessage } = createFakeWindow({
 			handleRequest: (request, sendBackgroundMessageForRequest) => {
@@ -671,11 +698,11 @@ describe('inpage signer bridge', () => {
 						method: request.method,
 						result: { metamaskCompatibilityMode: false },
 					})
-					sendSafeAppsCompatibility(sendBackgroundMessageForRequest, true)
+					sendGnosisSafeAppsCompatibility(sendBackgroundMessageForRequest, true)
 					return true
 				}
 				if (request.method === 'safe_apps_request') {
-					replyToSafeAppsRequest(request, sendBackgroundMessageForRequest, { kind: 'ethereumRequest', method: 'eth_call', params: [], mapResult: 'passthrough' })
+					replyToGnosisSafeAppsRequest(request, sendBackgroundMessageForRequest, { kind: 'ethereumRequest', method: 'eth_call', params: [], mapResult: 'passthrough' })
 					return true
 				}
 				if (request.method === 'eth_call' && request.internal !== true) {
@@ -702,14 +729,14 @@ describe('inpage signer bridge', () => {
 			})
 			await new Promise((resolve) => setTimeout(resolve, 0))
 			const rpcRequest = pendingRpcRequest
-			if (rpcRequest === undefined) throw new Error('Missing deferred Safe RPC request')
+			if (rpcRequest === undefined) throw new Error('Missing deferred Gnosis Safe RPC request')
 			sendBackgroundMessage({ interceptorApproved: true, requestId: rpcRequest.requestId, type: 'result', method: rpcRequest.method, result: '0x1234' })
 			await new Promise((resolve) => setTimeout(resolve, 0))
 			assert.equal(responseCount, 0)
 		})
 	})
 
-	test('answers Safe Apps protocol requests only when experimental compatibility is enabled', async () => {
+	test('answers Gnosis Safe Apps protocol requests only when experimental compatibility is enabled', async () => {
 		const disabledEthereumRequests: InpageRequest[] = []
 		const disabledHarness = createFakeWindow({
 			handleRequest: (request) => {
@@ -744,7 +771,7 @@ describe('inpage signer bridge', () => {
 						method: request.method,
 						result: { metamaskCompatibilityMode: false },
 					})
-					sendSafeAppsCompatibility(sendBackgroundMessage, true)
+					sendGnosisSafeAppsCompatibility(sendBackgroundMessage, true)
 					return true
 				}
 				if (request.method === 'safe_apps_request') {
@@ -754,9 +781,9 @@ describe('inpage signer bridge', () => {
 						sendBackgroundMessage({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: request.method, result: '0xsafehash' })
 						return true
 					}
-					void getSafeAppsRequestCommand(request.params?.[0], fakeWindow.location.origin, BigInt(account), rpcNetwork, async () => safeState).then(
-						(command) => replyToSafeAppsRequest(request, sendBackgroundMessage, command),
-						(error: unknown) => rejectSafeAppsRequest(request, sendBackgroundMessage, error instanceof Error ? error.message : 'Safe Apps request failed.'),
+					void getGnosisSafeAppsRequestCommand(request.params?.[0], fakeWindow.location.origin, BigInt(account), rpcNetwork, async () => safeState).then(
+						(command) => replyToGnosisSafeAppsRequest(request, sendBackgroundMessage, command),
+						(error: unknown) => rejectGnosisSafeAppsRequest(request, sendBackgroundMessage, error instanceof Error ? error.message : 'Gnosis Safe Apps request failed.'),
 					)
 					return true
 				}
@@ -836,18 +863,18 @@ describe('inpage signer bridge', () => {
 			const permissionParams = [{ requestAddressBook: {} }]
 			const requestPermissionsReply = await safeRequest('wallet_requestPermissions', permissionParams)
 			assert.equal(requestPermissionsReply.success, false)
-			assert.equal(requestPermissionsReply.error, 'Interceptor Safe compatibility does not support the requestAddressBook permission.')
+			assert.equal(requestPermissionsReply.error, 'Interceptor Gnosis Safe compatibility does not support the requestAddressBook permission.')
 			const aliasedRequestPermissionsReply = await safeRequest('rpcCall', { call: 'eth_requestPermissions', params: permissionParams })
 			assert.equal(aliasedRequestPermissionsReply.success, false)
-			assert.equal(aliasedRequestPermissionsReply.error, 'Interceptor Safe compatibility does not support the requestAddressBook permission.')
+			assert.equal(aliasedRequestPermissionsReply.error, 'Interceptor Gnosis Safe compatibility does not support the requestAddressBook permission.')
 			const invalidPermissionReply = await safeRequest('wallet_requestPermissions', {})
 			assert.equal(invalidPermissionReply.success, false)
-			assert.equal(invalidPermissionReply.error, 'Safe Apps permission request params must be an array.')
+			assert.equal(invalidPermissionReply.error, 'Gnosis Safe Apps permission request params must be an array.')
 			const emptyPermissionReply = await safeRequest('wallet_requestPermissions', [])
 			assert.deepEqual(emptyPermissionReply.data, [])
 			const unsupportedPermissionReply = await safeRequest('wallet_requestPermissions', [{ eth_accounts: {} }])
 			assert.equal(unsupportedPermissionReply.success, false)
-			assert.equal(unsupportedPermissionReply.error, 'Unsupported Safe Apps permission request.')
+			assert.equal(unsupportedPermissionReply.error, 'Unsupported Gnosis Safe Apps permission request.')
 			const transaction = { to: '0x2222222222222222222222222222222222222222', value: '15', data: '0x1234' }
 			const sendReply = await safeRequest('sendTransactions', { txs: [transaction], params: { safeTxGas: 21000 } })
 			assert.deepEqual(sendReply.data, { safeTxHash: '0xsafehash' })
@@ -855,13 +882,13 @@ describe('inpage signer bridge', () => {
 			assert.deepEqual(zeroGasSendReply.data, { safeTxHash: '0xsafehash' })
 			const delegateCallReply = await safeRequest('sendTransactions', { txs: [{ ...transaction, operation: 1 }] })
 			assert.equal(delegateCallReply.success, false)
-			assert.equal(delegateCallReply.error, 'Safe Apps delegate calls are not supported inside a batch or as app-provided transactions.')
+			assert.equal(delegateCallReply.error, 'Gnosis Safe Apps delegate calls are not supported inside a batch or as app-provided transactions.')
 			const batchReply = await safeRequest('sendTransactions', { txs: [transaction, transaction], params: undefined })
 			assert.equal(batchReply.success, true)
 			assert.deepEqual(batchReply.data, { safeTxHash: '0xsafehash' })
 			const batchRequest = ethereumRequests.pop()
 			const batchEnvelope = batchRequest?.params?.[0]
-			if (!isRecord(batchEnvelope) || !isRecord(batchEnvelope.params) || !Array.isArray(batchEnvelope.params.params)) throw new Error('Missing Safe execution envelope')
+			if (!isRecord(batchEnvelope) || !isRecord(batchEnvelope.params) || !Array.isArray(batchEnvelope.params.params)) throw new Error('Missing Gnosis Safe execution envelope')
 			const batchTransaction = batchEnvelope.params.params[0]
 			if (!isRecord(batchTransaction)) throw new Error('Missing batch transaction')
 			assert.equal('safeOperation' in batchTransaction, false)
@@ -1248,6 +1275,25 @@ describe('inpage signer bridge', () => {
 		assert.deepEqual(connectedToSignerParams, [[false, 'NoSigner', 1]])
 	})
 
+	test('marks an in-place patched provider with isMetaMask false as MetaMask in compatibility mode', async () => {
+		let connectedToSigner = false
+		const { fakeWindow } = createFakeWindow({
+			onConnectedToSignerRequest: () => {
+				connectedToSigner = true
+			},
+		})
+		const injectedProvider = fakeWindow.ethereum
+		injectedProvider.isMetaMask = false
+
+		await withFakeInpageWindow(fakeWindow, '../../app/inpage/ts/inpage.js?explicit-false-metamask-marker-compatibility', async () => {
+			await waitFor(() => connectedToSigner)
+			await waitFor(() => Reflect.get(fakeWindow.ethereum, 'isMetaMask') === true)
+			assert.equal(fakeWindow.ethereum, injectedProvider)
+			assert.equal(Reflect.get(fakeWindow.ethereum, 'isInterceptor'), true)
+			assert.equal(Reflect.get(fakeWindow.ethereum, 'isMetaMask'), true)
+		})
+	})
+
 	test('preserves large chain IDs in the legacy networkVersion compatibility property', async () => {
 		const largeChainId = '0x20000000000001'
 		const { fakeWindow } = createFakeWindow({
@@ -1282,6 +1328,46 @@ describe('inpage signer bridge', () => {
 			assert.equal(provider.networkVersion, '9007199254740993')
 		})
 	})
+
+	for (const method of ['eth_requestAccounts', 'wallet_requestPermissions']) {
+		test(`account connections wait for the latest startup signer handshake: ${ method }`, async () => {
+			const handshakes: (() => void)[] = []
+			let accountRequests = 0
+			const result = method === 'eth_requestAccounts' ? ['0x1111111111111111111111111111111111111111'] : [{ parentCapability: 'eth_accounts' }]
+			const { fakeWindow, sendBackgroundMessage } = createFakeWindow({ handleRequest: (request, reply) => {
+				if (request.method === 'connected_to_signer') {
+					handshakes.push(() => reply({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: request.method, result: { metamaskCompatibilityMode: false } }))
+					return true
+				}
+				if (request.method === 'eth_chainId') {
+					reply({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: request.method, result: '0x1' })
+					return true
+				}
+				if (request.method !== method) return false
+				accountRequests++
+				reply({ interceptorApproved: true, requestId: request.requestId, type: 'result', method, result })
+				return true
+			} })
+			await withFakeInpageWindow(fakeWindow, `../../app/inpage/ts/inpage.js?startup-account-handshake-${ method }`, async () => {
+				await waitFor(() => handshakes.length === 1)
+				const provider = Reflect.get(fakeWindow, 'ethereum')
+				if (!isRecord(provider) || typeof provider.request !== 'function') throw new Error('Interceptor provider missing')
+				const pending = provider.request({ method, ...(method === 'wallet_requestPermissions' ? { params: [{ eth_accounts: {} }] } : {}) })
+				await new Promise((resolve) => setTimeout(resolve, 0))
+				assert.equal(accountRequests, 0, 'connection must not use an unconfirmed signer epoch')
+				assert.equal(await provider.request({ method: 'eth_chainId' }), '0x1', 'independent RPC reads remain available during signer initialization')
+				// The content script asks for a fresh status while the initial report is in flight.
+				sendBackgroundMessage({ interceptorApproved: true, type: 'result', method: 'request_signer_connection_status', result: [] })
+				await waitFor(() => handshakes.length === 2)
+				handshakes[0]?.()
+				await new Promise((resolve) => setTimeout(resolve, 0))
+				assert.equal(accountRequests, 0, 'the superseded report must not release account requests')
+				handshakes[1]?.()
+				assert.deepEqual(await pending, result)
+				assert.equal(accountRequests, 1, 'dispatch once after initialization, without retrying wallet prompts')
+			})
+		})
+	}
 
 	test('reports a fresh signer epoch when the background requests reconnect status', async () => {
 		const connectedToSignerParams: unknown[][] = []
@@ -2178,6 +2264,264 @@ describe('inpage signer bridge', () => {
 
 		emitSignerEvent('chainChanged', '0x3')
 		await waitFor(() => backgroundMessages.some((message) => message.method === 'signer_chainChanged' && message.params?.[0] === '0x3'))
+	})
+
+	test('does not let a root MetaMask self-announcement block a later distinct MetaMask provider', async () => {
+		const genuineSignerRequests: string[] = []
+		const { fakeWindow } = createFakeWindow({ metamaskCompatibilityMode: false })
+		const rootMetaMaskProvider = fakeWindow.ethereum
+		const genuineMetaMaskProvider = {
+			isMetaMask: true,
+			isConnected: () => true,
+			request: async ({ method }: { readonly method: string }) => {
+				genuineSignerRequests.push(method)
+				if (method === 'eth_chainId') return '0x1'
+				if (method === 'eth_accounts') return ['0x2222222222222222222222222222222222222222']
+				return undefined
+			},
+			on: () => genuineMetaMaskProvider,
+			removeListener: () => genuineMetaMaskProvider,
+		}
+		const rootInfo = { uuid: '12121212-1212-4212-8212-121212121212', name: 'MetaMask', icon: 'data:image/png;base64,dGVzdA', rdns: 'io.metamask' }
+		const genuineInfo = { ...rootInfo, uuid: '34343434-3434-4434-8434-343434343434' }
+		fakeWindow.addEventListener('eip6963:requestProvider', () => {
+			fakeWindow.dispatchEvent({ type: 'eip6963:announceProvider', detail: { info: rootInfo, provider: rootMetaMaskProvider } })
+			fakeWindow.dispatchEvent({ type: 'eip6963:announceProvider', detail: { info: genuineInfo, provider: genuineMetaMaskProvider } })
+		})
+
+		await withFakeInpageWindow(fakeWindow, '../../app/inpage/ts/inpage.js?root-self-announcement-before-genuine-metamask', async () => {
+			await waitFor(() => genuineSignerRequests.includes('eth_chainId'))
+		})
+	})
+
+	test('replaces selected MetaMask EIP-6963 announcements with the Interceptor provider in compatibility mode', async () => {
+		const dappAnnouncements: unknown[] = []
+		const metaMaskInfo = {
+			uuid: '77777777-7777-4777-8777-777777777777',
+			name: 'MetaMask',
+			icon: 'data:image/svg+xml,<svg/>',
+			rdns: 'io.metamask',
+		}
+		const { fakeWindow, signerRequests } = createFakeWindow({ metamaskCompatibilityMode: true })
+		const announcedMetaMaskProvider = fakeWindow.ethereum
+		const braveSigner = {
+			isBraveWallet: true,
+			isConnected: () => true,
+			request: async ({ method }: { method: string }) => method === 'eth_chainId' ? '0x1' : [],
+			on: () => braveSigner,
+			removeListener: () => braveSigner,
+		}
+		Object.defineProperty(fakeWindow, 'ethereum', { configurable: true, writable: true, value: braveSigner })
+		fakeWindow.addEventListener('eip6963:announceProvider', (event) => dappAnnouncements.push(event.detail))
+		fakeWindow.addEventListener('eip6963:requestProvider', () => fakeWindow.dispatchEvent({
+			type: 'eip6963:announceProvider',
+			detail: { info: metaMaskInfo, provider: announcedMetaMaskProvider },
+		}))
+		await withFakeInpageWindow(fakeWindow, '../../app/inpage/ts/inpage.js?replace-eip6963-metamask-announcement', async () => {
+			const interceptorProvider = fakeWindow.ethereum
+			assert.equal((interceptorProvider as unknown as { isInterceptor?: unknown }).isInterceptor, true)
+			await waitFor(() => (interceptorProvider as unknown as { isMetaMask?: unknown }).isMetaMask === true)
+			assert.equal((interceptorProvider as unknown as { isMetaMask?: unknown }).isMetaMask, true)
+			assert.notEqual(interceptorProvider, announcedMetaMaskProvider)
+			const getMetaMaskAnnouncements = () => dappAnnouncements.filter((detail) => isRecord(detail) && isRecord(detail.info) && detail.info.rdns === 'io.metamask')
+			const getInterceptorAnnouncements = () => dappAnnouncements.filter((detail) => isRecord(detail) && isRecord(detail.info) && detail.info.rdns === 'dark.florist')
+			assert.deepEqual(getMetaMaskAnnouncements(), [{
+				info: metaMaskInfo,
+				provider: announcedMetaMaskProvider,
+			}])
+			assert.equal(getInterceptorAnnouncements().length > 0, true)
+			assert.equal(getInterceptorAnnouncements().every((detail) => isRecord(detail) && detail.provider === interceptorProvider), true)
+
+			const interceptorAnnouncementCountBeforeRequest = getInterceptorAnnouncements().length
+			fakeWindow.dispatchEvent({ type: 'eip6963:requestProvider' })
+			assert.deepEqual(getMetaMaskAnnouncements(), [{
+				info: metaMaskInfo,
+				provider: announcedMetaMaskProvider,
+			}, {
+				info: metaMaskInfo,
+				provider: interceptorProvider,
+			}])
+			assert.equal(getInterceptorAnnouncements().length, interceptorAnnouncementCountBeforeRequest + 1)
+			await waitFor(() => signerRequests.includes('eth_chainId'))
+
+			const lateMetaMaskInfo = {
+				...metaMaskInfo,
+				uuid: '99999999-9999-4999-8999-999999999999',
+			}
+			const lateMetaMaskProvider = {
+				request: async () => undefined,
+				on: () => lateMetaMaskProvider,
+			}
+			fakeWindow.dispatchEvent({
+				type: 'eip6963:announceProvider',
+				detail: { info: lateMetaMaskInfo, provider: lateMetaMaskProvider },
+			})
+			assert.deepEqual(getMetaMaskAnnouncements().at(-1), {
+				info: lateMetaMaskInfo,
+				provider: lateMetaMaskProvider,
+			})
+		})
+	})
+
+	test('does not replace or select a page-supplied MetaMask announcement outside controlled signer discovery', async () => {
+		const dappAnnouncements: unknown[] = []
+		const pageProviderRequests: string[] = []
+		const { fakeWindow } = createFakeWindow({ metamaskCompatibilityMode: true })
+		const pageProvider = {
+			isMetaMask: true,
+			isConnected: () => true,
+			request: async ({ method }: { readonly method: string }) => {
+				pageProviderRequests.push(method)
+				return method === 'eth_chainId' ? '0x1' : []
+			},
+			on: () => pageProvider,
+			removeListener: () => pageProvider,
+		}
+		const pageAnnouncement = {
+			info: { uuid: '99999999-9999-4999-8999-999999999995', name: 'MetaMask', icon: 'data:image/svg+xml,<svg/>', rdns: 'io.metamask' },
+			provider: pageProvider,
+		}
+		fakeWindow.addEventListener('eip6963:announceProvider', (event) => dappAnnouncements.push(event.detail))
+
+		await withFakeInpageWindow(fakeWindow, '../../app/inpage/ts/inpage.js?ignore-page-supplied-metamask-announcement', async () => {
+			fakeWindow.dispatchEvent({ type: 'eip6963:announceProvider', detail: pageAnnouncement })
+			await new Promise((resolve) => setTimeout(resolve, 0))
+
+			assert.deepEqual(dappAnnouncements.at(-1), pageAnnouncement)
+			assert.deepEqual(pageProviderRequests, [])
+		})
+	})
+
+	test('announces the Interceptor in compatibility mode when no MetaMask wallet is present', async () => {
+		const dappAnnouncements: unknown[] = []
+		const { fakeWindow } = createFakeWindow({ metamaskCompatibilityMode: true })
+		Reflect.deleteProperty(fakeWindow, 'ethereum')
+		fakeWindow.addEventListener('eip6963:announceProvider', (event) => dappAnnouncements.push(event.detail))
+
+		await withFakeInpageWindow(fakeWindow, '../../app/inpage/ts/inpage.js?compatibility-mode-without-metamask', async () => {
+			const interceptorProvider = fakeWindow.ethereum
+			const getInterceptorAnnouncements = () => dappAnnouncements.filter((detail) => isRecord(detail) && isRecord(detail.info) && detail.info.rdns === 'dark.florist')
+			const initialAnnouncements = getInterceptorAnnouncements()
+			assert.equal(initialAnnouncements.length > 0, true)
+			assert.equal(initialAnnouncements.every((detail) => isRecord(detail) && detail.provider === interceptorProvider), true)
+
+			fakeWindow.dispatchEvent({ type: 'eip6963:requestProvider' })
+			assert.equal(getInterceptorAnnouncements().length, initialAnnouncements.length + 1)
+		})
+	})
+
+	test('ignores a page-supplied compatibility flag and leaves MetaMask announcements unchanged outside compatibility mode', async () => {
+		const dappAnnouncements: unknown[] = []
+		const metaMaskInfo = {
+			uuid: '88888888-8888-4888-8888-888888888888',
+			name: 'MetaMask',
+			icon: 'data:image/svg+xml,<svg/>',
+			rdns: 'io.metamask',
+		}
+		const { fakeWindow, signerRequests } = createFakeWindow({ metamaskCompatibilityMode: false })
+		const announcedMetaMaskProvider = fakeWindow.ethereum
+		const braveSigner = {
+			isBraveWallet: true,
+			isConnected: () => true,
+			request: async ({ method }: { method: string }) => method === 'eth_chainId' ? '0x1' : [],
+			on: () => braveSigner,
+			removeListener: () => braveSigner,
+		}
+		Object.defineProperty(fakeWindow, 'ethereum', { configurable: true, writable: true, value: braveSigner })
+		Reflect.set(fakeWindow, Symbol.for('TheInterceptor.metamaskCompatibilityMode'), true)
+		fakeWindow.addEventListener('eip6963:announceProvider', (event) => dappAnnouncements.push(event.detail))
+		fakeWindow.addEventListener('eip6963:requestProvider', () => fakeWindow.dispatchEvent({
+			type: 'eip6963:announceProvider',
+			detail: { info: metaMaskInfo, provider: announcedMetaMaskProvider },
+		}))
+
+		await withFakeInpageWindow(fakeWindow, '../../app/inpage/ts/inpage.js?preserve-eip6963-metamask-announcement', async () => {
+			await waitFor(() => signerRequests.includes('eth_chainId'))
+			const lateMetaMaskInfo = {
+				...metaMaskInfo,
+				uuid: '99999999-9999-4999-8999-999999999998',
+			}
+			const lateMetaMaskProvider = {
+				request: async () => undefined,
+				on: () => lateMetaMaskProvider,
+			}
+			fakeWindow.dispatchEvent({
+				type: 'eip6963:announceProvider',
+				detail: { info: lateMetaMaskInfo, provider: lateMetaMaskProvider },
+			})
+			const metaMaskAnnouncements = dappAnnouncements.filter((detail) => isRecord(detail)
+				&& isRecord(detail.info)
+				&& detail.info.rdns === 'io.metamask')
+			assert.equal(metaMaskAnnouncements.length, 2)
+			assert.deepEqual(metaMaskAnnouncements, [{
+				info: metaMaskInfo,
+				provider: announcedMetaMaskProvider,
+			}, {
+				info: lateMetaMaskInfo,
+				provider: lateMetaMaskProvider,
+			}])
+		})
+	})
+
+	test('starts replacing MetaMask announcements when the background enables compatibility mode after page load', async () => {
+		const dappAnnouncements: unknown[] = []
+		const metaMaskInfo = {
+			uuid: '99999999-9999-4999-8999-999999999997',
+			name: 'MetaMask',
+			icon: 'data:image/svg+xml,<svg/>',
+			rdns: 'io.metamask',
+		}
+		const { fakeWindow } = createFakeWindow({ metamaskCompatibilityMode: true })
+		const announcedMetaMaskProvider = fakeWindow.ethereum
+		fakeWindow.addEventListener('eip6963:announceProvider', (event) => dappAnnouncements.push(event.detail))
+
+		await withFakeInpageWindow(fakeWindow, '../../app/inpage/ts/inpage.js?live-eip6963-compatibility-mode', async () => {
+			const interceptorProvider = fakeWindow.ethereum
+			await waitFor(() => Reflect.get(interceptorProvider, 'isMetaMask') === true)
+			fakeWindow.dispatchEvent({
+				type: 'eip6963:announceProvider',
+				detail: { info: metaMaskInfo, provider: announcedMetaMaskProvider },
+			})
+			assert.deepEqual(dappAnnouncements.at(-1), {
+				info: metaMaskInfo,
+				provider: interceptorProvider,
+			})
+		})
+	})
+
+	test('stops replacing MetaMask announcements when the background disables compatibility mode after page load', async () => {
+		const dappAnnouncements: unknown[] = []
+		const metaMaskInfo = {
+			uuid: '99999999-9999-4999-8999-999999999996',
+			name: 'MetaMask',
+			icon: 'data:image/svg+xml,<svg/>',
+			rdns: 'io.metamask',
+		}
+		const { fakeWindow } = createFakeWindow({ metamaskCompatibilityMode: false })
+		const announcedMetaMaskProvider = fakeWindow.ethereum
+		fakeWindow.addEventListener('eip6963:announceProvider', (event) => dappAnnouncements.push(event.detail))
+
+		await withFakeInpageWindow(fakeWindow, '../../app/inpage/ts/inpage.js?disable-live-eip6963-compatibility-mode', async () => {
+			const interceptorProvider = fakeWindow.ethereum
+			const send = Reflect.get(interceptorProvider, 'send')
+			if (typeof send !== 'function') throw new Error('Interceptor provider is missing send')
+			await waitFor(() => {
+				try {
+					send.call(interceptorProvider, 'eth_chainId')
+					return false
+				} catch {
+					return true
+				}
+			})
+			fakeWindow.dispatchEvent({
+				type: 'eip6963:announceProvider',
+				detail: { info: metaMaskInfo, provider: announcedMetaMaskProvider },
+			})
+			assert.deepEqual(dappAnnouncements.at(-1), {
+				info: metaMaskInfo,
+				provider: announcedMetaMaskProvider,
+			})
+		})
 	})
 
 	test('uses an initially announced MetaMask provider instead of MetaMask-compatible Ambire or Rabby', async () => {
@@ -4103,7 +4447,7 @@ describe('inpage signer bridge', () => {
 	})
 })
 
-test('Safe Apps message signing submits only a successful owner signature and returns the SDK message hash', async () => {
+test('Gnosis Safe Apps message signing submits only a successful owner signature and returns the SDK message hash', async () => {
 	for (const rejected of [false, true]) for (const isTypedData of [false, true]) {
 		const method = isTypedData ? 'signTypedMessage' : 'signMessage'
 		const typedMetadata = isTypedData ? { isTypedData: true } : {}
@@ -4115,21 +4459,21 @@ test('Safe Apps message signing submits only a successful owner signature and re
 			handleRequest: (request, reply) => {
 				if (request.method === 'connected_to_signer') {
 					reply({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: request.method, result: { metamaskCompatibilityMode: false } })
-					sendSafeAppsCompatibility(reply, true)
+					sendGnosisSafeAppsCompatibility(reply, true)
 					return true
 				}
-				if (getSafeAppsMethod(request) === method) {
-					replyToSafeAppsRequest(request, reply, { kind: 'ethereumRequest', method: 'eth_signTypedData_v4', params: [safeAddress, '{}'], mapResult: 'safeMessage', message: 'Hello Safe', ...typedMetadata, safeAddress, chainId: '1' })
+				if (getGnosisSafeAppsMethod(request) === method) {
+					replyToGnosisSafeAppsRequest(request, reply, { kind: 'ethereumRequest', method: 'eth_signTypedData_v4', params: [safeAddress, '{}'], mapResult: 'safeMessage', message: 'Hello Gnosis Safe', ...typedMetadata, safeAddress, chainId: '1' })
 					return true
 				}
 				if (request.method === 'eth_signTypedData_v4') {
 					reply({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: request.method, ...(rejected ? { error: { code: 4001, message: 'User rejected signing.' } } : { result: signature }) })
 					return true
 				}
-				if (getSafeAppsMethod(request) === 'submitOffChainMessage') {
+				if (getGnosisSafeAppsMethod(request) === 'submitOffChainMessage') {
 					submissions++
-					assert.deepEqual(request.params?.[0], { method: 'submitOffChainMessage', params: { message: 'Hello Safe', signature, ...typedMetadata, safeAddress, chainId: '1' } })
-					replyToSafeAppsRequest(request, reply, { kind: 'result', value: { messageHash } })
+					assert.deepEqual(request.params?.[0], { method: 'submitOffChainMessage', params: { message: 'Hello Gnosis Safe', signature, ...typedMetadata, safeAddress, chainId: '1' } })
+					replyToGnosisSafeAppsRequest(request, reply, { kind: 'result', value: { messageHash } })
 					return true
 				}
 				return false
@@ -4141,9 +4485,9 @@ test('Safe Apps message signing submits only a successful owner signature and re
 				if (isRecord(event.data) && event.data.id === 'sign-message' && typeof event.data.success === 'boolean') response = event.data
 			})
 			await new Promise((resolve) => setTimeout(resolve, 0))
-			fakeWindow.postMessage({ id: 'sign-message', method, params: { message: 'Hello Safe' }, env: { sdkVersion: '9.0.0' } }, fakeWindow.location.origin)
+			fakeWindow.postMessage({ id: 'sign-message', method, params: { message: 'Hello Gnosis Safe' }, env: { sdkVersion: '9.0.0' } }, fakeWindow.location.origin)
 			await waitFor(() => response !== undefined)
-			if (!isRecord(response)) throw new Error('Missing Safe Apps response')
+			if (!isRecord(response)) throw new Error('Missing Gnosis Safe Apps response')
 			assert.equal(response.success, !rejected)
 			assert.equal(submissions, rejected ? 0 : 1)
 			if (rejected) assert.equal(response.error, 'User rejected signing.')
@@ -4152,7 +4496,7 @@ test('Safe Apps message signing submits only a successful owner signature and re
 	}
 })
 
-test('Safe SDK settings belong to the page and survive background connection reinitialization for both signing methods', async () => {
+test('Gnosis Safe SDK settings belong to the page and survive background connection reinitialization for both signing methods', async () => {
 	const network: RpcNetwork = { name: 'Ethereum', chainId: 1n, httpsRpc: 'https://example.test', currencyName: 'Ether', currencyTicker: 'ETH', primary: true, minimized: false }
 	const safe = 0x1111111111111111111111111111111111111111n
 	let handshakes = 0
@@ -4161,7 +4505,7 @@ test('Safe SDK settings belong to the page and survive background connection rei
 		if (request.method === 'connected_to_signer') {
 			handshakes++
 			reply({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: request.method, result: { metamaskCompatibilityMode: false } })
-			sendSafeAppsCompatibility(reply, true)
+			sendGnosisSafeAppsCompatibility(reply, true)
 			return true
 		}
 		if (request.method === 'safe_apps_request') {
@@ -4172,7 +4516,7 @@ test('Safe SDK settings belong to the page and survive background connection rei
 				return true
 			}
 			// Each invocation uses fresh background policy state, just as after an MV3 worker restart.
-			void getSafeAppsRequestCommand(request.params?.[0], 'example.test', safe, network, async () => { throw new Error('Unexpected Safe state lookup') }).then((command) => {
+			void getGnosisSafeAppsRequestCommand(request.params?.[0], 'example.test', safe, network, async () => { throw new Error('Unexpected Gnosis Safe state lookup') }).then((command) => {
 				if (command.kind === 'ethereumRequest') {
 					assert.equal(command.method, 'eth_sendTransaction')
 					assert.equal(command.mapResult, 'safeTxHash')
@@ -4180,8 +4524,8 @@ test('Safe SDK settings belong to the page and survive background connection rei
 					assert.equal(command.safeRequestContext?.operation, 1)
 					assert.equal(command.params[0].to, '0xd53cd0ab83d845ac265be939c57f53ad838012c9')
 				}
-				replyToSafeAppsRequest(request, reply, command.kind === 'settings' ? { kind: 'result', value: { offChainSigning: command.offChainSigning } } : command)
-			}, (error) => rejectSafeAppsRequest(request, reply, String(error)))
+				replyToGnosisSafeAppsRequest(request, reply, command.kind === 'settings' ? { kind: 'result', value: { offChainSigning: command.offChainSigning } } : command)
+			}, (error) => rejectGnosisSafeAppsRequest(request, reply, String(error)))
 			return true
 		}
 		if (request.method === 'eth_sendTransaction') {
@@ -4200,7 +4544,7 @@ test('Safe SDK settings belong to the page and survive background connection rei
 		fakeWindow.postMessage({ id: 'settings', method: 'rpcCall', params: { call: 'safe_setSettings', params: [{ offChainSigning: false }] }, env: { sdkVersion: '9.0.0' } }, fakeWindow.location.origin)
 		await waitFor(() => replies.has('settings'))
 		assert.deepEqual(replies.get('settings'), { id: 'settings', success: true, data: { offChainSigning: false }, version: '9.1.0' })
-		sendSafeAppsCompatibility(sendBackgroundMessage, false)
+		sendGnosisSafeAppsCompatibility(sendBackgroundMessage, false)
 		sendBackgroundMessage({ interceptorApproved: true, type: 'result', method: 'request_signer_connection_status', result: [] })
 		await waitFor(() => handshakes === 2)
 		for (const method of ['signMessage', 'signTypedMessage']) {

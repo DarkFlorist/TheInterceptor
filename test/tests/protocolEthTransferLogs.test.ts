@@ -4,12 +4,13 @@ import { JsonRpcResponse, type EthereumJsonRpcRequest } from '../../app/ts/types
 import type { BlockCalls, EthSimulateV1CallResult, StateOverrides } from '../../app/ts/types/ethSimulate-types.js'
 import { EthereumClientService } from '../../app/ts/simulation/services/EthereumClientService.js'
 import { createSimulationState, mockSignTransaction } from '../../app/ts/simulation/services/SimulationModeEthereumClientService.js'
-import { prepareSafeDelegateStateOverrides } from '../../app/ts/safe/safeSimulation.js'
+import { prepareGnosisSafeDelegateStateOverrides } from '../../app/ts/gnosisSafe/gnosisSafeSimulation.js'
 import { createStorageReaderAccountOverride, STORAGE_READER_PRECOMPILE_RELOCATION_ADDRESS } from '../../app/ts/simulation/storageReader.js'
 import { decodeFunctionDataStrict, encodeFunctionReturn } from '../../app/ts/utils/abiRuntime.js'
 import { addressString, dataStringWith0xStart } from '../../app/ts/utils/bigint.js'
 import { SYSTEM_ADDRESS, ETHEREUM_LOGS_LOGGER_ADDRESS, Multicall3ABI, TRANSFER_LOG } from '../../app/ts/utils/constants.js'
 import { getCompoundGovernanceTimeLockMulticall } from '../../app/ts/utils/ethereumByteCodes.js'
+import { waitFor } from '../harness/async.js'
 import { eth_getBlockByNumber_goerli_8443561_true } from '../RPCResponses.js'
 
 const SENDER = 0xd8da6bf26964af9d7eed9e03e53415d37aa96045n
@@ -162,8 +163,8 @@ describe('protocol ETH transfer logs', () => {
 			assert.deepEqual(await simulateLogAddresses(createStubNode([createRpcLog({ address: CONTRACT })])), [CONTRACT])
 		})
 
-		test('a Safe delegate simulation of a website chosen verifyingContract places code there, so logs from it are not ETH transfers', async () => {
-			const overrides = prepareSafeDelegateStateOverrides(SYSTEM_ADDRESS, new Uint8Array([0x60]))
+		test('a Gnosis Safe delegate simulation of a website chosen verifyingContract places code there, so logs from it are not ETH transfers', async () => {
+			const overrides = prepareGnosisSafeDelegateStateOverrides(SYSTEM_ADDRESS, new Uint8Array([0x60]))
 			assert.deepEqual(await simulateLogAddresses(createStubNode([createRpcLog()]), overrides), [SYSTEM_ADDRESS])
 		})
 
@@ -289,14 +290,14 @@ describe('protocol ETH transfer logs', () => {
 
 		test('an abandoned simulation does not cancel the read another simulation shares', async () => {
 			const node = createStubNode([createRpcLog()])
-			let openGate: (() => void) | undefined
-			node.getCodeGate.opened = new Promise<void>((resolve) => { openGate = resolve })
+			const gate = Promise.withResolvers<void>()
+			node.getCodeGate.opened = gate.promise
 			const abandoned = new AbortController()
 			const abandonedSimulation = node.ethereum.simulatePrepared([createInputBlock()], 8443561n, abandoned)
 			const sharingSimulation = simulateLogAddresses(node)
-			while (node.getCodeRequests.length === 0) await new Promise((resolve) => setTimeout(resolve, 0))
+			await waitFor(() => node.getCodeRequests.length > 0)
 			abandoned.abort()
-			openGate?.()
+			gate.resolve()
 			await Promise.allSettled([abandonedSimulation])
 			assert.deepEqual(await sharingSimulation, [ETHEREUM_LOGS_LOGGER_ADDRESS])
 			assert.equal(node.getCodeRequests.length, 1)
