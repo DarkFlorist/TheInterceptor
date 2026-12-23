@@ -1,13 +1,11 @@
 import * as assert from 'assert'
-import { beforeAll, describe, test } from 'bun:test'
+import { afterAll, beforeAll, describe, test } from 'bun:test'
 import { contractMetadata, erc1155Metadata, erc721Metadata, tokenMetadata } from '@darkflorist/address-metadata'
 import { findEntryWithSymbolOrName, getMetadataForAddressBookData } from '../../app/ts/background/metadataSearch.js'
 import { updateUserAddressBookEntries } from '../../app/ts/background/storageVariables.js'
 import type { AddressBookEntries, ChainIdWithUniversal } from '../../app/ts/types/addressBookTypes.js'
 import type { AddressBookCategory } from '../../app/ts/types/interceptor-messages.js'
-import { installBrowserStorageMock } from './protectorTestHarness.js'
-
-installBrowserStorageMock()
+import { installBrowserMock } from '../harness/browserMock.js'
 
 const WETH_ADDRESS = 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2n
 const GOERLI_CHAIN_ID = 5n
@@ -23,9 +21,14 @@ const userEntries: AddressBookEntries = [
 	{ type: 'contract', name: 'Mainnet Vault', address: 0x1006n, entrySource: 'User', chainId: 1n },
 ]
 
+let restoreBrowserMock: (() => void) | undefined
+
 beforeAll(async () => {
+	restoreBrowserMock = installBrowserMock().restore
 	await updateUserAddressBookEntries(() => userEntries)
 })
+
+afterAll(() => restoreBrowserMock?.())
 
 const withLogoUri = (logoUri: string | undefined) => logoUri === undefined ? {} : { logoUri: `${ LOGO_URI_PREFIX }${ logoUri }` }
 

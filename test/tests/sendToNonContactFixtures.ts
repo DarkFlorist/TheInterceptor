@@ -1,4 +1,4 @@
-import type { IdentifyAddress } from '../../app/ts/simulation/fundsDestinations.js'
+import type { IdentifyAddress } from '../../app/ts/types/metadataLookups.js'
 import type { AddressBookEntry, Erc20TokenEntry } from '../../app/ts/types/addressBookTypes.js'
 import type { EnrichedEthereumEvent } from '../../app/ts/types/EnrichedEthereumData.js'
 import type { EthereumUnsignedTransaction } from '../../app/ts/types/wire-types.js'

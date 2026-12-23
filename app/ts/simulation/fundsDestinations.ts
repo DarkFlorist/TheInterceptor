@@ -1,11 +1,10 @@
-import type { EthereumAddress, EthereumUnsignedTransaction } from '../types/wire-types.js'
+import type { IdentifyAddress } from '../types/metadataLookups.js'
+import type { EthereumUnsignedTransaction } from '../types/wire-types.js'
 import { parseTransaction } from '../utils/calldata.js'
 import type { AddressBookEntry } from '../types/addressBookTypes.js'
 import type { EnrichedEthereumEvents, TokenVisualizerResult } from '../types/EnrichedEthereumData.js'
 import { analyzeProxyTokenTransfer } from './proxyTokenTransfer.js'
 import { addressString } from '../utils/bigint.js'
-
-export type IdentifyAddress = (address: EthereumAddress) => Promise<AddressBookEntry>
 
 const getTokenTransferAmount = (tokenResult: TokenVisualizerResult) => tokenResult.isApproval || tokenResult.type === 'ERC721' ? 1n : tokenResult.amount
 

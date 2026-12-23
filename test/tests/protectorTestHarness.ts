@@ -1,99 +1,68 @@
-import { EthereumClientService } from '../../app/ts/simulation/services/EthereumClientService.js'
-import type { IEthereumJSONRpcRequestHandler } from '../../app/ts/simulation/services/EthereumJSONRpcRequestHandler.js'
-import type { EthereumJsonRpcRequest } from '../../app/ts/types/JsonRpc-types.js'
-import type { SimulationState } from '../../app/ts/types/visualizer-types.js'
-import { MockRequestHandler } from '../MockRequestHandler.js'
+import type { ProtectorContext } from '../../app/ts/simulation/protectorTypes.js'
+import type { AddressBookEntry } from '../../app/ts/types/addressBookTypes.js'
+import type { EthereumAddress, EthereumUnsignedTransaction } from '../../app/ts/types/wire-types.js'
+import { stringToUint8Array } from '../../app/ts/utils/bigint.js'
 
-type StorageKeys = string | readonly string[] | Record<string, unknown> | undefined
+export const NANOETH = 10n ** 9n
+export const MAINNET_CHAIN_ID = 1n
 
-const getRequestedStorageKeys = (keys: StorageKeys, storageState: Record<string, unknown>) => {
-	if (keys === undefined) return Object.keys(storageState)
-	if (typeof keys === 'string') return [keys]
-	if (Array.isArray(keys)) return [...keys]
-	return Object.keys(keys)
-}
+export const SENDER_ADDRESS = 0x1111111111111111111111111111111111111111n
+export const TOKEN_ADDRESS = 0x2222222222222222222222222222222222222222n
+export const EOA_ADDRESS = 0x3333333333333333333333333333333333333333n
+export const CONTRACT_ADDRESS = 0x4444444444444444444444444444444444444444n
+export const UNVERIFIED_ADDRESS = 0x5555555555555555555555555555555555555555n
+export const SAFE_ADDRESS = 0x6666666666666666666666666666666666666666n
 
-// Installs an in-memory browser.storage.local and records every key read, so protector tests can assert which stored values were loaded.
-export const installBrowserStorageMock = () => {
-	const storageState: Record<string, unknown> = {}
-	const readStorageKeys: string[] = []
-	const browser = {
-		storage: {
-			local: {
-				async get(keys?: StorageKeys) {
-					readStorageKeys.push(...getRequestedStorageKeys(keys, storageState))
-					if (keys === undefined) return { ...storageState }
-					if (Array.isArray(keys)) return Object.fromEntries(keys.map((key) => [key, storageState[key]]))
-					if (typeof keys === 'string') return { [keys]: storageState[keys] }
-					return Object.fromEntries(Object.entries(keys).map(([key, defaultValue]) => [key, key in storageState ? storageState[key] : defaultValue]))
-				},
-				async set(items: Record<string, unknown>) {
-					Object.assign(storageState, items)
-				},
-				async remove(keys: string | readonly string[]) {
-					for (const key of Array.isArray(keys) ? keys : [keys]) delete storageState[key]
-				},
+type CodeState = Awaited<ReturnType<ProtectorContext['chainReads']['readCode']>>
+
+const codeByAddress: ReadonlyMap<EthereumAddress, CodeState> = new Map([
+	[EOA_ADDRESS, 'absent'],
+	[CONTRACT_ADDRESS, 'present'],
+	[UNVERIFIED_ADDRESS, 'unverified'],
+	[SAFE_ADDRESS, 'present'],
+])
+
+const addressBookEntries: readonly AddressBookEntry[] = [
+	{ type: 'contract', name: 'Known contract', address: CONTRACT_ADDRESS, entrySource: 'OnChain' },
+	{ type: 'contact', name: 'Unverified recipient', address: UNVERIFIED_ADDRESS, entrySource: 'OnChain', chainId: MAINNET_CHAIN_ID },
+	{ type: 'safe', name: 'Treasury Safe', address: SAFE_ADDRESS, entrySource: 'User', chainId: MAINNET_CHAIN_ID, useAsActiveAddress: false },
+]
+
+// Answers code reads and identification for the addresses above and records which addresses had their code read. Any other lookup throws, so a test fails when a protector makes an unexpected one.
+export const createProtectorLookups = () => {
+	const codeReadAddresses: EthereumAddress[] = []
+	const lookups: Pick<ProtectorContext, 'chainReads' | 'identify'> = {
+		chainReads: {
+			readCode: async (address) => {
+				codeReadAddresses.push(address)
+				const code = codeByAddress.get(address)
+				if (code === undefined) throw new Error(`Unexpected code read for address ${ address }`)
+				return code
 			},
+			readGasPrice: async () => { throw new Error('Unexpected gas price read') },
+		},
+		identify: async (address) => {
+			const entry = addressBookEntries.find((candidate) => candidate.address === address)
+			if (entry === undefined) throw new Error(`Unexpected identification of address ${ address }`)
+			return entry
 		},
 	}
-	Reflect.set(globalThis, 'browser', browser)
-	Reflect.set(globalThis, 'chrome', { runtime: { id: 'test-extension' } })
-	return { readStorageKeys }
+	return { lookups, codeReadAddresses }
 }
 
-const mainnetRpcEntry = {
-	name: 'Ethereum Mainnet',
-	chainId: 1n,
-	httpsRpc: 'https://ethereum.dark.florist',
-	currencyName: 'Ether',
-	currencyTicker: 'ETH',
-	primary: true,
-	minimized: true,
-}
-
-// Every RPC request fails, so tests prove that the protectors under test resolve everything from metadata and storage.
-const offlineRequestHandler: IEthereumJSONRpcRequestHandler = {
-	rpcUrl: mainnetRpcEntry.httpsRpc,
-	clearCache() {
-		return undefined
-	},
-	async getChainId() {
-		return mainnetRpcEntry.chainId
-	},
-	async jsonRpcRequest(request: EthereumJsonRpcRequest) {
-		throw new Error(`Unexpected RPC method: ${ request.method }`)
-	},
-}
-
-export const createOfflineMainnetEthereumClientService = () => new EthereumClientService(offlineRequestHandler, async () => undefined, async () => undefined, mainnetRpcEntry)
-
-// Every address reads as an EOA, so on-chain identification of a bundled mainnet address finds only an unknown contact.
-export const createGoerliEthereumClientServiceWithoutContracts = () => {
-	const requestHandler = new MockRequestHandler()
-	return new EthereumClientService(requestHandler, async () => undefined, async () => undefined, {
-		...mainnetRpcEntry,
-		name: 'Goerli',
-		chainId: 5n,
-		httpsRpc: requestHandler.rpcUrl,
-		currencyName: 'Goerli Testnet ETH',
-		currencyTicker: 'GÖETH',
-	})
-}
-
-export const failedMainnetSimulationState: SimulationState = {
-	success: false,
-	simulationStateInput: [],
-	jsonRpcError: {
-		jsonrpc: '2.0',
-		id: 1,
-		error: {
-			code: -32000,
-			message: 'simulation unavailable',
-		},
-	},
-	blockNumber: 1n,
-	blockTimestamp: new Date('2024-01-01T00:00:00.000Z'),
-	baseFeePerGas: 1n,
-	simulationConductedTimestamp: new Date('2024-01-01T00:00:00.000Z'),
-	rpcNetwork: mainnetRpcEntry,
-}
+export const createTransaction = ({ to = TOKEN_ADDRESS, input = '0x', value = 0n }: {
+	readonly to?: EthereumAddress | null
+	readonly input?: `0x${ string }`
+	readonly value?: bigint
+} = {}): EthereumUnsignedTransaction => ({
+	type: '1559',
+	from: SENDER_ADDRESS,
+	nonce: 0n,
+	maxFeePerGas: 100n * NANOETH,
+	maxPriorityFeePerGas: NANOETH,
+	gas: 100_000n,
+	to,
+	value,
+	input: stringToUint8Array(input),
+	chainId: MAINNET_CHAIN_ID,
+})

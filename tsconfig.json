@@ -3,11 +3,12 @@
 		"target": "ES2021",
 		"module": "ESNext",
 		"moduleResolution": "Bundler",
-		"rootDir": "app/ts",
+		"rootDir": "app",
 		"outDir": "app/js",
 		"sourceMap": true,
 		"inlineSources": true,
 		"declaration": true,
+		"noEmit": true,
 		"declarationMap": true,
 		"strict": true,
 		"noUnusedLocals": true,
@@ -21,7 +22,9 @@
 		"skipLibCheck": false,
 		"jsx": "react-jsx",
 		"jsxImportSource": "preact",
-		"lib": ["ES2021", "DOM"]
+		"lib": ["ES2021", "DOM"],
+		// Only the WebExtension globals; without this list the @types/bun devDependency would add Bun and Node globals to extension code.
+		"types": ["firefox-webext-browser"]
 	},
 	"include": [
 		"./app/ts/**/*.ts",

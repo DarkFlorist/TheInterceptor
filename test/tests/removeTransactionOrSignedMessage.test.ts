@@ -134,7 +134,7 @@ function makePreSimulationTransaction(mockSignTransaction: (transaction: ReturnT
 			? { method: 'eth_sendTransaction' as const, params: [{}] }
 			: { method: 'eth_sendRawTransaction' as const, params: [new Uint8Array([Number(params.transactionIdentifier)])] },
 		transactionIdentifier: params.transactionIdentifier,
-		...(params.executeThroughSafe === undefined ? {} : { simulationOptions: { requiredChainId: 1n, simulateWithZeroBaseFee: false, executeThroughSafe: params.executeThroughSafe } }),
+		...(params.executeThroughSafe === undefined ? {} : { simulationOptions: { requiredChainId: 1n, executeThroughSafe: params.executeThroughSafe } }),
 	}
 }
 
@@ -227,7 +227,7 @@ describe('removeTransactionOrSignedMessage', () => {
 		assert.equal(remaining.signedTransaction.nonce, 0n)
 	})
 
-	test('keeps later same-sender nonces when removing a Gnosis Safe execution, which raised no nonce of the Safe', async () => {
+	test('keeps later same-sender nonces when removing a Gnosis Safe execution, which raised no nonce of the Gnosis Safe', async () => {
 		const modules = await loadModules()
 		browserMock.reset()
 		await modules.updateInterceptorTransactionStack(() => ({

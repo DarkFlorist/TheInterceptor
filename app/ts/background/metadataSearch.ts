@@ -1,7 +1,7 @@
 import { addressString } from '../utils/bigint.js'
 import type { AddressBookEntries, AddressBookEntry, ChainIdWithUniversal, ContactEntry, ContractEntry, Erc1155Entry, Erc20TokenEntry, Erc721Entry } from '../types/addressBookTypes.js'
 import type { AddressBookCategory, GetAddressBookDataFilter } from '../types/interceptor-messages.js'
-import { listBundledAddressBookEntriesForChain, listBundledAddressBookEntriesForNameCollisionCheck } from './bundledMetadata.js'
+import { listBundledAddressBookEntriesForChain, listBundledAddressBookEntriesForNameCollisionCheck } from '../utils/bundledMetadata.js'
 import { assertNever } from '../utils/typescript.js'
 import { getUserAddressBookEntriesForChainId, getUserAddressBookEntriesForChainIdMorePreciseFirst } from './storageVariables.js'
 import { createFuzzySearchPattern } from '../utils/fuzzySearch.js'

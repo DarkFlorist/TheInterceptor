@@ -5,15 +5,18 @@ import type { KnownAddress, KnownAddressIndex, KnownAddressIndexesLoader } from 
 import { runProtectorsForTransaction } from '../../app/ts/simulation/protectorRunner.js'
 import { updateUserAddressBookEntries } from '../../app/ts/background/storageVariables.js'
 import { getKnownAddressIndexes, loadKnownAddressIndexesForChain } from '../../app/ts/background/lookalikeKnownAddresses.js'
-import { findBundledMetadataForChain } from '../../app/ts/background/bundledMetadata.js'
+import { findBundledMetadataForChain } from '../../app/ts/utils/bundledMetadata.js'
 import type { AddressBookEntries, AddressBookEntry } from '../../app/ts/types/addressBookTypes.js'
 import type { EnrichedEthereumEvents } from '../../app/ts/types/EnrichedEthereumData.js'
-import type { WebsiteCreatedEthereumTransaction } from '../../app/ts/types/visualizer-types.js'
 import type { EthereumUnsignedTransaction } from '../../app/ts/types/wire-types.js'
 import { Erc20ABI } from '../../app/ts/utils/abi.js'
 import { encodeFunctionCall } from '../../app/ts/utils/abiRuntime.js'
 import { addressString, checksummedAddress, stringToUint8Array } from '../../app/ts/utils/bigint.js'
-import { createGoerliEthereumClientServiceWithoutContracts, createOfflineMainnetEthereumClientService, failedMainnetSimulationState, installBrowserStorageMock } from './protectorTestHarness.js'
+import { createPerTestBrowserMockInstaller } from '../harness/perTest.js'
+import type { EthereumClientService } from '../../app/ts/simulation/services/EthereumClientService.js'
+import type { ProtectorContext } from '../../app/ts/simulation/protectorTypes.js'
+import { identifyAddressWith } from '../../app/ts/background/metadataUtils.js'
+import { createGoerliEthereumClientServiceWithoutContracts, createOfflineMainnetEthereumClientService } from './ethereumClientFixtures.js'
 import { createIdentifyAddress, createTransaction, createTransferEvent, erc20Token, nativeToken, proxy, sender } from './sendToNonContactFixtures.js'
 
 const alice: AddressBookEntry = {
@@ -162,13 +165,18 @@ const getWarnings = async (transaction: EthereumUnsignedTransaction, events: Enr
 	await getSendToNonContactWarnings(transaction, events, identifyAddress, async () => knownAddressIndexes)
 )
 
-const createWebsiteTransaction = (transaction: EthereumUnsignedTransaction): WebsiteCreatedEthereumTransaction => ({
-	website: { websiteOrigin: 'https://example.com', icon: undefined, title: undefined },
-	created: new Date('2024-01-01T00:00:00.000Z'),
-	originalRequestParameters: { method: 'eth_sendTransaction', params: [{}] },
-	transactionIdentifier: 1n,
-	success: true,
-	transaction,
+const installBrowserMock = createPerTestBrowserMockInstaller()
+
+// The background's real address identification and known address loader, reading the mocked browser storage.
+const createStoredAddressBookContext = (ethereum: EthereumClientService, events: EnrichedEthereumEvents = []): ProtectorContext => ({
+	connectedChainId: ethereum.getChainId(),
+	chainReads: {
+		readCode: async () => { throw new Error('Unexpected code read') },
+		readGasPrice: async () => { throw new Error('Unexpected gas price read') },
+	},
+	identify: identifyAddressWith(ethereum, undefined),
+	loadKnownAddressIndexes: async () => await loadKnownAddressIndexesForChain(ethereum.getChainId()),
+	eventsPromise: Promise.resolve(events),
 })
 
 const ADDRESS_POISONING_EXPLANATION = 'Scammers create addresses that share the first and last characters of addresses you use, hoping you copy the wrong one (address poisoning). Verify the full address before continuing.'
@@ -281,12 +289,12 @@ describe('sendToNonContact lookalike destinations', () => {
 // sendToNonContact alone decides both destination warnings, so these check its output directly and through the runner, where no other protector adds lookalike reasons.
 describe('sendToNonContact with the stored address book', () => {
 	const runWithStoredAddressBook = async (transaction: EthereumUnsignedTransaction, events: EnrichedEthereumEvents = []) => {
-		installBrowserStorageMock()
+		installBrowserMock()
 		// The unknown destinations were auto-added as OnChain entries when the extension first saw them, which is also how identifyAddress resolves them without RPC calls.
 		await updateUserAddressBookEntries(() => [sender, alice, aliceLookalike, unrelatedUnknown, proxy])
-		const ethereum = createOfflineMainnetEthereumClientService()
-		const protectorWarnings = await sendToNonContact(transaction, ethereum, undefined, failedMainnetSimulationState, Promise.resolve(events))
-		const runnerResult = await runProtectorsForTransaction(failedMainnetSimulationState, createWebsiteTransaction(transaction), ethereum, undefined, Promise.resolve(events))
+		const context = createStoredAddressBookContext(createOfflineMainnetEthereumClientService(), events)
+		const protectorWarnings = await sendToNonContact(transaction, context)
+		const runnerResult = await runProtectorsForTransaction(transaction, context)
 		return { protectorWarnings, runnerResult }
 	}
 
@@ -313,13 +321,13 @@ describe('sendToNonContact with the stored address book', () => {
 	})
 
 	test('does not read the stored address book for a transaction without fund destinations', async () => {
-		const { readStorageKeys } = installBrowserStorageMock()
+		const { browser } = installBrowserMock()
+		browser.storage.local.get = async () => { throw new Error('Unexpected storage read') }
 		const zeroValueSendWithoutCalldata = createTransaction({ to: aliceLookalike.address, value: 0n })
 
-		const warnings = await sendToNonContact(zeroValueSendWithoutCalldata, createOfflineMainnetEthereumClientService(), undefined, failedMainnetSimulationState, Promise.resolve([]))
+		const warnings = await sendToNonContact(zeroValueSendWithoutCalldata, createStoredAddressBookContext(createOfflineMainnetEthereumClientService()))
 
 		assert.deepEqual(warnings, [])
-		assert.equal(readStorageKeys.includes('userAddressBookEntriesV3'), false)
 	})
 })
 
@@ -328,26 +336,26 @@ describe('sendToNonContact with bundled metadata', () => {
 	const sendEtherToWeth = createTransaction({ to: WETH_ADDRESS })
 
 	test('recognizes a bundled address on mainnet', async () => {
-		installBrowserStorageMock()
+		installBrowserMock()
 
-		assert.deepEqual(await sendToNonContact(sendEtherToWeth, createOfflineMainnetEthereumClientService(), undefined, failedMainnetSimulationState, Promise.resolve([])), [])
+		assert.deepEqual(await sendToNonContact(sendEtherToWeth, createStoredAddressBookContext(createOfflineMainnetEthereumClientService())), [])
 	})
 
 	test('reports a bundled mainnet address as not in the address book on another chain, without calling it a lookalike of itself', async () => {
-		installBrowserStorageMock()
+		installBrowserMock()
 
-		const warnings = await sendToNonContact(sendEtherToWeth, createGoerliEthereumClientServiceWithoutContracts(), undefined, failedMainnetSimulationState, Promise.resolve([]))
+		const warnings = await sendToNonContact(sendEtherToWeth, createStoredAddressBookContext(createGoerliEthereumClientServiceWithoutContracts()))
 
 		assert.deepEqual(warnings, [expectedNotInAddressBookWarning(wethAsStoredOnChainEntry)])
 	})
 
 	test('warns about a lookalike of a bundled address on mainnet only', async () => {
-		installBrowserStorageMock()
+		installBrowserMock()
 		// The lookalike was auto-added on mainnet, which is how identifyAddress resolves it there without RPC calls.
 		await updateUserAddressBookEntries(() => [wethLookalike])
 
-		const mainnetWarnings = await sendToNonContact(sendEtherTo(wethLookalike), createOfflineMainnetEthereumClientService(), undefined, failedMainnetSimulationState, Promise.resolve([]))
-		const otherChainWarnings = await sendToNonContact(sendEtherTo(wethLookalike), createGoerliEthereumClientServiceWithoutContracts(), undefined, failedMainnetSimulationState, Promise.resolve([]))
+		const mainnetWarnings = await sendToNonContact(sendEtherTo(wethLookalike), createStoredAddressBookContext(createOfflineMainnetEthereumClientService()))
+		const otherChainWarnings = await sendToNonContact(sendEtherTo(wethLookalike), createStoredAddressBookContext(createGoerliEthereumClientServiceWithoutContracts()))
 
 		assert.deepEqual(mainnetWarnings, [expectedLookalikeWarning(wethLookalike, { name: 'WETH', address: WETH_ADDRESS })])
 		assert.deepEqual(otherChainWarnings, [expectedNotInAddressBookWarning(wethLookalike)])
@@ -361,7 +369,7 @@ describe('loadKnownAddressIndexesForChain', () => {
 	const listKnownAddresses = (index: KnownAddressIndex) => Array.from(index.values()).flat().map(toNameAndAddress)
 
 	test('indexes the vetted stored entries of the chain with chain specific entries first, and adds the bundled metadata only on mainnet', async () => {
-		installBrowserStorageMock()
+		installBrowserMock()
 		await updateUserAddressBookEntries(() => [alice, everyChainContact, autoDiscovered, optimismContact, bob])
 
 		const mainnetIndexes = await loadKnownAddressIndexesForChain(1n)

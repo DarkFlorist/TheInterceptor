@@ -1,3 +1,4 @@
+import { getExtensionPagePath, type HTMLFile } from '../utils/extensionPages.js'
 import { MessageToPopup, type MessageToPopupPayload, PopupMessage, type PopupReadyAndListeningPage, type Settings, WindowMessage } from '../types/interceptor-messages.js'
 import { type WebsiteSocket, checkAndThrowRuntimeLastError } from '../utils/requests.js'
 import { EthereumQuantity, serialize } from '../types/wire-types.js'
@@ -209,7 +210,7 @@ export async function requestPopupIdentifyAddress(data: PopupRequestByMethod<'po
 	return reply?.method === 'popup_requestIdentifyAddress' ? reply : undefined
 }
 
-export async function requestPopupSafeContractState(data: PopupRequestByMethod<'popup_requestSafeContractState'>['data']) {
+export async function requestPopupGnosisSafeContractState(data: PopupRequestByMethod<'popup_requestSafeContractState'>['data']) {
 	const reply = await sendPopupMessageWithReply({ method: 'popup_requestSafeContractState', data })
 	return reply?.method === 'popup_requestSafeContractState' ? reply : undefined
 }
@@ -252,11 +253,8 @@ export function createInternalMessageListener(handler: (message: WindowMessage) 
 	}
 }
 
-type HTMLFile = 'popup' | 'addressBook' | 'changeChain' | 'watchAsset' | 'confirmTransaction' | 'interceptorAccess' | 'settingsView' | 'websiteAccess' | 'fetchSimulationStack' | 'simulationStack'
 export function getHtmlFile(file: HTMLFile) {
-	const manifest = browser.runtime.getManifest()
-	if (manifest.manifest_version === 2) return `/html/${ file }.html`
-	return `/html3/${ file }V3.html`
+	return getExtensionPagePath(file, browser.runtime.getManifest().manifest_version)
 }
 
 export async function setExtensionIcon(details: browser.action._SetIconDetails) {
@@ -316,10 +314,17 @@ export const websiteSocketToString = (socket: WebsiteSocket) => `${ socket.tabId
 
 export const getWebsiteSocketConnection = (websiteTabConnections: WebsiteTabConnections, socket: WebsiteSocket) => websiteTabConnections.get(socket.tabId)?.connections[websiteSocketToString(socket)]
 
+// Read the connection's original frame identity, never a later port URL. A mismatched website cannot borrow another connection's origin.
+export const getWebsiteSocketRequestOrigin = (websiteTabConnections: WebsiteTabConnections, socket: WebsiteSocket, websiteOrigin: string) => {
+	const connection = getWebsiteSocketConnection(websiteTabConnections, socket)
+	return connection?.websiteOrigin === websiteOrigin ? connection.requestOrigin : undefined
+}
+
 export const getSocketFromPort = (port: browser.runtime.Port) => {
 	if (port.sender?.tab?.id === undefined) return undefined
 	return { tabId: port.sender?.tab?.id, connectionName: EthereumQuantity.parse(port.name) }
 }
 
 // MV2 ports may omit frameId; preserve their top-frame fallback consistently for ownership and eligibility.
-export const isTopFramePort = (port: browser.runtime.Port) => port.sender?.frameId === undefined || port.sender.frameId === 0
+export const isTopFrameSender = (sender: browser.runtime.MessageSender | undefined) => sender?.frameId === undefined || sender.frameId === 0
+export const isTopFramePort = (port: browser.runtime.Port) => isTopFrameSender(port.sender)
