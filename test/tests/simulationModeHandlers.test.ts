@@ -1,17 +1,14 @@
 import { describe, test } from 'bun:test'
-import * as assert from 'assert'
+import * as assert from 'node:assert'
 import { EthereumClientService } from '../../app/ts/simulation/services/EthereumClientService.js'
 import type { EthereumJsonRpcRequest } from '../../app/ts/types/JsonRpc-types.js'
 import type { RpcEntry } from '../../app/ts/types/rpc.js'
 import { toResolvedSimulationInput } from '../../app/ts/types/visualizer-types.js'
 import { bytes32String } from '../../app/ts/utils/bigint.js'
-import { alwaysLive } from '../../app/ts/simulation/services/clientLiveness.js'
+import { installBrowserMockForModuleLoad } from '../harness/perTest.js'
 
-Object.defineProperty(globalThis, 'chrome', {
-	value: { runtime: { id: 'test-extension' } },
-	configurable: true,
-	writable: true,
-})
+// simulationModeHandlers.ts still imports background.ts, whose module setup needs the extension globals, so install them before loading it.
+installBrowserMockForModuleLoad({ extensionId: 'test-extension' })
 
 const { getStorageAt } = await import('../../app/ts/background/simulationModeHandlers.js')
 
@@ -37,7 +34,7 @@ describe('simulation mode handlers', () => {
 				if (request.method !== 'eth_getStorageAt') throw new Error(`Unexpected RPC request: ${ request.method }`)
 				return bytes32String(0x1234n)
 			},
-		}, async () => undefined, async () => undefined, rpcEntry, alwaysLive)
+		}, async () => undefined, async () => undefined, rpcEntry)
 		const request = {
 			method: 'eth_getStorageAt',
 			params: [0x1234n, 0x42n, 'latest'],

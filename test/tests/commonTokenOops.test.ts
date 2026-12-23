@@ -10,7 +10,6 @@ import { encodeFunctionCall } from '../../app/ts/utils/abiRuntime.js'
 import { identifyAddressWith } from '../../app/ts/background/metadataUtils.js'
 import { EthereumUnsignedTransaction } from '../../app/ts/types/wire-types.js'
 import type { EthereumJsonRpcRequest } from '../../app/ts/types/JsonRpc-types.js'
-import { alwaysLive } from '../../app/ts/simulation/services/clientLiveness.js'
 
 const storageState: Record<string, unknown> = {}
 
@@ -75,7 +74,7 @@ const requestHandler: IEthereumJSONRpcRequestHandler = {
 	},
 }
 
-const ethereum = new EthereumClientService(requestHandler, async () => undefined, async () => undefined, rpcEntry, alwaysLive)
+const ethereum = new EthereumClientService(requestHandler, async () => undefined, async () => undefined, rpcEntry)
 
 describe('commonTokenOops', () => {
 	test('warns when a known token is transferred directly to a router contract', async () => {
@@ -92,6 +91,6 @@ describe('commonTokenOops', () => {
 
 		const result = await commonTokenOops(transaction, { identify: identifyAddressWith(ethereum, undefined) })
 
-		assert.equal(result, 'Attempt to send tokens to a contract (Uniswap V2 Router 02) that cannot receive such tokens')
+		assert.deepEqual(result, ['Attempt to send tokens to a contract (Uniswap V2 Router 02) that cannot receive such tokens'])
 	})
 })

@@ -7,7 +7,7 @@ export type InstalledServicesPair = {
 	readonly tokenPriceService: TokenPriceService
 }
 
-// What a client's owner answers about it. Whoever constructs a client must supply it, so a refresh can ask the client it was handed instead of holding the owner.
+// What a client's owner answers about it, so a refresh can ask the client it was handed instead of holding the owner. The factories in serviceLifecycle.ts require it, so production code cannot forget it; a client constructed directly defaults to alwaysLive.
 export type ClientLiveness = {
 	// Whether the client is still the one its owner has installed, as opposed to replaced by a reset.
 	readonly isCurrent: () => boolean

@@ -10,16 +10,16 @@ import { sendActiveAccountChangeToApprovedWebsitePorts, sendMessageToApprovedWeb
 import { reconcileWebsiteApprovalAccesses, startWebsiteAccessUiUpdateInBackground } from './accessManagement.js'
 import { sendPopupMessageToOpenWindows } from './backgroundUtils.js'
 import { bumpPopupRefreshGeneration } from './popupRefreshGeneration.js'
-import { getSettings, setUseSignersAddressAsActiveAddress, trackPreviousActiveAddressForMakeMeRichList } from './settings.js'
+import { requireSettingsWithReadableNetwork, getSettingsForConfigurationChange, setUseSignersAddressAsActiveAddress, trackPreviousActiveAddressForMakeMeRichList } from './settings.js'
 import { changeSimulationMode } from './settings.js'
 import { updateTransactionState } from './storageVariables.js'
 import type { ActiveAddressSelection } from '../utils/activeAddressSelection.js'
 import { rememberSigningAddressSelection } from './signingAddressSelection.js'
 import { getActiveStackContext, operationBelongsToActiveStackContext } from '../utils/activeStackContext.js'
-import { selectionNeedsRefresh, selectionShowsStack } from '../utils/simulationSelection.js'
+import { selectionChanged, selectionShowsStack } from '../utils/simulationSelection.js'
 
 async function clearSimulationStateFromConfig() {
-	const settings = await getSettings()
+	const settings = await requireSettingsWithReadableNetwork()
 	const activeStackContext = getActiveStackContext(settings)
 	await updateTransactionState((previousState) => {
 		if (settings.simulationMode) {
@@ -53,7 +53,7 @@ export async function resetSimulationStateFromConfig(simulationServicesOwner: Si
 }
 
 const keepTrackOfPreviousAddressForRichList = async () => {
-	const previousActiveAddress = (await getSettings()).activeSimulationAddress
+	const previousActiveAddress = (await requireSettingsWithReadableNetwork()).activeSimulationAddress
 	await trackPreviousActiveAddressForMakeMeRichList(previousActiveAddress)
 }
 
@@ -81,11 +81,13 @@ export async function runActiveSettingsTransition(
 	try {
 		// Settings, approvals, resets, notifications and selection preferences form one ordered transition.
 		await runSimulationSettingsTransition(simulationServicesOwner, async (servicesUpdate) => {
-			const previousSettings = await getSettings()
+			const previousSettings = await getSettingsForConfigurationChange()
+			const previousNetwork = previousSettings.activeRpcNetwork
+			const previousSelection = previousNetwork === undefined ? undefined : { ...previousSettings, activeRpcNetwork: previousNetwork }
 			if (!await commit()) return
 
-			const updatedSettings = await getSettings()
-			const { chainChanged: rpcChainChanged } = getRpcNetworkChange(previousSettings.activeRpcNetwork, updatedSettings.activeRpcNetwork)
+			const updatedSettings = await requireSettingsWithReadableNetwork()
+			const rpcChainChanged = previousNetwork === undefined || getRpcNetworkChange(previousNetwork, updatedSettings.activeRpcNetwork).chainChanged
 			let networkOutcome: SimulationNetworkReconciliation = 'unchanged'
 			try {
 				try {
@@ -108,12 +110,11 @@ export async function runActiveSettingsTransition(
 				sendMessageToApprovedWebsitePorts(websiteTabConnections, { method: 'chainChanged', result: updatedSettings.activeRpcNetwork.chainId })
 				await sendPopupMessageToOpenWindows({ method: 'popup_chain_update' })
 			}
-			// selectionNeedsRefresh is the same rule by which a refresh queued for the previous selection steps aside, so the change publishes whatever that refresh no longer may. A reconciled endpoint or a settings import also refreshes any selection that shows a stack.
-			const reconciliationNeedsRefresh = selectionShowsStack(updatedSettings) && (options.refreshAlways === true || networkOutcome !== 'unchanged')
-			if (selectionNeedsRefresh(previousSettings, updatedSettings) || reconciliationNeedsRefresh) {
+			// selectionChanged is also the rule by which a refresh queued for the previous selection steps aside, so this change publishes whatever that refresh no longer may. An unreadable previous network, a reconciled endpoint and a settings import refresh too, but a selection that shows no stack never does.
+			if (selectionShowsStack(updatedSettings) && (options.refreshAlways === true || networkOutcome !== 'unchanged' || previousSelection === undefined || selectionChanged(previousSelection, updatedSettings))) {
 				servicesUpdate.requestRefresh()
 			}
-			await sendActiveAccountChangeToApprovedWebsitePorts(websiteTabConnections, await getSettings())
+			await sendActiveAccountChangeToApprovedWebsitePorts(websiteTabConnections, await requireSettingsWithReadableNetwork())
 		})
 	} finally {
 		// Complete committed access updates after releasing the transition lock, even if a later reset or notification fails.
@@ -139,7 +140,7 @@ async function runActiveSettingsChange(simulationServicesOwner: SimulationServic
 				...(change.rpcNetwork !== undefined ? { rpcNetwork: change.rpcNetwork } : {}),
 			})
 		} else {
-			if ('activeAddress' in change && change.signingAddressSelection === undefined) throw new Error('Signing address changes must identify whether the selection is the signer or a Safe.')
+			if ('activeAddress' in change && change.signingAddressSelection === undefined) throw new Error('Signing address changes must identify whether the selection is the signer or a Gnosis Safe.')
 			const selectsSafe = change.signingAddressSelection === 'safe'
 			await changeSimulationMode({
 				simulationMode: change.simulationMode,

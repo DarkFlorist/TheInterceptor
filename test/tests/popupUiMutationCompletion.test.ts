@@ -1,8 +1,9 @@
+import { scheduleAddressBookChangePublication } from '../../app/ts/background/addressBookChangePublication.js'
 import * as assert from 'node:assert'
 import { afterEach, describe, test } from 'bun:test'
 import type { WebsiteTabConnections } from '../../app/ts/types/user-interface-types.js'
 import type { ModifyAddressWindowState, PreSimulationTransaction } from '../../app/ts/types/visualizer-types.js'
-import { createTestSimulationServicesOwner, createDeferredSignal, createEthereumWithGetBlockCounter, createPort, installBrowserMock, loadModules } from './backgroundEthAccountsTestHarness.js'
+import { createTestSimulationServicesOwner, createDeferredSignal, createEthereumWithGetBlockCounter, createPort, installLegacyBackgroundBrowserMock, loadModules } from './backgroundEthAccountsTestHarness.js'
 import { waitForBackgroundTasks } from './backgroundTasksTestHarness.js'
 import { pendingTransaction, signedTransaction } from './confirmTransactionTestHarness.js'
 import { isPendingTransactionGasLimitCurrent } from '../../app/ts/utils/pendingTransactionSimulation.js'
@@ -48,7 +49,7 @@ async function completesPromptly<T>(result: Promise<T>) {
 
 describe('UI mutation completion', () => {
 	test.each(['reset', 'remove', 'time', 'transaction time', 'gas', 'network', 'mode', 'safe'] as const)('%s edit completes while its simulation refresh is pending', async operation => {
-		const { runtimeMessages } = installBrowserMock()
+		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
 		const modules = await loadModules()
 		const handlers = await import('../../app/ts/background/popupMessageHandlers.js')
 		const { dispatchPopupMessage } = await import('../../app/ts/background/popupMessageDispatcher.js')
@@ -60,7 +61,7 @@ describe('UI mutation completion', () => {
 		const { ethereum, tokenPriceService } = createEthereumWithGetBlockCounter({ count: 0 })
 		const owner = createTestSimulationServicesOwner({ ethereum, tokenPriceService })
 		const context = {
-			simulationServicesOwner: owner, settings: await modules.getSettings(), websiteTabConnections: new Map(),
+			simulationServicesOwner: owner, settings: await modules.requireSettingsWithReadableNetwork(), websiteTabConnections: new Map(),
 			publishRpcConnectionStatus: async () => undefined,
 			simulationAbortController: new AbortController(), confirmTransactionAbortController: new AbortController(),
 			resetSimulationState: async () => await modules.resetSimulationStateFromConfig(owner),
@@ -87,7 +88,7 @@ describe('UI mutation completion', () => {
 				: modules.activateAddressSelection(owner, new Map(), { type: 'addressBookEntry', entry: { type: 'safe', address: 3n, chainId: context.settings.activeRpcNetwork.chainId, name: 'Safe', entrySource: 'User', useAsActiveAddress: true, safeSignerAddresses: [signedTransaction.from] } }, { simulationMode: false, signerAddress: signedTransaction.from, promptForAccessesIfNeeded: false })
 			await completesPromptly(edit)
 			await completesPromptly(refreshStarted.promise)
-			const state = await modules.getPopupVisualisationState()
+			const state = await modules.getPopupVisualisationForDisplay()
 			assert.equal(state.simulationUpdatingState, 'updating')
 			assert.equal(state.simulationResultState, 'invalid')
 			if (operation === 'reset' || operation === 'remove') assert.equal((await modules.getInterceptorTransactionStack()).operations.length, 0)
@@ -98,7 +99,7 @@ describe('UI mutation completion', () => {
 				assert.equal(runtimeMessages.some(message => message.method === 'popup_update_confirm_transaction_dialog_pending_transactions'), false, 'Stack-only gas edits must not broadcast an empty confirmation list')
 			}
 			// The settings coordinator must be available even while the earlier refresh is blocked; rich edits are not used here because they await their refresh to report its outcome.
-			const next = await completesPromptly(dispatchPopupMessage(context, { method: 'popup_enableSimulationMode', data: (await modules.getSettings()).simulationMode }))
+			const next = await completesPromptly(dispatchPopupMessage(context, { method: 'popup_enableSimulationMode', data: (await modules.requireSettingsWithReadableNetwork()).simulationMode }))
 			assert.equal(next?.type, 'PopupSettingsChangeReply')
 			assert.ok(next !== undefined && 'ok' in next && next.ok)
 		} finally {
@@ -109,7 +110,7 @@ describe('UI mutation completion', () => {
 	})
 
 	test('simulation stack import acknowledges persisted operations while refresh is pending', async () => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		const modules = await loadModules()
 		const { ethereum, tokenPriceService } = createEthereumWithGetBlockCounter({ count: 0 })
 		const started = createDeferredSignal()
@@ -125,15 +126,15 @@ describe('UI mutation completion', () => {
 				eth_simulateV1: { method: 'eth_simulateV1', params: [{ blockStateCalls: [], traceTransfers: true, validation: true }, 'latest'] },
 				interceptorSimulateStack: { operations: [{ type: 'Transaction', preSimulationTransaction: transaction }] },
 			} }))
-			assert.equal(reply.ok, true)
+			assert.equal(reply.state, 'committed')
 			await completesPromptly(started.promise)
 			assert.equal((await modules.getInterceptorTransactionStack()).operations.length, 1)
-			assert.equal((await modules.getPopupVisualisationState()).simulationResultState, 'invalid')
+			assert.equal((await modules.getPopupVisualisationForDisplay()).simulationResultState, 'invalid')
 		} finally { release.resolve(); await waitForBackgroundTasks() }
 	})
 
 	test('address form validation checks local duplicates without requesting on-chain metadata', async () => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		const modules = await loadModules()
 		const { ethereum } = createEthereumWithGetBlockCounter({ count: 0 })
 		const address = '0x9999999999999999999999999999999999999999'
@@ -160,7 +161,7 @@ describe('UI mutation completion', () => {
 	})
 
 	test('revokes access before acknowledgement without waiting for access prompts and icons', async () => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		const modules = await loadModules()
 		const { allowOrPreventAddressAccessForWebsite } = await import('../../app/ts/background/popupMessageHandlers/websiteAccess.js')
 		const address = signedTransaction.from
@@ -189,7 +190,7 @@ describe('UI mutation completion', () => {
 			await completesPromptly(iconTargetsRead.promise)
 			assert.equal(Object.values(connections.get(1)?.connections ?? {})[0]?.approved, false)
 			assert.equal(Object.values(connections.get(2)?.connections ?? {})[0]?.approved, true)
-			assert.equal((await modules.getSettings()).websiteAccess[0]?.addressAccess?.[0]?.access, false)
+			assert.equal((await modules.requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess?.[0]?.access, false)
 		} finally {
 			release.resolve()
 			await waitForBackgroundTasks()
@@ -201,7 +202,7 @@ describe('UI mutation completion', () => {
 	test.each(['before write', 'after write'] as const)('refreshes access icons when an address access revocation rejects %s', async failure => {
 		const error = new Error(`Revocation failed ${ failure }`)
 		// After the write, the connected-tab reload step fails because the current tab cannot be looked up.
-		const { runtimeMessages } = installBrowserMock(failure === 'after write' ? { firstCurrentTabIdReadError: error } : {})
+		const { runtimeMessages } = installLegacyBackgroundBrowserMock(failure === 'after write' ? { firstCurrentTabIdReadError: error } : {})
 		const modules = await loadModules()
 		const { allowOrPreventAddressAccessForWebsite } = await import('../../app/ts/background/popupMessageHandlers/websiteAccess.js')
 		const address = signedTransaction.from
@@ -238,9 +239,9 @@ describe('UI mutation completion', () => {
 	})
 
 	test('failed reconciliation clears every approval and notifies lifecycle despite a broken port', async () => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		const modules = await loadModules()
-		const { reconcileCommittedWebsiteAccessOrFailClosed } = await import('../../app/ts/background/accessManagement.js')
+		const { reconcileCommittedAddressBookChange } = await import('../../app/ts/background/accessManagement.js')
 		const revokedTabs: number[] = []
 		const connections: WebsiteTabConnections = Object.assign(new Map(), { lifecycle: { approvalChanged: (socket: { tabId: number }, approved: boolean) => { if (!approved) revokedTabs.push(socket.tabId) } } })
 		const healthyPort = createPort(2)
@@ -256,7 +257,7 @@ describe('UI mutation completion', () => {
 			return await originalGet(keys)
 		} })
 		try {
-			await assert.rejects(reconcileCommittedWebsiteAccessOrFailClosed(connections), caught => caught === error)
+			await assert.rejects(reconcileCommittedAddressBookChange(connections), caught => caught === error)
 			assert.equal([...connections.values()].some(tab => Object.values(tab.connections).some(connection => connection.approved)), false)
 			assert.deepEqual(revokedTabs, [1, 2, 3])
 			assert.deepEqual(healthyPort.messages.map(message => message.method), ['accountsChanged', 'disconnect'])
@@ -267,7 +268,7 @@ describe('UI mutation completion', () => {
 		['individual', 'settings read'], ['individual', 'blocking rules'], ['individual', 'tab read'],
 		['bulk', 'settings read'], ['bulk', 'blocking rules'], ['bulk', 'tab read'],
 	] as const)('%s revocation fails closed without a success reply when %s fails', async (mode, failure) => {
-		const { runtimeMessages } = installBrowserMock()
+		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
 		const modules = await loadModules()
 		const { allowOrPreventAddressAccessForWebsite } = await import('../../app/ts/background/popupMessageHandlers/websiteAccess.js')
 		const address = signedTransaction.from
@@ -275,7 +276,7 @@ describe('UI mutation completion', () => {
 		await modules.changeSimulationMode({ simulationMode: true, activeSimulationAddress: address })
 		await modules.updateUserAddressBookEntries(() => [{ type: 'contact', address, name: 'Account', chainId: 'AllChains', entrySource: 'User', useAsActiveAddress: true, askForAddressAccess: true }])
 		await modules.updateWebsiteAccess(() => [website, { websiteOrigin: 'still-allowed.test' }].map(website => ({ website, access: true, addressAccess: [{ address, access: true }], declarativeNetRequestBlockMode: 'block-all' })))
-		const entry = (await modules.getSettings()).websiteAccess.find(entry => entry.website.websiteOrigin === website.websiteOrigin)
+		const entry = (await modules.requireSettingsWithReadableNetwork()).websiteAccess.find(entry => entry.website.websiteOrigin === website.websiteOrigin)
 		assert.ok(entry)
 		const connections: WebsiteTabConnections = new Map()
 		for (const [tabId, websiteOrigin] of [[1, website.websiteOrigin], [2, 'still-allowed.test']] as const) {
@@ -300,7 +301,7 @@ describe('UI mutation completion', () => {
 			if (failure === 'tab read' && keys === 'tabState_2') { readStarted.resolve(); await releaseRead.promise }
 			return await originalGet(keys)
 		} })
-		if (failure === 'blocking rules') Object.defineProperty(browser.declarativeNetRequest, 'getDynamicRules', { configurable: true, value: async () => { throw error } })
+		if (failure === 'blocking rules') Object.defineProperty(browser.declarativeNetRequest, 'getSessionRules', { configurable: true, value: async () => { throw error } })
 		let settled = false
 		const { ethereum, tokenPriceService } = createEthereumWithGetBlockCounter({ count: 0 })
 		const request = mode === 'bulk'
@@ -328,14 +329,14 @@ describe('UI mutation completion', () => {
 		}
 	})
 
-	test.each(['bulk', 'disable', 'remove'] as const)('%s access change fails closed if content-script setup and reconciliation reject after saving permissions', async operation => {
-		const { runtimeMessages } = installBrowserMock()
+	test.each(['bulk', 'disable', 'remove'] as const)('%s access change preserves restored authority when registration rolls back and reconciliation cannot read settings', async operation => {
+		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
 		const modules = await loadModules()
 		const handlers = await import('../../app/ts/background/popupMessageHandlers/websiteAccess.js')
 		const website = { websiteOrigin: 'revoked-before-injection.test' }
 		const anotherWebsite = { websiteOrigin: 'disabled-in-same-edit.test' }
 		await modules.updateWebsiteAccess(() => [{ website, access: true, interceptorDisabled: operation === 'remove' }, { website: anotherWebsite, access: true }])
-		const entries = (await modules.getSettings()).websiteAccess
+		const entries = (await modules.requireSettingsWithReadableNetwork()).websiteAccess
 		const [entry, anotherEntry] = entries
 		assert.ok(entry && anotherEntry)
 		const socket = { tabId: 1, connectionName: 0n }
@@ -353,16 +354,16 @@ describe('UI mutation completion', () => {
 				? handlers.disableInterceptor(owner, connections, { method: 'popup_disableInterceptor', data: { website, interceptorDisabled: true } })
 				: handlers.removeWebsiteAccess(owner, connections, { method: 'popup_removeWebsiteAccess', data: { websiteOrigin: website.websiteOrigin } })
 			await assert.rejects(request, caught => caught === error)
-			assert.equal(Object.values(connections.get(1)?.connections ?? {})[0]?.approved, false)
+			assert.equal(Object.values(connections.get(1)?.connections ?? {})[0]?.approved, true)
 			assert.equal(runtimeMessages.some(message => message.method === 'popup_websiteAccess_changed' || message.method === 'popup_interceptor_access_changed' || message.method === 'popup_setDisableInterceptorReply'), false)
 		} finally { restoreStorage() }
-		// The failed content-script setup rolls the saved change back; the approval stays cleared because reconciliation could not read the restored permissions.
+		// Registration rolled back the edit. Its committed before/after authority is unchanged, so an unreadable reconciliation must not revoke that restored approval.
 		const byOrigin = (accesses: typeof entries) => [...accesses].sort((first, second) => first.website.websiteOrigin.localeCompare(second.website.websiteOrigin))
-		assert.deepEqual(byOrigin((await modules.getSettings()).websiteAccess), byOrigin(entries))
+		assert.deepEqual(byOrigin((await modules.requireSettingsWithReadableNetwork()).websiteAccess), byOrigin(entries))
 	})
 
 	test.each(['My Active Addresses', 'My Safes'] as const)('notifies persisted %s removal even if permission reconciliation fails', async addressBookCategory => {
-		const { runtimeMessages } = installBrowserMock()
+		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
 		const modules = await loadModules()
 		const address = 42n
 		await modules.updateUserAddressBookEntries(() => [{ type: 'contact', address, name: 'Removed account', chainId: 1n, entrySource: 'User', useAsActiveAddress: true }])
@@ -370,9 +371,11 @@ describe('UI mutation completion', () => {
 		const socket = { tabId: 1, connectionName: 0n }
 		const connection = { port: createPort(1).port, socket, websiteOrigin: 'blocked-removal.test', approved: true, wantsToConnect: true }
 		const connections: WebsiteTabConnections = new Map([[1, { connections: { [modules.websiteSocketToString(socket)]: connection } }]])
-		Object.defineProperty(browser.declarativeNetRequest, 'getDynamicRules', { configurable: true, value: async () => { throw new Error('Cannot reconcile removed account access') } })
+		// The existing rule remains enforced if its replacement fails; the icon queries actual applied rules.
+		Object.defineProperty(browser.declarativeNetRequest, 'getDynamicRules', { configurable: true, value: async () => [{ id: 1, action: { type: 'block' }, condition: { initiatorDomains: ['blocked-removal.test'], domainType: 'thirdParty' } }] })
+		Object.defineProperty(browser.declarativeNetRequest, 'updateDynamicRules', { configurable: true, value: async () => { throw new Error('Cannot reconcile removed account access') } })
 		const { ethereum, tokenPriceService } = createEthereumWithGetBlockCounter({ count: 0 })
-		await modules.removeAddressBookEntry(createTestSimulationServicesOwner({ ethereum, tokenPriceService }), connections, {
+		await modules.removeAddressBookEntry(createTestSimulationServicesOwner({ ethereum, tokenPriceService }), connections, () => scheduleAddressBookChangePublication(ethereum.getRpcEntry()), {
 			method: 'popup_removeAddressBookEntry', data: { address, addressBookCategory, chainId: 1n },
 		})
 		assert.deepEqual(await modules.getUserAddressBookEntries(), [])
@@ -384,7 +387,7 @@ describe('UI mutation completion', () => {
 	})
 
 	test('address-book save reports permission reconciliation failures before acknowledgement', async () => {
-		const { runtimeMessages } = installBrowserMock()
+		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
 		const modules = await loadModules()
 		const { addOrModifyAddressBookEntry } = await import('../../app/ts/background/popupMessageHandlers.js')
 		await modules.changeSimulationMode({ simulationMode: true, activeSimulationAddress: 42n })
@@ -392,9 +395,9 @@ describe('UI mutation completion', () => {
 		const connection = { port: createPort(1).port, socket, websiteOrigin: 'https://blocked.invalid', approved: true, wantsToConnect: true }
 		const connections: WebsiteTabConnections = new Map([[1, { connections: { [modules.websiteSocketToString(socket)]: connection } }]])
 		await modules.updateWebsiteAccess(() => [{ website: { websiteOrigin: 'https://blocked.invalid' }, access: true, declarativeNetRequestBlockMode: 'block-all' }])
-		Object.defineProperty(browser.declarativeNetRequest, 'getDynamicRules', { configurable: true, value: async () => { throw new Error('Cannot reconcile request blocking rules') } })
+		Object.defineProperty(browser.declarativeNetRequest, 'updateDynamicRules', { configurable: true, value: async () => { throw new Error('Cannot reconcile request blocking rules') } })
 		const { ethereum, tokenPriceService } = createEthereumWithGetBlockCounter({ count: 0 })
-		const reply = await addOrModifyAddressBookEntry(createTestSimulationServicesOwner({ ethereum, tokenPriceService }), connections, {
+		const reply = await addOrModifyAddressBookEntry(createTestSimulationServicesOwner({ ethereum, tokenPriceService }), connections, () => scheduleAddressBookChangePublication(ethereum.getRpcEntry()), {
 			method: 'popup_addOrModifyAddressBookEntry', data: { type: 'contact', address: 42n, name: 'Saved account', entrySource: 'User', useAsActiveAddress: true, askForAddressAccess: true },
 		})
 		assert.equal(reply.ok, false)
@@ -407,12 +410,12 @@ describe('UI mutation completion', () => {
 	})
 
 	test.each([false, true])('access UI failure is awaited and reported only by the synchronous API (deferred=%s)', async deferred => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		const modules = await loadModules()
 		const { reconcileWebsiteApprovalAccesses, startWebsiteAccessUiUpdateInBackground, updateWebsiteApprovalAccesses } = await import('../../app/ts/background/accessManagement.js')
 		const { ethereum, tokenPriceService } = createEthereumWithGetBlockCounter({ count: 0 })
 		const owner = createTestSimulationServicesOwner({ ethereum, tokenPriceService })
-		const settings = await modules.getSettings()
+		const settings = await modules.requireSettingsWithReadableNetwork()
 		let reconciliationCompleted = false
 		const connections: WebsiteTabConnections = Object.assign(new Map(), {
 			lifecycle: { accessReconciled: () => { reconciliationCompleted = true } },
@@ -435,7 +438,7 @@ describe('UI mutation completion', () => {
 	})
 
 	test('reports follow-up failures after a local command has completed', async () => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		const modules = await loadModules()
 		const { backgroundTaskSupervisor } = await import('../../app/ts/background/backgroundTasks.js')
 		const release = createDeferredSignal()
@@ -452,7 +455,7 @@ describe('UI mutation completion', () => {
 	})
 
 	test.each([false, true])('superseded visualization errors are reported or propagated (throw=%s)', async throwOnUnexpectedError => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		const modules = await loadModules()
 		const { captureSimulationSnapshot } = await import('../../app/ts/background/simulationUpdating.js')
 		const { updatePopupVisualisationState, publishPendingPopupVisualisation } = await import('../../app/ts/background/popupVisualisationUpdater.js')
@@ -474,13 +477,13 @@ describe('UI mutation completion', () => {
 		const outcome = await refresh
 		if (throwOnUnexpectedError) assert.equal(outcome, error)
 		else assert.equal((await modules.getLatestUnexpectedError())?.data.message, error.message)
-		const stored = await modules.getPopupVisualisationState()
+		const stored = await modules.getPopupVisualisationForDisplay()
 		assert.equal(stored.simulationResultState, 'invalid')
 		assert.equal(stored.simulationUpdatingState, 'updating')
 	})
 
 	test('metadata refresh preserves gas edits made while visualization is pending', async () => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		const { browserStorageLocalSet2 } = await import('../../app/ts/utils/storageUtils.js')
 		const modules = await loadModules()
 		const { setGasLimitForTransaction } = await import('../../app/ts/background/windows/confirmTransaction.js')
@@ -509,7 +512,7 @@ describe('UI mutation completion', () => {
 	})
 
 	test('gas edits invalidate approval until matching simulation results arrive', async () => {
-		installBrowserMock()
+		installLegacyBackgroundBrowserMock()
 		const { browserStorageLocalSet2 } = await import('../../app/ts/utils/storageUtils.js')
 		const modules = await loadModules()
 		const { setGasLimitForTransaction, resolvePendingTransactionOrMessage } = await import('../../app/ts/background/windows/confirmTransaction.js')

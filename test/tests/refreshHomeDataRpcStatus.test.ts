@@ -1,8 +1,7 @@
 import { createTestSimulationServicesOwner } from './backgroundEthAccountsTestHarness.js'
 import * as assert from 'assert'
 import { describe, test } from 'bun:test'
-import { createSafeTx } from '../../app/ts/safe/safeCore.js'
-import { alwaysLive } from '../../app/ts/simulation/services/clientLiveness.js'
+import { createGnosisSafeTx } from '../../app/ts/gnosisSafe/gnosisSafeCore.js'
 
 type RuntimeMessage = {
 	method?: string
@@ -207,7 +206,7 @@ describe('refreshHomeData', () => {
 			async jsonRpcRequest() {
 				return await new Promise<never>(() => undefined)
 			},
-		}, async () => undefined, async () => undefined, rpcNetwork, alwaysLive)
+		}, async () => undefined, async () => undefined, rpcNetwork)
 		const tokenPriceService = new TokenPriceService(ethereum, 0)
 
 		try {
@@ -301,7 +300,7 @@ describe('refreshHomeData', () => {
 			async jsonRpcRequest() {
 				return await new Promise<never>(() => undefined)
 			},
-		}, async () => undefined, async () => undefined, rpcNetwork, alwaysLive)
+		}, async () => undefined, async () => undefined, rpcNetwork)
 		const tokenPriceService = new TokenPriceService(ethereum, 0)
 
 		try {
@@ -365,7 +364,7 @@ describe('refreshHomeData', () => {
 			async jsonRpcRequest() {
 				return await new Promise<never>(() => undefined)
 			},
-		}, async () => undefined, async () => undefined, rpcNetwork, alwaysLive)
+		}, async () => undefined, async () => undefined, rpcNetwork)
 		const socket = { tabId: 1, connectionName: 0n }
 		const { port } = createPort(socket.tabId)
 		const websiteTabConnections = new Map([[socket.tabId, {
@@ -436,7 +435,7 @@ describe('refreshHomeData', () => {
 				baseNonce: 0n,
 				threshold: 1n,
 				transactions: [{
-					safeTx: createSafeTx(rpcNetwork.chainId, defaultAddress.address, {
+					safeTx: createGnosisSafeTx(rpcNetwork.chainId, defaultAddress.address, {
 						to: defaultAddress.address,
 						value: 0n,
 						input: new Uint8Array(),
@@ -488,7 +487,7 @@ describe('refreshHomeData', () => {
 			async jsonRpcRequest() {
 				return await new Promise<never>(() => undefined)
 			},
-		}, async () => undefined, async () => undefined, rpcNetwork, alwaysLive)
+		}, async () => undefined, async () => undefined, rpcNetwork)
 		try {
 			await requestNewHomeData(ethereum, websiteTabConnections, false, false, undefined, 9)
 		} finally {
@@ -572,7 +571,7 @@ describe('refreshHomeData', () => {
 			async jsonRpcRequest() {
 				return await new Promise<never>(() => undefined)
 			},
-		}, async () => undefined, async () => undefined, rpcNetwork, alwaysLive)
+		}, async () => undefined, async () => undefined, rpcNetwork)
 		try {
 			await requestNewHomeData(ethereum, new Map(), false, false, undefined, 12)
 		} finally {
@@ -627,7 +626,7 @@ describe('refreshHomeData', () => {
 		const signingSafe = 0x5656565656565656565656565656565656565656n
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Remembered Safe',
+			name: 'Remembered Gnosis Safe',
 			address: signingSafe,
 			chainId: rpcNetwork.chainId,
 			entrySource: 'User',
@@ -676,7 +675,7 @@ describe('refreshHomeData', () => {
 			async jsonRpcRequest() {
 				return await new Promise<never>(() => undefined)
 			},
-		}, async () => undefined, async () => undefined, rpcNetwork, alwaysLive)
+		}, async () => undefined, async () => undefined, rpcNetwork)
 
 		try {
 			await requestNewHomeData(ethereum, websiteTabConnections, false, false, undefined, 1)
@@ -740,7 +739,7 @@ describe('refreshHomeData', () => {
 			async jsonRpcRequest() {
 				return await new Promise<never>(() => undefined)
 			},
-		}, async () => undefined, async () => undefined, rpcNetwork, alwaysLive)
+		}, async () => undefined, async () => undefined, rpcNetwork)
 		const tokenPriceService = new TokenPriceService(ethereum, 0)
 
 		try {
@@ -797,7 +796,7 @@ describe('refreshHomeData', () => {
 			async jsonRpcRequest() {
 				return await new Promise<never>(() => undefined)
 			},
-		}, async () => undefined, async () => undefined, rpcNetwork, alwaysLive)
+		}, async () => undefined, async () => undefined, rpcNetwork)
 		const tokenPriceService = new TokenPriceService(ethereum, 0)
 		const socket = { tabId: 1, connectionName: 0n }
 		const { messages, port } = createPort(socket.tabId)

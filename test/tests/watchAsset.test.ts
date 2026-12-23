@@ -1,11 +1,10 @@
 import { describe, expect, test } from 'bun:test'
 import { type EthereumJsonRpcRequest as EthereumJsonRpcRequestType, EthereumJsonRpcRequest, WalletWatchAsset } from '../../app/ts/types/JsonRpc-types.js'
 import { enqueueStoredWatchAssetRequest, handleWatchAssetRequest, MAX_PENDING_WATCH_ASSET_REQUESTS, MAX_PENDING_WATCH_ASSET_REQUESTS_PER_ORIGIN, processWatchAssetQueue, replaceAddressBookEntryWithAsset, resolveWatchAsset, resolveWatchAssetSignerReply, settlePendingWatchAssetForReplacedSigner, updateWatchAssetViewWithPendingRequest, validateWatchAssetParameters } from '../../app/ts/background/windows/watchAsset.js'
-import { getWatchAssetRpcParseFailureReply } from '../../app/ts/background/watchAssetRpc.js'
+import { getInvalidRpcParamsReply } from '../../app/ts/background/rpcParseFailureReply.js'
 import { EthereumClientService } from '../../app/ts/simulation/services/EthereumClientService.js'
 import { StoredWatchAssetRequest, type WebsiteTabConnections } from '../../app/ts/types/user-interface-types.js'
 import type { AddressBookEntries } from '../../app/ts/types/addressBookTypes.js'
-import { alwaysLive } from '../../app/ts/simulation/services/clientLiveness.js'
 
 const tokenAddress = '0x1111111111111111111111111111111111111111'
 const rpcEntry = {
@@ -25,7 +24,7 @@ class UnusedRequestHandler {
 	public readonly getChainId = async () => 1n
 }
 
-const ethereum = new EthereumClientService(new UnusedRequestHandler(), async () => undefined, async () => undefined, rpcEntry, alwaysLive)
+const ethereum = new EthereumClientService(new UnusedRequestHandler(), async () => undefined, async () => undefined, rpcEntry)
 const websiteTabConnections: WebsiteTabConnections = new Map()
 const website = { websiteOrigin: 'https://dapp.example', title: 'Dapp', icon: undefined }
 const interceptedRequest = {
@@ -116,15 +115,14 @@ describe('wallet_watchAsset', () => {
 		expect(() => WalletWatchAsset.parse({ method: 'wallet_watchAsset', params: [{ type: 'ERC1046', options: { address: tokenAddress } }] })).not.toThrow()
 	})
 
-	test('provides feature-owned replies for malformed watch-asset requests', () => {
+	test('provides stable replies for malformed watch-asset requests', () => {
 		const malformedRequest = { ...interceptedRequest, params: [{ type: 'ERC721', options: { address: tokenAddress } }] }
 		expect(EthereumJsonRpcRequest.safeParse(malformedRequest).success).toBeFalse()
-		expect(getWatchAssetRpcParseFailureReply(malformedRequest)).toEqual({
+		expect(getInvalidRpcParamsReply(malformedRequest)).toEqual({
 			type: 'result',
 			method: 'wallet_watchAsset',
 			error: { code: -32602, message: 'Invalid wallet_watchAsset parameters.' },
 		})
-		expect(getWatchAssetRpcParseFailureReply({ ...interceptedRequest, method: 'unsupported_method', params: [] })).toBeUndefined()
 	})
 
 	test('requires an EIP-55 checksummed address', () => {
@@ -499,7 +497,7 @@ describe('wallet_watchAsset', () => {
 			getRequests: async () => requests,
 			updateRequests: async (update) => { requests = update(requests); return requests },
 			updateAddressBook: async (update) => { addressBook = update(addressBook) },
-			publishAddressBookChanged: async () => { addressBookPublicationCount += 1 },
+			scheduleAddressBookChanged: () => { addressBookPublicationCount += 1 },
 			publish: async () => undefined,
 			closeDialog: async (popupOrTabId) => { closedPopupId = popupOrTabId.id },
 			processQueue: async () => { processQueueCount += 1 },
@@ -522,7 +520,7 @@ describe('wallet_watchAsset', () => {
 			getRequests: async () => requests,
 			updateRequests: async (update: (stored: readonly StoredWatchAssetRequest[]) => readonly StoredWatchAssetRequest[]) => { requests = update(requests); return requests },
 			updateAddressBook: async (update: (entries: AddressBookEntries) => AddressBookEntries) => { addressBook = update(addressBook) },
-			publishAddressBookChanged: async () => undefined,
+			scheduleAddressBookChanged: () => undefined,
 			publish: async () => undefined,
 			closeDialog: async () => undefined,
 			processQueue: async () => undefined,
@@ -557,7 +555,7 @@ describe('wallet_watchAsset', () => {
 			getRequests: async () => requests,
 			updateRequests: async (update) => { requests = update(requests); return requests },
 			updateAddressBook: async (update) => { addressBook = update(addressBook) },
-			publishAddressBookChanged: async () => undefined,
+			scheduleAddressBookChanged: () => undefined,
 			publish: async () => undefined,
 			closeDialog: async () => undefined,
 			processQueue: async () => undefined,
@@ -582,7 +580,7 @@ describe('wallet_watchAsset', () => {
 			getRequests: async () => requests,
 			updateRequests: async (update) => { requests = update(requests); return requests },
 			updateAddressBook: async () => undefined,
-			publishAddressBookChanged: async () => undefined,
+			scheduleAddressBookChanged: () => undefined,
 			publish: async (request) => { published = request },
 			closeDialog: async () => { throw new Error('Dialog must remain open') },
 			processQueue: async () => { throw new Error('Queue must not advance') },
@@ -614,7 +612,7 @@ describe('wallet_watchAsset', () => {
 			getRequests: async () => requests,
 			updateRequests: async (update: (storedRequests: readonly StoredWatchAssetRequest[]) => readonly StoredWatchAssetRequest[]) => { requests = update(requests); return requests },
 			updateAddressBook: async (update: (entries: AddressBookEntries) => AddressBookEntries) => { addressBook = update(addressBook) },
-			publishAddressBookChanged: async () => undefined,
+			scheduleAddressBookChanged: () => undefined,
 			publish: async (request: StoredWatchAssetRequest) => { publishedStatuses.push(request.forwardingStatus) },
 			closeDialog: async () => { closeCount += 1 },
 			processQueue: async () => { processQueueCount += 1 },
@@ -789,7 +787,7 @@ describe('wallet_watchAsset', () => {
 			getRequests: async () => requests,
 			updateRequests: queueDependencies.updateRequests,
 			updateAddressBook: async () => { addressBookUpdateCount++ },
-			publishAddressBookChanged: async () => undefined,
+			scheduleAddressBookChanged: () => undefined,
 			publish: queueDependencies.publish,
 			closeDialog: async (popupOrTabId) => { closedPopupIds.push(popupOrTabId.id) },
 			processQueue: async () => await processWatchAssetQueue(websiteTabConnections, queueDependencies),
@@ -853,7 +851,7 @@ describe('wallet_watchAsset', () => {
 			getRequests: async () => requests,
 			updateRequests: async (update) => { requests = update(requests); return requests },
 			updateAddressBook: async (update) => { addressBook = update(addressBook) },
-			publishAddressBookChanged: async () => undefined,
+			scheduleAddressBookChanged: () => undefined,
 			publish: async () => undefined,
 			closeDialog: async () => undefined,
 			processQueue: async () => undefined,

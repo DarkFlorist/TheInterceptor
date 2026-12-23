@@ -1,3 +1,4 @@
+import { isRpcConfigurationUnavailableError } from '../utils/rpcConfigurationError.js'
 // Owns coalescing and supersession of interactive refreshes: which requests are equivalent, which is pending, and the invalidation merged across them. popupVisualisationUpdater owns execution, the publication generation guard, cancellation and stored state. See docs/popup-simulation-refresh.md.
 import { Future } from '../utils/future.js'
 import { stringifyJSONWithBigInts } from '../utils/bigint.js'
@@ -5,7 +6,7 @@ import type { SimulationServices } from '../simulation/serviceLifecycle.js'
 import type { EthereumClientService } from '../simulation/services/EthereumClientService.js'
 import type { TokenPriceService } from '../simulation/services/priceEstimator.js'
 import { backgroundTaskSupervisor } from './backgroundTasks.js'
-import { preparePopupVisualisationRefresh, type PopupVisualisationPreparationDependencies, type PopupVisualisationRefreshTarget } from './popupVisualisationUpdater.js'
+import { preparePopupVisualisationRefresh, type PopupVisualisationRefreshTarget } from './popupVisualisationUpdater.js'
 
 export type PopupSimulationRefresh = SimulationServices & { readonly invalidateOldState?: boolean }
 
@@ -89,12 +90,18 @@ export function createPopupSimulationRefresher<Target>() {
 
 const refreshQueue = createPopupSimulationRefresher<PopupVisualisationRefreshTarget>()
 
+// Background refreshes have nothing to simulate while the RPC configuration is unavailable, and repairing it queues a refresh of its own.
+const ignoreUnavailableRpcConfiguration = async <Result>(preparation: Promise<Result>) => await preparation.catch((error: unknown) => {
+	if (isRpcConfigurationUnavailableError(error)) return undefined
+	throw error
+})
+
 // A refresh prepared with services the owner has since replaced still owes the stack it was asked for: the replacement's own refresh may have read the stack before this caller's edit landed. It hands that refresh to the services installed now, without invalidating and skipping an unchanged result, so it cannot retire or republish what the replacement already published. Each hand-off targets services that were current when it was made; only another replacement during its preparation hands off again, and a refresh superseded by newer invalidation on current services ends here.
-async function handOffToInstalledServices(services: SimulationServices, { isClientCurrent = (ethereum) => ethereum.isCurrent() }: PopupVisualisationPreparationDependencies = {}): Promise<void> {
-	if (isClientCurrent(services.ethereum)) return
+async function handOffToInstalledServices(services: SimulationServices): Promise<void> {
+	if (services.ethereum.isCurrent()) return
 	const installed = services.ethereum.getInstalledServices()
 	if (installed === undefined || installed.ethereum === services.ethereum) return
-	const request = await preparePopupVisualisationRefresh(installed, false)
+	const request = await ignoreUnavailableRpcConfiguration(preparePopupVisualisationRefresh(installed, false))
 	if (request === undefined) return await handOffToInstalledServices(installed)
 	const queued = refreshQueue.toQueued(installed, request)
 	backgroundTaskSupervisor.start({ source: 'popup_simulation_refresh' }, async () => await refreshQueue.refresh(queued, false))
@@ -111,9 +118,9 @@ export async function runPopupSimulationRefresh({ invalidateOldState = false, ..
 }
 
 // Awaits only local invalidation and capture, then returns without an outcome; the refresh runs as a background task that reports its own failures. Callers that need the outcome use runPopupSimulationRefresh.
-export async function startPopupSimulationRefreshInBackground({ invalidateOldState = true, ...services }: PopupSimulationRefresh, dependencies: PopupVisualisationPreparationDependencies = {}): Promise<void> {
-	const request = await preparePopupVisualisationRefresh(services, invalidateOldState, true, dependencies)
-	if (request === undefined) return await handOffToInstalledServices(services, dependencies)
+export async function startPopupSimulationRefreshInBackground({ invalidateOldState = true, ...services }: PopupSimulationRefresh): Promise<void> {
+	const request = await ignoreUnavailableRpcConfiguration(preparePopupVisualisationRefresh(services, invalidateOldState, true))
+	if (request === undefined) return await handOffToInstalledServices(services)
 	const queued = refreshQueue.toQueued(services, request)
 	backgroundTaskSupervisor.start({ source: 'popup_simulation_refresh' }, async () => await refreshQueue.refresh(queued, invalidateOldState))
 }

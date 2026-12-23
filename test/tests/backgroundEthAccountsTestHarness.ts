@@ -5,10 +5,9 @@ import { EthereumClientService } from '../../app/ts/simulation/services/Ethereum
 import { TokenPriceService } from '../../app/ts/simulation/services/priceEstimator.js'
 import type { RpcEntry } from '../../app/ts/types/rpc.js'
 import type { PublishRpcConnectionStatus } from '../../app/ts/background/rpcSlowRequestTracking.js'
-import { createSafeTx, safeTxToTypedDataJson } from '../../app/ts/safe/safeCore.js'
+import { createGnosisSafeTx, gnosisSafeTxToTypedDataJson } from '../../app/ts/gnosisSafe/gnosisSafeCore.js'
 import { EthereumJsonRpcRequest } from '../../app/ts/types/JsonRpc-types.js'
 import { addressString } from '../../app/ts/utils/bigint.js'
-import { alwaysLive } from '../../app/ts/simulation/services/clientLiveness.js'
 
 type Listener = () => void
 type StorageGetKeys = string | string[] | Record<string, unknown> | null | undefined
@@ -20,7 +19,7 @@ type StorageHooks = {
 	// Runs after a write is applied and before it resolves, so a hook can expose the written values while withholding write completion.
 	readonly afterSet?: (items: Record<string, unknown>) => Promise<void>
 }
-export type PortMessage = { walletSwitchRequestId?: unknown, type?: unknown, method?: unknown, result?: unknown, requestId?: unknown, error?: { code?: unknown, message?: unknown } }
+export type PortMessage = { bridgeRequestSettled?: unknown, walletSwitchRequestId?: unknown, type?: unknown, method?: unknown, result?: unknown, requestId?: unknown, error?: { code?: unknown, message?: unknown } }
 export const noopPublishRpcConnectionStatus: PublishRpcConnectionStatus = async () => undefined
 
 export function createDeferredSignal() {
@@ -42,7 +41,7 @@ const requestsStorageKey = (keys: string | string[] | Record<string, unknown> | 
 	return key in keys
 }
 
-export function installBrowserMock({ deferFirstChainChangeRemoval = false, manifestVersion = 3, firstCurrentTabIdReadError }: { readonly deferFirstChainChangeRemoval?: boolean, readonly manifestVersion?: 2 | 3, readonly firstCurrentTabIdReadError?: Error } = {}) {
+export function installLegacyBackgroundBrowserMock({ deferFirstChainChangeRemoval = false, manifestVersion = 3, firstCurrentTabIdReadError }: { readonly deferFirstChainChangeRemoval?: boolean, readonly manifestVersion?: 2 | 3, readonly firstCurrentTabIdReadError?: Error } = {}) {
 	const storageListeners = new Set<(changes: Record<string, { newValue?: unknown, oldValue?: unknown }>, area: string) => void>()
 	const storageState: Record<string, unknown> = {}
 	let storageHooks: StorageHooks = {}
@@ -175,18 +174,19 @@ export function installBrowserMock({ deferFirstChainChangeRemoval = false, manif
 }
 
 export async function loadModules() {
-	const safeApps = await import('../../app/ts/background/safeAppsCompatibilityCoordinator.js')
+	const safeApps = await import('../../app/ts/background/gnosisSafeAppsCompatibilityCoordinator.js')
 	return {
 		...await import('../../app/ts/background/accessManagement.js'),
+		...await import('../../app/ts/background/requestBlocking.js'),
 		...await import('../../app/ts/background/activeSettings.js'),
 		...await import('../../app/ts/background/background.js'),
 		...await import('../../app/ts/background/backgroundUtils.js'),
 		...await import('../../app/ts/background/popupMessageHandlers.js'),
 		...safeApps,
-		initializeSafeAppsCompatibility: async (connections: WebsiteTabConnections) => {
-			const feature = safeApps.createSafeAppsCompatibilityFeature(connections)
+		initializeGnosisSafeAppsCompatibility: async (connections: WebsiteTabConnections) => {
+			const feature = safeApps.createGnosisSafeAppsCompatibilityFeature(connections)
 			Object.assign(connections, { lifecycle: feature.lifecycle })
-			return await safeApps.initializeSafeAppsCompatibility(feature)
+			return await safeApps.initializeGnosisSafeAppsCompatibility(feature)
 		},
 		...await import('../../app/ts/background/websiteLifecycle.js'),
 		...await import('../../app/ts/background/settings.js'),
@@ -265,7 +265,7 @@ export function createEthereumWithGetBlockCounter(
 			new EthereumJSONRpcRequestHandler(rpcEntry.httpsRpc),
 			async () => undefined,
 			async () => undefined,
-			rpcEntry, alwaysLive,
+			rpcEntry,
 	),
 		{
 			get(target, property, receiver) {
@@ -297,7 +297,7 @@ export function createEthereumWithGetBlockCounter(
 	}
 }
 
-export { addressString, createSafeTx, EthereumJsonRpcRequest, safeTxToTypedDataJson }
+export { addressString, createGnosisSafeTx, EthereumJsonRpcRequest, gnosisSafeTxToTypedDataJson }
 
 export function getWalletSwitchRequestId(messages: readonly PortMessage[], index = -1) {
 	const id = messages.filter(message => message.method === 'request_signer_to_wallet_switchEthereumChain').at(index)?.walletSwitchRequestId

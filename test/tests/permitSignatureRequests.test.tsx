@@ -1,4 +1,3 @@
-import { alwaysLive } from '../../app/ts/simulation/services/clientLiveness.js'
 import * as assert from 'assert'
 import { describe, test } from 'bun:test'
 import { h, render } from 'preact'
@@ -15,7 +14,8 @@ import { EthereumAddress } from '../../app/ts/types/wire-types.js'
 import { MockRequestHandler } from '../MockRequestHandler.js'
 import { Permit2SignatureTransfer, VisualizedPersonalSignRequestPermit2SignatureTransfer } from '../../app/ts/types/personal-message-definitions.js'
 import { getMessageAndDomainHash } from '../../app/ts/utils/eip712.js'
-import { clickRenderedElement, findRenderedElement, installDomMock } from './domMock.js'
+import { installDomMock } from './domMock.js'
+import { clickElement, findElement } from './domQueries.js'
 import { daiPermitMessage, eip2612UsdcPermitMessage, eip712Example, maxUint256, openSeaWithTotalOriginalConsiderationItems, permit2BatchTransferFromMessage, permit2BatchWitnessTransferFromMessage, permit2Message, permit2PermitBatchMessage, permit2Signer, permit2TransferFromMessage, permit2UniswapXWitnessTransferFromMessage, permit2WitnessTransferFromWitnessNotLastMessage, safeTx, seaportJsSeaport16Listing, uniswapUniversalRouter, uniswapXExclusiveDutchOrderReactor, usdcAddress } from './data/eip712Data.js'
 
 // Address metadata, tab state and RPC lookups read extension storage, which is empty for these requests.
@@ -78,7 +78,7 @@ function createSignedTypedDataTransaction(typedData: EIP712Message): SignedMessa
 
 // Decodes the typed data JSON string the same way an eth_signTypedData_v4 request is decoded before it is visualized.
 async function visualizeTypedData(typedData: string, rpcNetwork: RpcEntry = mainnet) {
-	const ethereum = new EthereumClientService(new MockRequestHandler(), async () => undefined, async () => undefined, rpcNetwork, alwaysLive)
+	const ethereum = new EthereumClientService(new MockRequestHandler(), async () => undefined, async () => undefined, rpcNetwork)
 	return await craftPersonalSignPopupMessage(async (address) => await identifyAddress(ethereum, undefined, address), createSignedTypedDataTransaction(EIP712Message.parse(typedData)), rpcNetwork)
 }
 
@@ -110,9 +110,9 @@ async function renderExpandedSignatureCard<Inspection>(visualizedPersonalSignReq
 				editEnsNamedHashCallBack: () => undefined,
 			}), dom.document.body)
 		})
-		const extraDetailsHeader = findRenderedElement(dom.document.body, (node) => node.tagName === 'HEADER' && node.textContent?.includes('Extra details') === true)
+		const extraDetailsHeader = findElement(dom.document.body, (node) => node.tagName === 'HEADER' && node.textContent.includes('Extra details'))
 		if (extraDetailsHeader === undefined) throw new Error('Expected the extra details card')
-		await act(async () => { await clickRenderedElement(extraDetailsHeader) })
+		await act(async () => { await clickElement(extraDetailsHeader) })
 		const inspection = inspect(dom.document.body)
 		await act(() => { render(null, dom.document.body) })
 		return inspection
@@ -368,7 +368,7 @@ describe('Permit2 signature requests', () => {
 			'contact filled in after a failed lookup': { type: 'contact', name: checksummedAddress(tokenAddress), address: tokenAddress, entrySource: 'FilledIn' },
 			'address book contact': { type: 'contact', name: 'My NFT Collection', address: tokenAddress, entrySource: 'User' },
 			'address book contract': { type: 'contract', name: 'My Vault', address: tokenAddress, entrySource: 'User' },
-			'safe': { type: 'safe', name: 'Team Safe', address: tokenAddress, chainId: 1n, entrySource: 'User', useAsActiveAddress: false },
+			'safe': { type: 'safe', name: 'Team Gnosis Safe', address: tokenAddress, chainId: 1n, entrySource: 'User', useAsActiveAddress: false },
 			'ERC721': { type: 'ERC721', name: 'Samurai', symbol: 'SAM', address: tokenAddress, entrySource: 'OnChain' },
 			'ERC1155': { type: 'ERC1155', name: 'Items', symbol: 'ITM', decimals: undefined, address: tokenAddress, entrySource: 'OnChain' },
 		}

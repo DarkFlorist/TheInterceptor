@@ -2,6 +2,7 @@ import { createDeferredValue, createPort, createTestSimulationServicesOwner } fr
 import { withSilencedConsole } from './consoleSilence.js'
 import * as assert from 'assert'
 import { beforeEach, describe, test } from 'bun:test'
+import { popupAuthorizedSnapshotMessageHandler, popupSnapshotMessageHandler } from '../../app/ts/background/popupMessageHandlerRegistry.js'
 import type { PopupMessageDispatcherContext } from '../../app/ts/background/popupMessageDispatcher.js'
 import type { Settings } from '../../app/ts/types/interceptor-messages.js'
 import { WebsiteAccessArray } from '../../app/ts/types/websiteAccessTypes.js'
@@ -162,13 +163,28 @@ const disabledWebsiteAccess: Settings['websiteAccess'][number] = {
 	declarativeNetRequestBlockMode: 'disabled',
 }
 
+const isPopupMessage = (message: unknown, method: string) => {
+	const parsed = MessageToPopup.safeParse(message)
+	return parsed.success && parsed.value.method === method
+}
+
+async function waitForPopupMessage(method: string) {
+	const deadline = Date.now() + 2_000
+	while (!sentMessages.some((message) => isPopupMessage(message, method))) {
+		if (Date.now() > deadline) throw new Error(`Timed out waiting for ${ method }`)
+		await new Promise((resolve) => setTimeout(resolve, 0))
+	}
+}
+
+// Address-book saves reply before their broadcast and the background re-label that follows it, so each such test waits for the re-label notification; otherwise it would arrive during a later test that counts messages.
+const waitForAddressBookChangeToSettle = async () => await waitForPopupMessage('popup_simulationsRelabelled')
+
 function createDispatcherContext(resetSimulationState: () => Promise<void>): PopupMessageDispatcherContext {
 	const ethereum = createSimulationServicesOwner(settings.activeRpcNetwork, async () => undefined, async () => undefined, async () => undefined, async (error) => { throw error }).getCurrent().ethereum
 	const tokenPriceService = new TokenPriceServiceConstructor(ethereum, 60000)
 	return {
 		websiteTabConnections: new Map(),
 		simulationServicesOwner: createTestSimulationServicesOwner({ ethereum, tokenPriceService }, () => ({ ethereum, tokenPriceService })),
-		settings,
 		publishRpcConnectionStatus: async () => undefined,
 		simulationAbortController: new AbortController(),
 		confirmTransactionAbortController: new AbortController(),
@@ -199,6 +215,37 @@ beforeEach(() => {
 })
 
 describe('popup message dispatcher seams', () => {
+	test('only restricted snapshot handlers receive explicit caller identity', async () => {
+		const context = createDispatcherContext(async () => undefined)
+		const services = context.simulationServicesOwner.getCurrent()
+		const assertSnapshot = (snapshot: object) => {
+			assert.equal('callerIdentity' in snapshot, false)
+			assert.equal('simulationServicesOwner' in snapshot, false)
+			assert.equal('resetSimulationState' in snapshot, false)
+			assert.equal(Reflect.get(snapshot, 'services'), services)
+		}
+		const ordinary = popupSnapshotMessageHandler('popup_requestLatestUnexpectedError', async (snapshot) => assertSnapshot(snapshot))
+		await ordinary(context, { method: 'popup_requestLatestUnexpectedError' }, 'authenticated-page')
+		let receivedIdentity: string | undefined
+		const restricted = popupAuthorizedSnapshotMessageHandler('popup_importSimulationStack', async (snapshot, _request, callerIdentity) => {
+			assertSnapshot(snapshot)
+			receivedIdentity = callerIdentity
+		})
+		const request = {
+			method: 'popup_importSimulationStack',
+			data: {
+				name: 'Interceptor Simulation Export', version: '1.0.0',
+				eth_simulateV1: { method: 'eth_simulateV1', params: [{ blockStateCalls: [], traceTransfers: true, validation: true }, 'latest'] },
+				interceptorSimulateStack: { operations: [] },
+			},
+		} as const
+		await restricted(context, request, 'authenticated-page')
+		assert.equal(receivedIdentity, 'authenticated-page')
+		await restricted(context, request)
+		assert.equal(receivedIdentity, undefined)
+		await assert.rejects(restricted(context, { method: 'popup_requestLatestUnexpectedError' }, 'authenticated-page'), /received popup_requestLatestUnexpectedError/u)
+	})
+
 	test('refreshes manifest v3 content script exclusions after removing a disabled website', async () => {
 		storageState.websiteAccess = [disabledWebsiteAccess]
 
@@ -353,6 +400,7 @@ describe('popup message dispatcher seams', () => {
 			ok: true,
 		})
 		assert.equal(dynamicRuleUpdates.length, 1)
+		await waitForAddressBookChangeToSettle()
 	})
 
 	test('broadcasts address-book saves for metadata consumers to refresh themselves', async () => {
@@ -360,17 +408,15 @@ describe('popup message dispatcher seams', () => {
 			method: 'popup_addOrModifyAddressBookEntry',
 			data: {
 				type: 'contact',
-				name: 'Updated Safe participant',
+				name: 'Updated Gnosis Safe participant',
 				address: 1n,
 				entrySource: 'User',
 			},
 		})
 
 		assert.deepEqual(result, { type: 'AddOrModifyAddressBookEntryReply', ok: true })
-		assert.equal(sentMessages.some((message) => {
-			const parsed = MessageToPopup.safeParse(message)
-			return parsed.success && parsed.value.method === 'popup_addressBookEntriesChanged'
-		}), true)
+		await waitForAddressBookChangeToSettle()
+		assert.equal(sentMessages.some((message) => isPopupMessage(message, 'popup_addressBookEntriesChanged')), true)
 	})
 
 	test('returns a successful save reply without waiting for address-book refresh listeners', async () => {
@@ -387,16 +433,14 @@ describe('popup message dispatcher seams', () => {
 			},
 		})
 
-		while (!sentMessages.some((message) => {
-			const parsed = MessageToPopup.safeParse(message)
-			return parsed.success && parsed.value.method === 'popup_addressBookEntriesChanged'
-		})) await Promise.resolve()
+		await waitForPopupMessage('popup_addressBookEntriesChanged')
 		const result = await Promise.race([
 			dispatch,
 			new Promise<'save reply timeout'>((resolve) => { setTimeout(() => resolve('save reply timeout'), 50) }),
 		])
 		releaseBroadcast?.()
 		await dispatch
+		await waitForAddressBookChangeToSettle()
 
 		assert.deepEqual(result, { type: 'AddOrModifyAddressBookEntryReply', ok: true })
 	})
@@ -431,7 +475,7 @@ describe('popup message dispatcher seams', () => {
 		})
 	})
 
-	test('routes Safe contract state through its dedicated protocol', async () => {
+	test('routes Gnosis Safe contract state through its dedicated protocol', async () => {
 		const context = createDispatcherContext(async () => undefined)
 		assert.deepEqual(await dispatchPopupMessage(context, {
 			method: 'popup_requestSafeContractState',
@@ -505,8 +549,10 @@ describe('popup message dispatcher seams', () => {
 			{ method: 'popup_import_settings', data: { fileContents: importedSettings } },
 		)
 
-		const messages = getPopupMessages().filter((message) => message.method === 'popup_initiate_export_settings_reply' || message.method === 'popup_settingsUpdated')
-		assert.equal(messages.length, 2)
+		await waitForAddressBookChangeToSettle()
+		const publications = getPopupMessages()
+		assert.deepEqual(publications.filter((message) => message.method === 'popup_addressBookEntriesChanged' || message.method === 'popup_simulationsRelabelled').map((message) => message.method), ['popup_addressBookEntriesChanged', 'popup_simulationsRelabelled'])
+		const messages = publications.filter((message) => message.method === 'popup_initiate_export_settings_reply' || message.method === 'popup_settingsUpdated')
 		const importSuccess = messages[0]
 		assert.equal(importSuccess?.method, 'popup_initiate_export_settings_reply')
 		if (importSuccess?.method !== 'popup_initiate_export_settings_reply') throw new Error('Expected successful import broadcast.')
@@ -808,7 +854,10 @@ describe('settings import installs the imported network', () => {
 					assert.equal(finished, false)
 				} finally { browser.storage.local.set = originalSet; release.resolve(undefined) }
 				await Promise.all([importing, changing])
-				assert.equal(context.simulationServicesOwner.getCurrent().ethereum.getRpcEntry().httpsRpc, entryPoint === 'direct list' ? importedSepoliaNetwork.httpsRpc : nextNetwork.httpsRpc)
+				// A direct list edit preserves the imported custom selection when it was not a member of the pre-import managed list. Explicit RPC selections install the new endpoint.
+				const expectedEndpoint = entryPoint === 'direct list' ? importedSepoliaNetwork.httpsRpc : nextNetwork.httpsRpc
+				assert.equal(context.simulationServicesOwner.getCurrent().ethereum.getRpcEntry().httpsRpc, expectedEndpoint)
+				assert.equal((await (await import('../../app/ts/background/settings.js')).requireSettingsWithReadableNetwork()).activeRpcNetwork.httpsRpc, expectedEndpoint)
 			}
 		})
 	}
@@ -822,24 +871,25 @@ describe('settings import installs the imported network', () => {
 	})
 
 	for (const selection of ['custom', 'same endpoint', 'signer-only'] as const) test(`unrelated list edits preserve an imported ${ selection } selection and its installed services`, async () => {
-		const { getRpcList, setRpcList } = await import('../../app/ts/background/storageVariables.js')
-		const { getSettings } = await import('../../app/ts/background/settings.js')
+		const { getRpcList } = await import('../../app/ts/background/rpcListStorage.js')
+		const { setRpcListAndNotifyPages } = await import('../../app/ts/background/rpcList.js')
+		const { requireSettingsWithReadableNetwork } = await import('../../app/ts/background/settings.js')
 		const context = createDispatcherContextWithInstalledServices()
 		const configured = settings.activeRpcNetwork
 		if (configured.httpsRpc === undefined) throw new Error('Expected a configured RPC')
-		await setRpcList([configured])
+		await setRpcListAndNotifyPages([configured])
 		const importedNetwork = selection === 'signer-only'
 			? { name: 'Independent signer-only selection', chainId: '0x1', currencyName: 'Ether?', currencyTicker: 'ETH?', primary: false, minimized: true }
 			: { ...importedSepoliaNetwork, name: 'Independent imported selection', chainId: '0x1', httpsRpc: selection === 'same endpoint' ? configured.httpsRpc : 'https://imported.example' }
 		await dispatchPopupMessage(context, { method: 'popup_import_settings', data: { fileContents: buildImportFile(importedNetwork) } })
-		const active = (await getSettings()).activeRpcNetwork
+		const active = (await requireSettingsWithReadableNetwork()).activeRpcNetwork
 		const installed = context.simulationServicesOwner.getCurrent()
 		const extra = { ...configured, name: 'Unrelated added entry', httpsRpc: 'https://added.example' }
 		for (const entries of [[configured, extra], [{ ...configured, name: 'Edited entry' }, extra], [extra]]) {
 			const refreshCount = getPopupMessages().filter(message => message.method === 'popup_isSimulationVisualizerOpen').length
 			assert.deepEqual(await dispatchPopupMessage(context, { method: 'popup_set_rpc_list', data: entries }), { type: 'PopupSettingsChangeReply', ok: true })
 			assert.deepEqual(await getRpcList(), entries)
-			assert.deepEqual((await getSettings()).activeRpcNetwork, active)
+			assert.deepEqual((await requireSettingsWithReadableNetwork()).activeRpcNetwork, active)
 			assert.equal(context.simulationServicesOwner.getCurrent(), installed)
 			assert.equal(getPopupMessages().filter(message => message.method === 'popup_isSimulationVisualizerOpen').length, refreshCount)
 		}

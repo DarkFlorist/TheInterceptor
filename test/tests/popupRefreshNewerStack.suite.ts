@@ -3,7 +3,7 @@ import * as assert from 'assert'
 import { test } from 'bun:test'
 import { createAcceptConfirmation, pendingTransaction, withSimulatedTransactionResult, browserMock, fakeRequestHandler, fakeRpcNetwork, modules, uniqueRequestIdentifier } from './confirmTransactionTestHarness.js'
 import { updatePopupVisualisationIfNeeded, updatePopupVisualisationState } from '../../app/ts/background/popupVisualisationUpdater.js'
-import { getPopupVisualisationState, setPopupVisualisationState } from '../../app/ts/background/storageVariables.js'
+import { getPopupVisualisationForDisplay, setStoredPopupVisualisationState } from '../../app/ts/background/storageVariables.js'
 import { CompleteVisualizedSimulation, createPassthroughCompleteVisualizedSimulation, toResolvedSimulationState } from '../../app/ts/types/visualizer-types.js'
 import { Future } from '../../app/ts/utils/future.js'
 import { buildSimulationInput, captureSimulationSnapshot } from '../../app/ts/background/simulationUpdating.js'
@@ -11,7 +11,6 @@ import type { RpcNetwork } from '../../app/ts/types/rpc.js'
 import { createSimulationServicesOwnerForServices, type SimulationServices, type SimulationServicesOwner } from '../../app/ts/simulation/serviceLifecycle.js'
 import { runPopupSimulationRefresh } from '../../app/ts/background/popupSimulationRefreshQueue.js'
 import { waitForBackgroundTasks } from './backgroundTasksTestHarness.js'
-import { alwaysLive } from '../../app/ts/simulation/services/clientLiveness.js'
 
 // These races append an accepted transaction, so provide a successful reviewed result rather than the shared fixture's empty visualisation.
 async function createAcceptForRefreshRace() {
@@ -28,7 +27,7 @@ const olderRefreshEntryPoints = [
 for (const entryPoint of olderRefreshEntryPoints) test(`${ entryPoint.name } held in its unchanged-input check does not replace the refresh for a newer stack`, async () => {
 	await modules.browserStorageLocalSet({ simulationMode: true, activeRpcNetwork: fakeRpcNetwork })
 	// A finished visualisation for another block, so the older refresh's unchanged-input check reads the block number and then decides to refresh.
-	await setPopupVisualisationState({
+	await setStoredPopupVisualisationState({
 		...createPassthroughCompleteVisualizedSimulation(7, 'done'),
 		simulationState: toResolvedSimulationState({
 			success: true,
@@ -55,7 +54,7 @@ for (const entryPoint of olderRefreshEntryPoints) test(`${ entryPoint.name } hel
 			}
 			return await fakeRequestHandler.jsonRpcRequest(rpcRequest)
 		},
-	}, async () => undefined, async () => undefined, fakeRpcNetwork, alwaysLive)
+	}, async () => undefined, async () => undefined, fakeRpcNetwork)
 	const tokenPriceService = new modules.TokenPriceService(ethereum, 60_000)
 
 	const originalSendMessage = browser.runtime.sendMessage
@@ -81,7 +80,7 @@ for (const entryPoint of olderRefreshEntryPoints) test(`${ entryPoint.name } hel
 		browser.runtime.sendMessage = originalSendMessage
 	}
 
-	const stored = await getPopupVisualisationState()
+	const stored = await getPopupVisualisationForDisplay()
 	assert.equal(stored.simulationUpdatingState, 'done')
 	assert.equal(stored.simulationResultState, 'done')
 	if (stored.simulationState.kind !== 'simulated') throw new Error('Expected a simulated visualisation')
@@ -93,11 +92,11 @@ for (const entryPoint of olderRefreshEntryPoints) test(`${ entryPoint.name } hel
 
 test('a refresh skipped as unchanged does not stop an earlier refresh from finishing an updating visualisation', async () => {
 	await modules.browserStorageLocalSet({ simulationMode: true, activeRpcNetwork: fakeRpcNetwork })
-	const ethereum = new modules.EthereumClientService(fakeRequestHandler, async () => undefined, async () => undefined, fakeRpcNetwork, alwaysLive)
+	const ethereum = new modules.EthereumClientService(fakeRequestHandler, async () => undefined, async () => undefined, fakeRpcNetwork)
 	const tokenPriceService = new modules.TokenPriceService(ethereum, 60_000)
 	// An updating visualisation for the current input, as a refresh whose RPC fetch failed leaves it: a skipIfUnchanged refresh finds it unchanged.
 	const currentSnapshot = await captureSimulationSnapshot()
-	await setPopupVisualisationState({
+	await setStoredPopupVisualisationState({
 		...createPassthroughCompleteVisualizedSimulation(7, 'done', currentSnapshot.richAddresses.length),
 		simulationUpdatingState: 'updating',
 		simulationState: toResolvedSimulationState({
@@ -147,7 +146,7 @@ test('a refresh skipped as unchanged does not stop an earlier refresh from finis
 		browser.runtime.sendMessage = originalSendMessage
 	}
 
-	const stored = await getPopupVisualisationState()
+	const stored = await getPopupVisualisationForDisplay()
 	assert.equal(stored.simulationId, 8)
 	assert.equal(stored.simulationUpdatingState, 'done')
 	assert.equal(stored.simulationResultState, 'done')
@@ -260,7 +259,7 @@ async function switchToOtherEndpointWithTransaction(fixture: ReturnType<typeof c
 	} finally {
 		restoreSendMessage()
 	}
-	const otherEndpointVisualisation = await getPopupVisualisationState()
+	const otherEndpointVisualisation = await getPopupVisualisationForDisplay()
 	assert.equal(otherEndpointVisualisation.simulationUpdatingState, 'done')
 	assert.equal(otherEndpointVisualisation.simulationResultState, 'done')
 	if (otherEndpointVisualisation.simulationState.kind !== 'simulated') throw new Error('Expected a simulated visualisation')
@@ -270,7 +269,7 @@ async function switchToOtherEndpointWithTransaction(fixture: ReturnType<typeof c
 }
 
 async function assertOtherEndpointVisualisationKept(fixture: ReturnType<typeof createNetworkSwitchFixture>, otherEndpointVisualisation: CompleteVisualizedSimulation) {
-	assert.deepEqual(await getPopupVisualisationState(), otherEndpointVisualisation)
+	assert.deepEqual(await getPopupVisualisationForDisplay(), otherEndpointVisualisation)
 	assert.equal(fixture.getFirstEndpointSimulations(), 0, 'The stack was simulated with the services of the previously selected endpoint')
 	const lastPublication = browserMock.sentMessages.filter((message) => message.method === 'popup_simulation_state_changed').at(-1)
 	assert.deepEqual(lastPublication?.data, { visualizedSimulatorState: modules.serialize(CompleteVisualizedSimulation, otherEndpointVisualisation) })
@@ -278,7 +277,7 @@ async function assertOtherEndpointVisualisationKept(fixture: ReturnType<typeof c
 
 // A finished visualisation for another block, so a refresh's unchanged-input check reads the block number and then decides to refresh.
 async function storeVisualisationForAnotherBlock() {
-	await setPopupVisualisationState({
+	await setStoredPopupVisualisationState({
 		...createPassthroughCompleteVisualizedSimulation(7, 'done'),
 		simulationState: toResolvedSimulationState({
 			success: true,
@@ -377,7 +376,7 @@ async function startQueuedFirstEndpointRefreshHeldInUnchangedInputCheck(fixture:
 const getPublications = () => browserMock.sentMessages.filter((message) => message.method === 'popup_simulation_state_changed')
 
 async function assertRefreshLeftNoTrace(fixture: ReturnType<typeof createNetworkSwitchFixture>, visualisationBefore: CompleteVisualizedSimulation, publicationsBefore: number) {
-	assert.deepEqual(await getPopupVisualisationState(), visualisationBefore)
+	assert.deepEqual(await getPopupVisualisationForDisplay(), visualisationBefore)
 	assert.equal(getPublications().length, publicationsBefore, 'The refresh published after the selection changed')
 	assert.equal(fixture.getFirstEndpointSimulations(), 0, 'The stack was simulated for a selection that was no longer current')
 }
@@ -389,7 +388,7 @@ for (const selectionChange of selectionChangesWithoutFollowUp) test(`a queue ent
 	try {
 		const { refresh } = await startQueuedFirstEndpointRefreshHeldInUnchangedInputCheck(fixture)
 		await selectionChange.apply(fixture)
-		const visualisationBefore = await getPopupVisualisationState()
+		const visualisationBefore = await getPopupVisualisationForDisplay()
 		const publicationsBefore = getPublications().length
 		fixture.releaseFirstEndpointBlockNumber.resolve(undefined)
 		await refresh
@@ -406,7 +405,7 @@ for (const selectionChange of selectionChangesWithoutFollowUp) test(`execution o
 	await storeVisualisationForAnotherBlock()
 	const snapshot = await captureSimulationSnapshot()
 	await selectionChange.apply(fixture)
-	const visualisationBefore = await getPopupVisualisationState()
+	const visualisationBefore = await getPopupVisualisationForDisplay()
 	const publicationsBefore = getPublications().length
 	// The executor path a queue entry takes after passing its pre-abort check: the selection changed while it waited for the semaphore.
 	await updatePopupVisualisationState(fixture.firstEndpointServices.ethereum, fixture.firstEndpointServices.tokenPriceService, { throwOnUnexpectedError: true, snapshot })
@@ -432,7 +431,7 @@ test('a queue entry for a previously selected endpoint does not cancel the refre
 		await otherEndpointRefresh
 		await queueEntry
 		assert.equal(fixture.getOtherEndpointCancelledRequests(), 0, 'The queue entry cancelled the refresh of the selected endpoint')
-		const stored = await getPopupVisualisationState()
+		const stored = await getPopupVisualisationForDisplay()
 		assert.equal(stored.simulationUpdatingState, 'done')
 		assert.equal(stored.simulationResultState, 'done')
 		if (stored.simulationState.kind !== 'simulated') throw new Error('Expected a simulated visualisation')
@@ -453,7 +452,7 @@ test('a queue entry for a previously selected endpoint publishes nothing after a
 		// Imported once the harness has installed the extension globals that its imports require.
 		const { changeActiveAddressAndChain } = await import('../../app/ts/background/activeSettings.js')
 		await changeActiveAddressAndChain(fixture.simulationServicesOwner, new Map(), { simulationMode: false, rpcNetwork: otherEndpointNetwork })
-		const visualisationBefore = await getPopupVisualisationState()
+		const visualisationBefore = await getPopupVisualisationForDisplay()
 		const publicationsBefore = getPublications().length
 		fixture.releaseFirstEndpointBlockNumber.resolve(undefined)
 		await refresh
@@ -466,11 +465,11 @@ test('a queue entry for a previously selected endpoint publishes nothing after a
 
 test('a queue entry publishes a stack edit made after it was queued, even when the stack it was queued with is unchanged', async () => {
 	await modules.browserStorageLocalSet({ simulationMode: true, activeRpcNetwork: fakeRpcNetwork })
-	const ethereum = new modules.EthereumClientService(fakeRequestHandler, async () => undefined, async () => undefined, fakeRpcNetwork, alwaysLive)
+	const ethereum = new modules.EthereumClientService(fakeRequestHandler, async () => undefined, async () => undefined, fakeRpcNetwork)
 	const tokenPriceService = new modules.TokenPriceService(ethereum, 60_000)
 	// A finished visualisation of the stack the entry is queued with, so only an input built after the edit shows anything to do.
 	const queuedSnapshot = await captureSimulationSnapshot()
-	await setPopupVisualisationState({
+	await setStoredPopupVisualisationState({
 		...createPassthroughCompleteVisualizedSimulation(7, 'done', queuedSnapshot.richAddresses.length),
 		simulationState: toResolvedSimulationState({
 			success: true,
@@ -513,7 +512,7 @@ test('a queue entry publishes a stack edit made after it was queued, even when t
 		browser.runtime.sendMessage = originalSendMessage
 	}
 
-	const stored = await getPopupVisualisationState()
+	const stored = await getPopupVisualisationForDisplay()
 	if (stored.simulationState.kind !== 'simulated') throw new Error('Expected a simulated visualisation')
 	assert.deepEqual(stored.simulationState.value.simulationStateInput.map((block) => block.transactions.length), [1])
 })
@@ -521,16 +520,16 @@ test('a queue entry publishes a stack edit made after it was queued, even when t
 // Replacing an RPC list that held the selected entry with one whose primary entry for the chain is another endpoint reconciles the selection to that entry, and the transition installs its services.
 async function replaceRpcListWithOtherEndpointAsPrimary(fixture: ReturnType<typeof createNetworkSwitchFixture>) {
 	// Imported once the harness has installed the extension globals that their imports require.
-	const { setNewRpcList } = await import('../../app/ts/background/popupMessageHandlers.js')
-	const { getRpcList, setRpcList } = await import('../../app/ts/background/storageVariables.js')
-	if (!(await getRpcList()).some((entry) => entry.httpsRpc === fakeRpcNetwork.httpsRpc)) await setRpcList([fakeRpcNetwork])
+	const { setNewRpcList } = await import('../../app/ts/background/popupMessageHandlers/settings.js')
+	const { getRpcList } = await import('../../app/ts/background/rpcListStorage.js')
+	if (!(await getRpcList()).some((entry) => entry.httpsRpc === fakeRpcNetwork.httpsRpc)) await modules.browserStorageLocalSet({ rpcEntries: [fakeRpcNetwork] })
 	await setNewRpcList(fixture.simulationServicesOwner, new Map(), { method: 'popup_set_rpc_list', data: [{ ...otherEndpointNetwork, primary: true }] })
 }
 
 async function assertOtherEndpointPublishedTransaction() {
 	// Settings transitions start their refresh in the background.
 	await waitForBackgroundTasks()
-	const stored = await getPopupVisualisationState()
+	const stored = await getPopupVisualisationForDisplay()
 	assert.equal(stored.simulationUpdatingState, 'done')
 	assert.equal(stored.simulationResultState, 'done')
 	if (stored.simulationState.kind !== 'simulated') throw new Error('Expected a simulated visualisation')
@@ -545,8 +544,8 @@ test('a popup refresh with the services installed by replacing the RPC list simu
 	const restoreSendMessage = openVisualisationConsumer()
 	try {
 		await replaceRpcListWithOtherEndpointAsPrimary(fixture)
-		const { getSettings } = await import('../../app/ts/background/settings.js')
-		assert.equal((await getSettings()).activeRpcNetwork.httpsRpc, otherEndpointNetwork.httpsRpc)
+		const { requireSettingsWithReadableNetwork } = await import('../../app/ts/background/settings.js')
+		assert.equal((await requireSettingsWithReadableNetwork()).activeRpcNetwork.httpsRpc, otherEndpointNetwork.httpsRpc)
 		// The reset queues the refresh for the services it installed.
 		await assertOtherEndpointPublishedTransaction()
 		const services = fixture.simulationServicesOwner.getCurrent()
@@ -667,7 +666,6 @@ test('a refresh resuming from its pre-abort settings read after a reset does not
 	}
 })
 
-
 for (const replaceServices of [false, true]) test(`a refresh invalidated before ordinary signer mode publishes a terminal empty view (services replaced: ${ replaceServices })`, async () => {
 	const fixture = createNetworkSwitchFixture()
 	await acceptTransactionOnFirstEndpoint(fixture)
@@ -689,7 +687,7 @@ for (const replaceServices of [false, true]) test(`a refresh invalidated before 
 	try {
 		await updatePopupVisualisationIfNeeded(fixture.firstEndpointServices.ethereum, fixture.firstEndpointServices.tokenPriceService, { snapshot, invalidateOldState: true })
 		assert.equal(switched, true)
-		const stored = await getPopupVisualisationState()
+		const stored = await getPopupVisualisationForDisplay()
 		assert.equal(stored.simulationUpdatingState, 'done')
 		assert.equal(stored.simulationResultState, 'done')
 		assert.equal(stored.simulationState.kind, 'passthrough')
@@ -701,12 +699,11 @@ for (const replaceServices of [false, true]) test(`a refresh invalidated before 
 	}
 })
 
-
 test('a failed observer queued behind execution cannot publish after its services are replaced', async () => {
 	const fixture = createNetworkSwitchFixture({ refreshReplacements: false })
 	await acceptTransactionOnFirstEndpoint(fixture)
 	const snapshot = await captureSimulationSnapshot()
-	const before = await getPopupVisualisationState()
+	const before = await getPopupVisualisationForDisplay()
 	const publicationsBefore = getPublications().length
 	const blocked = new Future<void>()
 	const release = new Future<void>()
@@ -732,7 +729,7 @@ test('a failed observer queued behind execution cannot publish after its service
 		release.resolve(undefined)
 		await executing
 		await failure
-		assert.deepEqual(await getPopupVisualisationState(), before)
+		assert.deepEqual(await getPopupVisualisationForDisplay(), before)
 		assert.equal(getPublications().length, publicationsBefore)
 	} finally {
 		release.resolve(undefined)
@@ -741,7 +738,6 @@ test('a failed observer queued behind execution cannot publish after its service
 		fixture.releaseAll()
 	}
 })
-
 
 for (const replaceServices of [false, true]) test(`a committed transition still refreshes after a later notification fails (services replaced: ${ replaceServices })`, async () => {
 	const fixture = createNetworkSwitchFixture()
@@ -759,7 +755,7 @@ for (const replaceServices of [false, true]) test(`a committed transition still 
 		}), (error) => error === notificationError)
 		// The observer starts the refresh in the background, so the update settles before that refresh does.
 		await waitForBackgroundTasks()
-		const stored = await getPopupVisualisationState()
+		const stored = await getPopupVisualisationForDisplay()
 		assert.equal(stored.simulationUpdatingState, 'done')
 		assert.equal(stored.simulationResultState, 'done')
 		if (!replaceServices) assert.ok(fixture.getFirstEndpointSimulations() > simulationsBefore, 'The requested refresh was lost after the notification failure')
@@ -796,12 +792,12 @@ test('a stack edit that resumes after its services were replaced neither invalid
 		const { changeActiveAddressAndChain } = await import('../../app/ts/background/activeSettings.js')
 		await changeActiveAddressAndChain(fixture.simulationServicesOwner, new Map(), { simulationMode: true, rpcNetwork: otherEndpointNetwork })
 		await assertOtherEndpointPublishedTransaction()
-		const replacementResult = await getPopupVisualisationState()
+		const replacementResult = await getPopupVisualisationForDisplay()
 		const publicationsBefore = getPublications().length
 		resumeEdit.resolve(undefined)
 		await edit
 		await waitForBackgroundTasks()
-		assert.deepEqual(await getPopupVisualisationState(), replacementResult, 'The edit holding the replaced services changed the replacement result')
+		assert.deepEqual(await getPopupVisualisationForDisplay(), replacementResult, 'The edit holding the replaced services changed the replacement result')
 		assert.equal(getPublications().length, publicationsBefore, 'The edit holding the replaced services published')
 		assert.equal(fixture.getFirstEndpointSimulations(), 0, 'The stack was simulated with the replaced services')
 	} finally {
@@ -836,13 +832,13 @@ test('a stack edit held before its write while services are replaced hands its r
 		const { changeActiveAddressAndChain } = await import('../../app/ts/background/activeSettings.js')
 		await changeActiveAddressAndChain(fixture.simulationServicesOwner, new Map(), { simulationMode: true, rpcNetwork: otherEndpointNetwork })
 		await assertOtherEndpointPublishedTransaction()
-		const replacementResult = await getPopupVisualisationState()
+		const replacementResult = await getPopupVisualisationForDisplay()
 		if (replacementResult.simulationState.kind !== 'simulated') throw new Error('Expected a simulated visualisation')
 		assert.notDeepEqual(replacementResult.simulationState.value.simulationStateInput[0]?.blockTimeManipulation, editedDelay, 'The replacement refresh must have read the stack before the edit')
 		resumeEdit.resolve(undefined)
 		await edit
 		await assertOtherEndpointPublishedTransaction()
-		const handedOff = await getPopupVisualisationState()
+		const handedOff = await getPopupVisualisationForDisplay()
 		if (handedOff.simulationState.kind !== 'simulated') throw new Error('Expected a simulated visualisation')
 		assert.ok(handedOff.simulationId > replacementResult.simulationId, 'The edited stack was not simulated again')
 		assert.deepEqual(handedOff.simulationState.value.simulationStateInput[0]?.blockTimeManipulation, editedDelay)
@@ -855,7 +851,7 @@ test('a stack edit held before its write while services are replaced hands its r
 	}
 })
 
-// A background edit publishes its updating state when prepared, then its queued execution is held at the consumer probe while the selection changes to external-wallet signing without a Safe, which shows no stack and queues no refresh of its own.
+// A background edit publishes its updating state when prepared, then its queued execution is held at the consumer probe while the selection changes to external-wallet signing without a Gnosis Safe, which shows no stack and queues no refresh of its own.
 for (const newerRefreshTakesOver of [false, true]) test(`a queued background edit left behind by external-wallet signing ${ newerRefreshTakesOver ? 'leaves newer work in place' : 'finishes as a terminal empty view' }`, async () => {
 	const fixture = createNetworkSwitchFixture()
 	await acceptTransactionOnFirstEndpoint(fixture)
@@ -875,7 +871,7 @@ for (const newerRefreshTakesOver of [false, true]) test(`a queued background edi
 	try {
 		const { changePreSimulationBlockTimeManipulation } = await import('../../app/ts/background/popupMessageHandlers.js')
 		await changePreSimulationBlockTimeManipulation(fixture.firstEndpointServices.ethereum, fixture.firstEndpointServices.tokenPriceService, { method: 'popup_changePreSimulationBlockTimeManipulation', data: { blockTimeManipulation: { type: 'AddToTimestamp', deltaToAdd: 30n, deltaUnit: 'Seconds' } } })
-		const prepared = await getPopupVisualisationState()
+		const prepared = await getPopupVisualisationForDisplay()
 		assert.deepEqual([prepared.simulationUpdatingState, prepared.simulationResultState], ['updating', 'invalid'])
 		await probeHeld
 		await modules.browserStorageLocalSet({ simulationMode: false, useSignersAddressAsActiveAddress: true, activeSigningSafeAddress: undefined })
@@ -883,11 +879,11 @@ for (const newerRefreshTakesOver of [false, true]) test(`a queued background edi
 			const { publishPendingPopupVisualisation } = await import('../../app/ts/background/popupVisualisationUpdater.js')
 			await publishPendingPopupVisualisation(true)
 		}
-		const beforeRelease = await getPopupVisualisationState()
+		const beforeRelease = await getPopupVisualisationForDisplay()
 		const publicationsBeforeRelease = getPublications().length
 		releaseProbe.resolve(undefined)
 		await waitForBackgroundTasks()
-		const stored = await getPopupVisualisationState()
+		const stored = await getPopupVisualisationForDisplay()
 		if (newerRefreshTakesOver) {
 			assert.deepEqual(stored, beforeRelease, 'The edit finished an updating state that newer work owns')
 			assert.equal(getPublications().length, publicationsBeforeRelease)

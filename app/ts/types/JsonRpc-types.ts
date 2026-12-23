@@ -1,3 +1,4 @@
+import { INTERCEPTOR_DIAGNOSTIC_REQUEST } from '../../shared/ts/bridgeWireProtocol.js'
 import * as funtypes from 'funtypes'
 import { CanonicalEthereumQuantity, EthereumAccessList, EthereumAddress, EthereumBlockHeader, EthereumBlockHeaderWithTransactionHashes, EthereumBlockTag, EthereumBytes256, EthereumBytes32, EthereumData, EthereumInput, EthereumQuantity, EthereumSignatureParity, LiteralConverterParserFactory } from './wire-types.js'
 import { areEqualUint8Arrays } from '../utils/typed-arrays.js'
@@ -187,6 +188,19 @@ export const JsonRpcErrorResponse = funtypes.ReadonlyObject({
 
 export type JsonRpcResponse = funtypes.Static<typeof JsonRpcResponse>
 export const JsonRpcResponse = funtypes.Union(JsonRpcErrorResponse, JsonRpcSuccessResponse)
+
+// A provider's raw JSON-RPC response. JSON-RPC lets providers return any JSON value as error data (for example Infura's -32005 rate-limit object), so only this raw parse accepts it; EthereumJSONRpcRequestHandler keeps only string data when it turns the error into a JsonRpcErrorResponse, whose data stays a string.
+export type ProviderJsonRpcErrorResponse = funtypes.Static<typeof ProviderJsonRpcErrorResponse>
+export const ProviderJsonRpcErrorResponse = funtypes.ReadonlyObject({
+	jsonrpc: funtypes.Literal('2.0'),
+	id: funtypes.Union(funtypes.String, funtypes.Number),
+	error: funtypes.Intersect(
+		funtypes.ReadonlyObject({ code: funtypes.Number, message: funtypes.String }),
+		funtypes.Partial({ data: funtypes.Unknown }),
+	),
+}).asReadonly()
+
+export const ProviderJsonRpcResponse = funtypes.Union(ProviderJsonRpcErrorResponse, JsonRpcSuccessResponse)
 
 export type TransactionByHashParams = funtypes.Static<typeof TransactionByHashParams>
 export const TransactionByHashParams = funtypes.ReadonlyObject({
@@ -484,7 +498,7 @@ export const GetFilterLogs = funtypes.ReadonlyObject({
 
 export type InterceptorError = funtypes.Static<typeof InterceptorError>
 export const InterceptorError = funtypes.ReadonlyObject({
-	method: funtypes.Literal('InterceptorError'),
+	method: funtypes.Literal(INTERCEPTOR_DIAGNOSTIC_REQUEST.method),
 	params: funtypes.ReadonlyTuple(funtypes.String),
 })
 
@@ -534,11 +548,17 @@ export const EthereumJsonRpcRequest = funtypes.Union(
 	InterceptorError,
 )
 
-// Methods accepted by the provider. This mirrors EthereumJsonRpcRequest, plus methods handled before normal RPC dispatch such as wallet_revokePermissions.
-export type SupportedEthereumJsonRpcRequestMethods = funtypes.Static<typeof SupportedEthereumJsonRpcRequestMethods>
-export const SupportedEthereumJsonRpcRequestMethods = funtypes.ReadonlyObject({
-	method: funtypes.Union(WalletRevokePermissions.fields.method, EthereumJsonRpcRequest.alternatives[0].fields.method, ...EthereumJsonRpcRequest.alternatives.map(x => x.fields.method)),
-})
+// Use the union's public members so dispatch and validation share one method list.
+type EthereumJsonRpcRequestCodec = typeof EthereumJsonRpcRequest.alternatives[number]
+const requestCodecsByMethod = new Map<string, EthereumJsonRpcRequestCodec>()
+for (const codec of EthereumJsonRpcRequest.alternatives) {
+	const method = codec.fields.method
+	const names = method.tag === 'literal' ? [method.value] : method.alternatives.map((item) => item.value)
+	for (const name of names) requestCodecsByMethod.set(name, codec)
+}
+
+// Parsing one member avoids producing failures for every unrelated RPC method.
+export const findEthereumJsonRpcRequestCodec = (method: string) => requestCodecsByMethod.get(method)
 
 export type OriginalSendRequestParameters = funtypes.Static<typeof OriginalSendRequestParameters>
 export const OriginalSendRequestParameters = funtypes.Union(SendTransactionParams, SendRawTransactionParams)

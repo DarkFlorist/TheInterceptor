@@ -1,6 +1,6 @@
 import type { SimulationServicesUpdateObserver } from '../simulation/serviceLifecycle.js'
 import { selectionShowsStack } from '../utils/simulationSelection.js'
-import { getSettings } from './settings.js'
+import { requireSettingsWithReadableNetwork } from './settings.js'
 import { publishFailedPopupVisualisation } from './popupVisualisationUpdater.js'
 import { startPopupSimulationRefreshInBackground } from './popupSimulationRefreshQueue.js'
 
@@ -13,5 +13,5 @@ export const refreshAfterSimulationServicesUpdate: SimulationServicesUpdateObser
 		return
 	}
 	// Settings transitions do not wait for RPC work; the background refresh publishes its updating state before this returns, and its preparation steps aside if the services were replaced meanwhile.
-	if (selectionShowsStack(await getSettings())) await startPopupSimulationRefreshInBackground(services)
+	if (selectionShowsStack(await requireSettingsWithReadableNetwork())) await startPopupSimulationRefreshInBackground(services)
 }
