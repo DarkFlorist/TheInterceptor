@@ -121,6 +121,26 @@
 	width: 100%;
 	gap: 0.45ch;
 }
+
+/* Gas fee, creation time and simulation time below a transaction card. A long gas label (Gnosis Safe gas reimbursement) would squeeze fixed grid columns into ellipses, so the pieces wrap onto further rows instead. */
+.transaction-card-footer {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	column-gap: 1ch;
+	margin-top: 10px;
+}
+
+/* The gas fee label wraps onto a second line in narrow cards instead of truncating, while the amount and currency symbol beside it keep their full width. */
+.log-cell.gas-fee-label {
+	white-space: normal;
+}
+
+.log-cell.gas-fee-value {
+	flex-shrink: 0;
+}
+
 .nontoken-log-table {
 	display: grid;
 	grid-template-columns: auto auto auto;
@@ -651,7 +671,7 @@
 	border-color: white;
 }
 
-.safe-outcome-panel {
+.gnosis-safe-outcome-panel {
 	overflow: hidden;
 	margin-top: 12px;
 	border: 1px solid var(--alpha-015);
@@ -659,7 +679,7 @@
 	background: linear-gradient(145deg, var(--alpha-005), transparent 60%);
 }
 
-.safe-outcome-panel__header {
+.gnosis-safe-outcome-panel__header {
 	display: flex;
 	align-items: flex-start;
 	justify-content: space-between;
@@ -669,7 +689,7 @@
 	background-color: var(--alpha-005);
 }
 
-.safe-outcome-panel__title {
+.gnosis-safe-outcome-panel__title {
 	margin: 0;
 	color: var(--text-color);
 	font-size: 1rem;
@@ -677,19 +697,19 @@
 	line-height: 1.25;
 }
 
-.safe-outcome-panel__refresh {
+.gnosis-safe-outcome-panel__refresh {
 	flex: 0 0 auto;
 	min-height: 2em;
 	font-size: 0.75rem;
 }
 
-.safe-outcome-panel__content {
+.gnosis-safe-outcome-panel__content {
 	max-width: 100%;
 	min-width: 0;
 	padding: 14px;
 }
 
-.safe-outcome-panel__result {
+.gnosis-safe-outcome-panel__result {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr);
 	grid-template-rows: max-content;
@@ -698,26 +718,32 @@
 	row-gap: 10px;
 }
 
-.safe-outcome-panel__result > .card {
+.gnosis-safe-outcome-panel__result > .card {
 	min-width: 0;
 	width: 100%;
 }
 
-.safe-outcome-panel__result .transaction-importance-box {
+.gnosis-safe-outcome-panel__result .transaction-importance-box {
 	box-sizing: border-box;
 	max-width: 100%;
 	width: 100%;
 }
 
-.safe-outcome-panel__empty,
-.safe-outcome-panel__loading {
+.gnosis-safe-outcome-panel__signatures {
+	display: grid;
+	row-gap: 8px;
+	font-weight: 650;
+}
+
+.gnosis-safe-outcome-panel__empty,
+.gnosis-safe-outcome-panel__loading {
 	display: grid;
 	min-height: 90px;
 	padding: 10px;
 	place-items: center;
 }
 
-.safe-outcome-panel__loading {
+.gnosis-safe-outcome-panel__loading {
 	grid-template-columns: auto auto;
 	justify-content: center;
 	column-gap: 12px;
@@ -1121,3 +1147,39 @@ fieldset label:has([type=radio]:checked):before {
 		padding-bottom: 0.25rem;
 	}
 }
+
+/* Imported SAFE review keeps decisions visible and technical payloads expandable. */
+.safe-import-modal { width: 720px; }
+.safe-import-input-summary, .safe-import-proposal-meta {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	flex-wrap: wrap;
+}
+.safe-import-input-summary { padding: 8px 20px; color: var(--subtitle-text-color); font-size: 13px; }
+.safe-import-review-intro h2 { font-size: 20px; font-weight: 600; margin-bottom: 6px; }
+.safe-import-review-intro p, .safe-import-account > span, .safe-import-proposal-meta { color: var(--subtitle-text-color); font-size: 13px; }
+.safe-import-group { margin-top: 20px; }
+.safe-import-account { display: grid; gap: 5px; margin-bottom: 12px; }
+.safe-import-review code { background: none; color: inherit; padding: 0; font-size: 12px; overflow-wrap: anywhere; }
+.safe-import-proposal { background: var(--card-bg-color); padding: 16px; border: 1px solid var(--layout-line-color); border-radius: 8px; margin-top: 10px; }
+.safe-import-proposal-meta { padding-bottom: 14px; border-bottom: 1px solid var(--layout-line-color); }
+.safe-import-fields { margin: 14px 0; }
+.safe-import-fields > div { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 12px; margin-top: 10px; }
+.safe-import-fields dt { color: var(--subtitle-text-color); font-size: 13px; }
+.safe-import-fields dd { margin: 0; overflow-wrap: anywhere; }
+.safe-import-technical { border-top: 1px solid var(--layout-line-color); padding-top: 12px; }
+.safe-import-technical > summary::before { content: '▸'; }
+.safe-import-technical[open] > summary::before { content: '▾'; }
+.safe-import-technical pre { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 10px; }
+.safe-import-warning, .safe-import-ready { color: var(--warning-color, #ffdd57); }
+.safe-import-warning { margin-top: 12px; }
+.safe-import-consent { display: flex; align-items: flex-start; gap: 10px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--layout-line-color); }
+.safe-import-consent input { margin-top: 3px; flex: none; }
+@media (max-width: 480px) {
+	.safe-import-fields > div { grid-template-columns: 1fr; gap: 4px; }
+}
+.safe-import-modal .modal-card-foot { display: flex; justify-content: flex-end; }
+
+.safe-import-technical summary:focus-visible { outline: 2px solid var(--text-color); outline-offset: 3px; border-radius: 3px; }

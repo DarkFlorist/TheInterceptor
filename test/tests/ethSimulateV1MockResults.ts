@@ -2,8 +2,10 @@
 import { EthSimulateV1Result } from '../../app/ts/types/ethSimulate-types.js'
 import { decodeFunctionDataStrict, encodeAbiValues, encodeFunctionReturn } from '../../app/ts/utils/abiRuntime.js'
 import { dataStringWith0xStart, stringToUint8Array } from '../../app/ts/utils/bigint.js'
+import { EthereumAddress } from '../../app/ts/types/wire-types.js'
 import { Multicall3ABI } from '../../app/ts/utils/constants.js'
 import { eth_simulateV1_dummy_call_result, eth_simulateV1_dummy_call_result_2calls, eth_simulateV1_get_eth_balance_multicall } from '../RPCResponses.js'
+import { readProperty } from '../harness/assertions.js'
 import { parseJsonRpcResult } from './rpcResponseParsing.js'
 
 export type EthSimulateV1BlockResult = EthSimulateV1Result[number]
@@ -14,14 +16,14 @@ const ethSimulateAggregate3Result = parseJsonRpcResult(eth_simulateV1_get_eth_ba
 
 const AGGREGATE3_SELECTOR = '0x82ad56cb'
 
-// Returns how many balance queries an aggregate3 multicall input batches, or undefined when the input is not an aggregate3 call.
-export function getAggregate3BalanceQueryCount(callInput: Uint8Array | undefined) {
+// Returns the contracts an aggregate3 multicall input calls, or undefined when the input is not an aggregate3 call. MULTICALL3 itself answers ETH balance queries, so any other target is a token balance query.
+export function getAggregate3Targets(callInput: Uint8Array | undefined) {
 	if (callInput === undefined || !dataStringWith0xStart(callInput).startsWith(AGGREGATE3_SELECTOR)) return undefined
 	const decoded = decodeFunctionDataStrict(Multicall3ABI, dataStringWith0xStart(callInput))
 	if (decoded.functionName !== 'aggregate3') throw new Error('expected aggregate3 call')
-	const [balanceQueries] = decoded.args
-	if (!Array.isArray(balanceQueries)) throw new Error('expected aggregate3 call list')
-	return balanceQueries.length
+	const [calls] = decoded.args
+	if (!Array.isArray(calls)) throw new Error('expected aggregate3 call list')
+	return calls.map((call) => EthereumAddress.parse(readProperty(call, 'target')))
 }
 
 function buildAggregate3BalanceBlock(balanceQueryCount: number): EthSimulateV1BlockResult {
