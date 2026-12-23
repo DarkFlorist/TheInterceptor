@@ -280,6 +280,7 @@ async function answerRpcRequest(handler: MockSimulationModeRequestHandler, rpcRe
 			if (rpcRequest.params[1] === true) return readJsonRpcResult(eth_getBlockByNumber_goerli_8443561_true)
 			return readJsonRpcResult(eth_getBlockByNumber_goerli_8443561_false)
 		}
+		case 'eth_getLogs': return []
 		case 'eth_simulateV1': return serialize(EthSimulateV1Result, answerEthSimulateV1(handler, rpcRequest))
 		default: throw new Error(`unsupported method ${ rpcRequest.method }`)
 	}

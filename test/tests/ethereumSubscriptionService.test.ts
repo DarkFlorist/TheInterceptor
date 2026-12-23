@@ -1,47 +1,16 @@
 import * as assert from 'node:assert'
 import { describe, spyOn, test } from 'bun:test'
-import { EthereumClientService } from '../../app/ts/simulation/services/EthereumClientService.js'
-import type { IEthereumJSONRpcRequestHandler } from '../../app/ts/simulation/services/EthereumJSONRpcRequestHandler.js'
 import { createExecutionSimulationState, mockSignTransaction } from '../../app/ts/simulation/services/SimulationModeEthereumClientService.js'
 import { DEFAULT_BLOCK_MANIPULATION } from '../../app/ts/config/defaults.js'
 import { InterceptorMessageToInpage } from '../../app/ts/types/interceptor-messages.js'
-import { EthSimulateV1Result } from '../../app/ts/types/ethSimulate-types.js'
 import { EthereumSubscriptionsAndFilters, PASSTHROUGH_STATE, toResolvedExecutionSimulationState } from '../../app/ts/types/visualizer-types.js'
-import { serialize } from '../../app/ts/types/wire-types.js'
 import { METAMASK_ERROR_METHOD_NOT_SUPPORTED_BY_PROVIDER } from '../../app/ts/utils/constants.js'
 import { JsonRpcResponseError } from '../../app/ts/utils/errors.js'
 import { createMockPort } from '../harness/browserMock.js'
-import { eth_getBlockByNumber_goerli_8443561_false, eth_getBlockByNumber_goerli_8443561_true } from '../RPCResponses.js'
-import { createMockEthSimulateV1Result, getAggregate3Targets } from './ethSimulateV1MockResults.js'
 import { createPerTestBrowserMockInstaller } from '../harness/perTest.js'
-import { readJsonRpcResult } from './rpcResponseParsing.js'
-import { blockNumber, exampleTransaction, rpcNetwork } from './simulationModeEthereumClientServiceTestHelpers.js'
+import { blockNumber, createSimulationModeTestContext, exampleTransaction } from './simulationModeEthereumClientServiceTestHelpers.js'
 
 const installBrowserMock = createPerTestBrowserMockInstaller()
-
-// A mock Goerli node at block 8443561 that answers the requests subscription and filter handling make, with wire JSON that EthereumClientService parses.
-const createSubscriptionTestRequestHandler = (): IEthereumJSONRpcRequestHandler => ({
-	rpcUrl: rpcNetwork.httpsRpc,
-	clearCache: () => undefined,
-	getChainId: async () => 5n,
-	jsonRpcRequest: async (rpcRequest) => {
-		switch (rpcRequest.method) {
-			case 'eth_blockNumber': return `0x${ blockNumber.toString(16) }`
-			case 'eth_getBlockByNumber': {
-				if (rpcRequest.params[0] !== blockNumber && rpcRequest.params[0] !== 'latest') throw new Error('Unsupported block number')
-				if (rpcRequest.params[1] === true) return readJsonRpcResult(eth_getBlockByNumber_goerli_8443561_true)
-				return readJsonRpcResult(eth_getBlockByNumber_goerli_8443561_false)
-			}
-			case 'eth_getLogs': return []
-			case 'eth_simulateV1': {
-				const blockStateCalls = rpcRequest.params[0]?.blockStateCalls
-				const aggregate3BalanceQueryCount = getAggregate3Targets(blockStateCalls?.at(-1)?.calls[0]?.input)?.length
-				return serialize(EthSimulateV1Result, createMockEthSimulateV1Result(blockStateCalls?.length ?? 0, aggregate3BalanceQueryCount))
-			}
-			default: throw new Error(`unsupported method ${ rpcRequest.method }`)
-		}
-	},
-})
 
 // A website port whose posted messages are parsed and collected like the inpage script would receive them.
 const createCollectingWebsitePort = (postedMessages: InterceptorMessageToInpage[]) => createMockPort({
@@ -63,7 +32,7 @@ async function loadModules() {
 	}
 }
 
-const createEthereum = () => new EthereumClientService(createSubscriptionTestRequestHandler(), async () => undefined, async () => undefined, rpcNetwork)
+const createEthereum = () => createSimulationModeTestContext().ethereum
 const createSimulationInput = (gas: bigint, nonce: bigint, transactionIdentifier: bigint) => [{
 	stateOverrides: {},
 	transactions: [{
