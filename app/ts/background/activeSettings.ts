@@ -1,5 +1,5 @@
 import { startPopupSimulationRefreshInBackground } from './popupSimulationRefreshQueue.js'
-import type { SimulationServicesOwner, SimulationNetworkReconciliation } from '../simulation/serviceLifecycle.js'
+import type { SimulationServicesOwner } from '../simulation/serviceLifecycle.js'
 import type { SigningAddressPreference } from '../types/signerTypes.js'
 import { getRpcNetworkChange } from '../utils/rpcNetworkChange.js'
 import type { RpcNetwork } from '../types/rpc.js'
@@ -88,13 +88,19 @@ export async function runActiveSettingsTransition(
 
 			const updatedSettings = await requireSettingsWithReadableNetwork()
 			const rpcChainChanged = previousNetwork === undefined || getRpcNetworkChange(previousNetwork, updatedSettings.activeRpcNetwork).chainChanged
-			let networkOutcome: SimulationNetworkReconciliation = 'unchanged'
+			const showsStack = selectionShowsStack(updatedSettings)
+			// Requested before any later step can fail, because the selection is already committed. selectionChanged is also the rule by which a refresh queued for the previous selection steps aside, so this change publishes whatever that refresh no longer may. An unreadable previous network and a settings import refresh too, but a selection that shows no stack never does.
+			if (showsStack && (options.refreshAlways === true || previousSelection === undefined || selectionChanged(previousSelection, updatedSettings))) servicesUpdate.requestRefresh()
 			try {
 				try {
-					// The preference belongs to the committed selection, even if later provider preparation fails.
-					if (options.signingPreference !== undefined) await rememberSigningAddressSelection(options.signingPreference)
-					// A replacement, or its failure, is published by the services update's observer after this transition releases its lock.
-					networkOutcome = servicesUpdate.ensureNetwork(updatedSettings.activeRpcNetwork, { updateMetadata: options.updateNetworkMetadata })
+					try {
+						// The preference belongs to the committed selection, even if later provider preparation fails.
+						if (options.signingPreference !== undefined) await rememberSigningAddressSelection(options.signingPreference)
+					} finally {
+						// The committed endpoint needs its services even if the preference was not stored, or the requested refresh would run on the previous endpoint. A replacement, or its failure, is published by the services update's observer after this transition releases its lock.
+						const networkOutcome = servicesUpdate.ensureNetwork(updatedSettings.activeRpcNetwork, { updateMetadata: options.updateNetworkMetadata })
+						if (showsStack && networkOutcome === 'signerOnly') servicesUpdate.requestRefresh()
+					}
 					if (updatedSettings.simulationMode && rpcChainChanged) await clearSimulationStateFromConfig()
 				} finally {
 					// Publish committed settings even if installing their services fails.
@@ -109,10 +115,6 @@ export async function runActiveSettingsTransition(
 			if (rpcChainChanged) {
 				sendMessageToApprovedWebsitePorts(websiteTabConnections, { method: 'chainChanged', result: updatedSettings.activeRpcNetwork.chainId })
 				await sendPopupMessageToOpenWindows({ method: 'popup_chain_update' })
-			}
-			// selectionChanged is also the rule by which a refresh queued for the previous selection steps aside, so this change publishes whatever that refresh no longer may. An unreadable previous network, a reconciled endpoint and a settings import refresh too, but a selection that shows no stack never does.
-			if (selectionShowsStack(updatedSettings) && (options.refreshAlways === true || networkOutcome !== 'unchanged' || previousSelection === undefined || selectionChanged(previousSelection, updatedSettings))) {
-				servicesUpdate.requestRefresh()
 			}
 			await sendActiveAccountChangeToApprovedWebsitePorts(websiteTabConnections, await requireSettingsWithReadableNetwork())
 		})

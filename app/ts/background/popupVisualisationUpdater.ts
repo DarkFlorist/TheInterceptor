@@ -10,7 +10,7 @@ import { NEW_BLOCK_ABORT, TIME_BETWEEN_BLOCKS } from '../utils/constants.js'
 import { reportUnexpectedError, isExpectedInfrastructureError, isFailedToFetchError, isNewBlockAbort } from '../utils/errors.js'
 import { silenceChromeUnCaughtPromise } from '../utils/requests.js'
 import { Semaphore } from '../utils/semaphore.js'
-import { buildSimulationInput, captureSimulationSnapshot, getSimulationProviderForSnapshot, type BuiltSimulationInput, type SimulationSnapshot, getUpdatedSimulationState, visualizeSimulatorStateAndRecordLookups } from './simulationUpdating.js'
+import { buildSimulationInput, captureSimulationSnapshot, getSimulationProviderForSnapshot, type SimulationSnapshot, getUpdatedSimulationState, visualizeSimulatorStateAndRecordLookups } from './simulationUpdating.js'
 import { selectionShowsStack, selectionChanged, type SimulationSelection } from '../utils/simulationSelection.js'
 import { requestIsSimulationDataConsumerOpen, sendPopupMessageToOpenWindows } from './backgroundUtils.js'
 import { getPopupVisualisationFingerprint } from './popupSimulationFingerprint.js'
@@ -106,18 +106,15 @@ async function executePopupVisualisationIfNeeded(ethereum: EthereumClientService
 		if (!isCurrent()) return await getPopupVisualisationForDisplay()
 		if (!(isSimulationDataConsumerOpenReply?.data.isOpen === true)) return popupVisualisation
 		const checkedSnapshot = snapshot ?? await captureSimulationSnapshot()
-		// Only decides whether to skip, because the stack can change while this check awaits. It is built even when nothing can skip, so an unreadable stack stops the refresh before it cancels or invalidates anything.
+		const cachedRun = skipIfUnchanged && popupVisualisation.simulationState.kind === 'simulated' ? popupVisualisation.simulationState.value : undefined
+		const provider = getSimulationProviderForSnapshot(ethereum, checkedSnapshot)
+		const currentBlockNumber = cachedRun === undefined ? undefined : await provider?.getBlockNumber(undefined)
+		// Only decides whether to skip. The stack is read after the block number, so an edit made during that request cannot be skipped as unchanged. It is built even when nothing can skip, so an unreadable stack stops the refresh before it cancels or invalidates anything.
 		const checkedInput = await buildSimulationInput(checkedSnapshot)
-		const provider = getSimulationProviderForSnapshot(ethereum, checkedInput)
-		if (skipIfUnchanged && popupVisualisation.simulationState.kind === 'simulated' && provider !== undefined) {
-			const currentSimulationInput = await getCurrentSimulationStateInput(provider, checkedInput)
-			if (!isCurrent()) return await getPopupVisualisationForDisplay()
-			const currentFingerprint = getPopupVisualisationFingerprint(currentSimulationInput.simulationStateInput, currentSimulationInput.rpcNetwork, currentSimulationInput.blockNumber)
-			const cachedFingerprint = getPopupVisualisationFingerprint(
-				popupVisualisation.simulationState.value.simulationStateInput,
-				popupVisualisation.simulationState.value.rpcNetwork,
-				popupVisualisation.simulationState.value.blockNumber,
-			)
+		if (!isCurrent()) return await getPopupVisualisationForDisplay()
+		if (cachedRun !== undefined && currentBlockNumber !== undefined) {
+			const currentFingerprint = getPopupVisualisationFingerprint(checkedInput.simulationStateInput, ethereum.getRpcEntry(), currentBlockNumber)
+			const cachedFingerprint = getPopupVisualisationFingerprint(cachedRun.simulationStateInput, cachedRun.rpcNetwork, cachedRun.blockNumber)
 			if (currentFingerprint === cachedFingerprint && (checkedSnapshot.richAddresses.length === popupVisualisation.numberOfAddressesMadeRich)) return popupVisualisation
 		}
 		const selection = await requireRpcReadySettings()
@@ -362,14 +359,6 @@ async function executePopupVisualisationState(ethereum: EthereumClientService, t
 		if (throwOnUnexpectedError) throw error
 		if (isExpectedInfrastructureError(error)) return
 		await reportUnexpectedError(error)
-	}
-}
-
-async function getCurrentSimulationStateInput(ethereum: EthereumClientService, builtInput: BuiltSimulationInput) {
-	return {
-		simulationStateInput: builtInput.simulationStateInput,
-		rpcNetwork: ethereum.getRpcEntry(),
-		blockNumber: await ethereum.getBlockNumber(undefined),
 	}
 }
 

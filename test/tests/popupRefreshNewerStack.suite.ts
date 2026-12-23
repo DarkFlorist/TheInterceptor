@@ -463,17 +463,14 @@ test('a queue entry for a previously selected endpoint publishes nothing after a
 	}
 })
 
-test('a queue entry publishes a stack edit made after it was queued, even when the stack it was queued with is unchanged', async () => {
-	await modules.browserStorageLocalSet({ simulationMode: true, activeRpcNetwork: fakeRpcNetwork })
-	const ethereum = new modules.EthereumClientService(fakeRequestHandler, async () => undefined, async () => undefined, fakeRpcNetwork)
-	const tokenPriceService = new modules.TokenPriceService(ethereum, 60_000)
-	// A finished visualisation of the stack the entry is queued with, so only an input built after the edit shows anything to do.
-	const queuedSnapshot = await captureSimulationSnapshot()
+// A finished visualisation of the stack as it is stored now, so a refresh for that stack finds nothing to do.
+async function storeVisualisationOfCurrentStack(ethereum: SimulationServices['ethereum']) {
+	const snapshot = await captureSimulationSnapshot()
 	await setStoredPopupVisualisationState({
-		...createPassthroughCompleteVisualizedSimulation(7, 'done', queuedSnapshot.richAddresses.length),
+		...createPassthroughCompleteVisualizedSimulation(7, 'done', snapshot.richAddresses.length),
 		simulationState: toResolvedSimulationState({
 			success: true,
-			simulationStateInput: (await buildSimulationInput(queuedSnapshot)).simulationStateInput,
+			simulationStateInput: (await buildSimulationInput(snapshot)).simulationStateInput,
 			simulatedBlocks: [],
 			blockNumber: await ethereum.getBlockNumber(undefined),
 			blockTimestamp: new Date('2024-01-01T00:00:00.000Z'),
@@ -483,6 +480,38 @@ test('a queue entry publishes a stack edit made after it was queued, even when t
 		}),
 		visualizedSimulationState: { success: true, visualizedBlocks: [] },
 	})
+}
+
+for (const entryPoint of olderRefreshEntryPoints) test(`${ entryPoint.name } does not skip as unchanged when a transaction is accepted while it reads the block number`, async () => {
+	const fixture = createNetworkSwitchFixture()
+	await modules.browserStorageLocalSet({ simulationMode: true, activeRpcNetwork: fakeRpcNetwork })
+	const { ethereum, tokenPriceService } = fixture.firstEndpointServices
+	await storeVisualisationOfCurrentStack(ethereum)
+	const restoreSendMessage = openVisualisationConsumer()
+	try {
+		fixture.holdNextFirstEndpointBlockNumber()
+		const refresh = entryPoint.start(fixture.firstEndpointServices)
+		await fixture.firstEndpointReadsBlockNumber
+		// The accept finds no consumer open, so only the held refresh can publish the accepted transaction.
+		restoreSendMessage()
+		await modules.resolvePendingTransactionOrMessage(ethereum, tokenPriceService, new Map(), await createAcceptForRefreshRace())
+		fixture.releaseFirstEndpointBlockNumber.resolve(undefined)
+		await refresh
+	} finally {
+		fixture.releaseAll()
+		restoreSendMessage()
+	}
+	const stored = await getPopupVisualisationForDisplay()
+	if (stored.simulationState.kind !== 'simulated') throw new Error('Expected a simulated visualisation')
+	assert.deepEqual(stored.simulationState.value.simulationStateInput.map((block) => block.transactions.length), [1])
+})
+
+test('a queue entry publishes a stack edit made after it was queued, even when the stack it was queued with is unchanged', async () => {
+	await modules.browserStorageLocalSet({ simulationMode: true, activeRpcNetwork: fakeRpcNetwork })
+	const ethereum = new modules.EthereumClientService(fakeRequestHandler, async () => undefined, async () => undefined, fakeRpcNetwork)
+	const tokenPriceService = new modules.TokenPriceService(ethereum, 60_000)
+	// A finished visualisation of the stack the entry is queued with, so only an input built after the edit shows anything to do.
+	await storeVisualisationOfCurrentStack(ethereum)
 
 	const entryProbesConsumer = new Future<void>()
 	const releaseEntry = new Future<void>()

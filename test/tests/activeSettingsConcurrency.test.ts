@@ -278,6 +278,39 @@ describe('active settings concurrency', () => {
 		}
 	})
 
+	test.each([false, true])('requests a refresh for a committed Gnosis Safe selection when storing its preference fails (endpoint changed: %s)', async (endpointChanged) => {
+		installLegacyBackgroundBrowserMock()
+		const { activateAddressSelection, requireSettingsWithReadableNetwork, updateUserAddressBookEntries } = await loadModules()
+		const { activeRpcNetwork } = await requireSettingsWithReadableNetwork()
+		if (activeRpcNetwork.httpsRpc === undefined) throw new Error('Expected a configured RPC')
+		const safe: GnosisSafeEntry = { type: 'safe', name: 'Owned Gnosis Safe', address: 3n, chainId: activeRpcNetwork.chainId, entrySource: 'User', useAsActiveAddress: true, safeSignerAddresses: [firstAddress.address] }
+		await updateUserAddressBookEntries(() => [firstAddress, safe])
+		const previousServices = createEthereumWithGetBlockCounter({ count: 0 }, { rpcNetwork: activeRpcNetwork })
+		const replacementServices = createEthereumWithGetBlockCounter({ count: 0 })
+		const refreshes: { readonly usesReplacement: boolean, readonly status: string }[] = []
+		const owner = createTestSimulationServicesOwner(previousServices, () => replacementServices, async (services, outcome) => { refreshes.push({ usesReplacement: services.ethereum === replacementServices.ethereum, status: outcome.status }) })
+		const failure = new Error('Injected signing preference failure')
+		const originalSet = browser.storage.local.set.bind(browser.storage.local)
+		Object.defineProperty(browser.storage.local, 'set', {
+			configurable: true,
+			value: async (items: object) => {
+				if ('signingAddressPreferences' in items) throw failure
+				await originalSet(items)
+			},
+		})
+		try {
+			await assert.rejects(activateAddressSelection(owner, new Map(), { type: 'addressBookEntry', entry: safe }, {
+				simulationMode: false, signerAddress: firstAddress.address, promptForAccessesIfNeeded: false,
+				...(endpointChanged ? { rpcNetwork: { ...activeRpcNetwork, httpsRpc: 'https://other-endpoint.example' } } : {}),
+			}), error => error === failure)
+			assert.equal((await requireSettingsWithReadableNetwork()).activeSigningSafeAddress, safe.address)
+			// The refresh runs on the services of the committed endpoint.
+			assert.deepEqual(refreshes, [{ usesReplacement: endpointChanged, status: 'failed' }])
+		} finally {
+			Object.defineProperty(browser.storage.local, 'set', { configurable: true, value: originalSet })
+		}
+	})
+
 	test('retains committed Gnosis Safe preferences and invalidates the popup after provider reset failure', async () => {
 		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
 		const { activateAddressSelection, requireSettingsWithReadableNetwork, getSigningAddressPreferences, updateUserAddressBookEntries } = await loadModules()
