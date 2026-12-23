@@ -29,12 +29,12 @@ const getNotInAddressBookWarning = (destinations: readonly AddressBookEntry[]) =
 	return `This transaction sends funds to ${ destinationNames }, which are not in the addressbook. Please add the addresses to addressbook to dismiss this error in the future.`
 }
 
-// Both warnings are decided here from one list of destinations: lookalikes get only the address poisoning warning, because advising to add a poisoning address to the address book would help the scam, and every other destination is checked for the address book warning.
+// Both warnings are decided here from one look at who receives funds: lookalikes get only the address poisoning warning, because advising to add a poisoning address to the address book would help the scam, and the remaining transfer destinations are checked for the address book warning.
 export async function getSendToNonContactWarnings(transaction: EthereumUnsignedTransaction, events: EnrichedEthereumEvents, identify: IdentifyAddress, loadKnownAddressIndexes: KnownAddressIndexesLoader): Promise<readonly string[]> {
-	const destinations = await getFundsDestinations(transaction, events, identify)
-	const lookalikeDestinations = await findLookalikeDestinations(destinations, loadKnownAddressIndexes)
+	const { transferDestinations, allRecipients } = await getFundsDestinations(transaction, events, identify)
+	const lookalikeDestinations = await findLookalikeDestinations(allRecipients, loadKnownAddressIndexes)
 	const lookalikeAddresses = new Set(lookalikeDestinations.map(({ destination }) => destination.address))
-	const nonLookalikeDestinations = destinations.filter((destination) => !lookalikeAddresses.has(destination.address))
+	const nonLookalikeDestinations = transferDestinations.filter((destination) => !lookalikeAddresses.has(destination.address))
 	const warnings = [getLookalikeAddressWarning(lookalikeDestinations), getNotInAddressBookWarning(nonLookalikeDestinations)]
 	return warnings.filter((warning) => warning !== undefined)
 }
