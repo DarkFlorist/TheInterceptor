@@ -1,14 +1,14 @@
-// Shared fixtures and helpers for the Home popup page tests (homeSettingsChangeProgress, homeSimulationResultsAndStackActions, homeActiveAddressSelector and homeSafeSimulationSigner).
+// Shared fixtures and helpers for the Home popup page tests (homeSettingsChangeProgress, homeSimulationResultsAndStackActions, homeActiveAddressSelector, homeGnosisSafeSimulationSigner and homeNetworkWithoutRpc).
 import { Signal } from '@preact/signals'
 import { ICON_SIMULATING } from '../../app/ts/utils/constants.js'
 import { mockSignTransaction } from '../../app/ts/simulation/services/SimulationModeEthereumClientService.js'
 import type { EnrichedRichListElement } from '../../app/ts/types/interceptor-reply-messages.js'
-import type { ContactEntry, SafeEntry } from '../../app/ts/types/addressBookTypes.js'
-import type { RpcEntry } from '../../app/ts/types/rpc.js'
+import type { ContactEntry, GnosisSafeEntry } from '../../app/ts/types/addressBookTypes.js'
+import type { RpcEntry, RpcNetwork } from '../../app/ts/types/rpc.js'
 import type { HomeParams, RpcConnectionStatus, TabState } from '../../app/ts/types/user-interface-types.js'
 import { toResolvedSimulationResults } from '../../app/ts/types/visualizer-types.js'
 import type { BlockTimeManipulation, PreSimulationTransaction, ResolvedSimulationResults, SignedMessageTransaction, SimulationAndVisualisationResults, SimulatedAndVisualizedTransaction } from '../../app/ts/types/visualizer-types.js'
-import type { SafeTx } from '../../app/ts/types/personal-message-definitions.js'
+import type { GnosisSafeTx } from '../../app/ts/types/personal-message-definitions.js'
 import { replaceGlobal } from '../harness/globals.js'
 import type { MockElement } from './domMock.js'
 import { getMessageWithMethod } from './runtimeMessageMatchers.js'
@@ -18,8 +18,8 @@ export const readHomeSource = async () => await Bun.file(new URL('../../app/ts/c
 
 export const ACTIVE_ADDRESS = 0x1000000000000000000000000000000000000001n
 const RECIPIENT_ADDRESS = 0x2000000000000000000000000000000000000002n
-export const SAFE_ADDRESS = 0x3000000000000000000000000000000000000003n
-export const SAFE_SIGNER_ADDRESS = 0x4000000000000000000000000000000000000004n
+export const GNOSIS_SAFE_ADDRESS = 0x3000000000000000000000000000000000000003n
+export const GNOSIS_SAFE_SIGNER_ADDRESS = 0x4000000000000000000000000000000000000004n
 export const OTHER_SIGNER_ADDRESS = 0x5000000000000000000000000000000000000005n
 
 export const activeAddressEntry: ContactEntry = {
@@ -38,12 +38,12 @@ const recipientEntry: ContactEntry = {
 	entrySource: 'OnChain',
 }
 
-export const safeEntry: SafeEntry = {
+export const safeEntry: GnosisSafeEntry = {
 	type: 'safe',
-	name: 'Treasury Safe',
-	address: SAFE_ADDRESS,
-	safeSimulationSignerAddress: SAFE_SIGNER_ADDRESS,
-	safeSignerAddresses: [SAFE_SIGNER_ADDRESS, OTHER_SIGNER_ADDRESS],
+	name: 'Treasury Gnosis Safe',
+	address: GNOSIS_SAFE_ADDRESS,
+	safeSimulationSignerAddress: GNOSIS_SAFE_SIGNER_ADDRESS,
+	safeSignerAddresses: [GNOSIS_SAFE_SIGNER_ADDRESS, OTHER_SIGNER_ADDRESS],
 	chainId: 1n,
 	entrySource: 'User',
 	useAsActiveAddress: true,
@@ -51,8 +51,8 @@ export const safeEntry: SafeEntry = {
 
 export const safeSignerEntry: ContactEntry = {
 	type: 'contact',
-	name: 'Safe owner account',
-	address: SAFE_SIGNER_ADDRESS,
+	name: 'Gnosis Safe owner account',
+	address: GNOSIS_SAFE_SIGNER_ADDRESS,
 	entrySource: 'User',
 }
 
@@ -87,8 +87,8 @@ const makePreSimulationTransaction = (): PreSimulationTransaction => ({
 	transactionIdentifier: 1n,
 })
 
-const makeSafePreSimulationTransaction = (): PreSimulationTransaction => {
-	const safeTx: SafeTx = {
+const makeGnosisSafePreSimulationTransaction = (): PreSimulationTransaction => {
+	const safeTx: GnosisSafeTx = {
 		types: {
 			SafeTx: [
 				{ name: 'to', type: 'address' },
@@ -108,7 +108,7 @@ const makeSafePreSimulationTransaction = (): PreSimulationTransaction => {
 			],
 		},
 		primaryType: 'SafeTx',
-		domain: { chainId: 1n, verifyingContract: SAFE_ADDRESS },
+		domain: { chainId: 1n, verifyingContract: GNOSIS_SAFE_ADDRESS },
 		message: {
 			to: RECIPIENT_ADDRESS,
 			value: 0n,
@@ -216,11 +216,11 @@ export const createEmptySimulationResults = (): SimulationAndVisualisationResult
 	},
 })
 
-export const createSafeSimulationResults = (): SimulationAndVisualisationResults => ({
+export const createGnosisSafeSimulationResults = (): SimulationAndVisualisationResults => ({
 	...createSimulationResults(),
 	simulationStateInput: [{
 		stateOverrides: {},
-		transactions: [makeSafePreSimulationTransaction()],
+		transactions: [makeGnosisSafePreSimulationTransaction()],
 		signedMessages: [],
 		blockTimeManipulation: ZERO_BLOCK_TIME_MANIPULATION,
 		simulateWithZeroBaseFee: true,
@@ -275,7 +275,7 @@ export function createHomeParams(overrides: Partial<HomeParams> = {}): HomeParam
 		displayedSigningAddress: new Signal<bigint | undefined>(undefined),
 		useSignersAddressAsActiveAddress: new Signal(false),
 		simVisResults: new Signal<ResolvedSimulationResults>(toResolvedSimulationResults(createSimulationResults())),
-		rpcNetwork: new Signal(rpcNetwork),
+		rpcNetwork: new Signal<RpcNetwork | undefined>(rpcNetwork),
 		setActiveRpcAndInformAboutIt: async () => undefined,
 		simulationMode: new Signal(true),
 		tabIconDetails: new Signal({ icon: ICON_SIMULATING, iconReason: 'Simulating transactions.' }),

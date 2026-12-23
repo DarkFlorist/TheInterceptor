@@ -63,6 +63,18 @@ function createConfigurableGetterOnlyCompatibilitySigner() {
 }
 
 describe('inpage MetaMask compatibility properties', () => {
+	test('marks an in-place patched provider with isMetaMask false as MetaMask in compatibility mode', async () => {
+		const { fakeWindow, fakeSigner } = createFakeWindow()
+		fakeSigner.isMetaMask = false
+
+		await withFakeInpageWindow(fakeWindow, 'explicit-false-metamask-marker-compatibility', async () => {
+			const provider = getPageProvider(fakeWindow)
+			await waitFor(() => provider.isMetaMask === true)
+			assert.strictEqual(provider.object, fakeSigner)
+			assert.equal(provider.isInterceptor, true)
+		})
+	})
+
 	test('preserves large chain IDs in the legacy networkVersion compatibility property', async () => {
 		const largeChainId = '0x20000000000001'
 		const { fakeWindow } = createFakeWindow({
