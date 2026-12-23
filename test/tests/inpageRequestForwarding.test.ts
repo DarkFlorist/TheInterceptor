@@ -461,5 +461,4 @@ describe('inpage request forwarding, replies and error propagation', () => {
 			)
 		})
 	})
-
 })

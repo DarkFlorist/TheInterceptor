@@ -2,6 +2,7 @@ import * as assert from 'node:assert'
 import { describe, test } from 'bun:test'
 import { waitFor } from '../harness/async.js'
 import { replaceProperty } from '../harness/globals.js'
+import { installManualTimers } from '../harness/timers.js'
 import { createFakeWindow, getPageProvider, isChainSwitchReplyCandidate, isRpcErrorCandidate, waitOneEventLoopTurn, withFakeInpageWindow } from './inpageSignerBridgeHarness.js'
 
 describe('inpage signer connection, account discovery and chain switching', () => {
@@ -40,30 +41,31 @@ describe('inpage signer connection, account discovery and chain switching', () =
 	test('settles signer account discovery when no signer initializes', async () => {
 		const connectedToSignerParams: (readonly unknown[])[] = []
 		const { fakeWindow, backgroundEthAccountsReplies, sendBackgroundMessage } = createFakeWindow({
-			handleRequest: (request, sendBackgroundReply) => {
-				if (request.method !== 'connected_to_signer') return false
-				connectedToSignerParams.push(request.params ?? [])
-				sendBackgroundReply({
-					interceptorApproved: true,
-					requestId: request.requestId,
-					type: 'result',
-					method: 'connected_to_signer',
-					result: { metamaskCompatibilityMode: true },
-				})
-				return true
+			handleRequest: (request) => {
+				if (request.method === 'connected_to_signer') connectedToSignerParams.push(request.params ?? [])
+				return false
 			},
 		})
 		Reflect.deleteProperty(fakeWindow, 'ethereum')
 
-		await withFakeInpageWindow(fakeWindow, 'unavailable-signer-account-reply', async () => {
-			sendBackgroundMessage({
-				interceptorApproved: true,
-				type: 'result',
-				method: 'request_signer_to_eth_requestAccounts',
-				result: [],
+		// inpage.ts gives up on signer discovery after this delay; the test fires that timer itself instead of waiting for it.
+		const discoveryTimeout = installManualTimers({ onlyDelayMs: 3000 })
+		try {
+			await withFakeInpageWindow(fakeWindow, 'unavailable-signer-account-reply', async () => {
+				sendBackgroundMessage({
+					interceptorApproved: true,
+					type: 'result',
+					method: 'request_signer_to_eth_requestAccounts',
+					result: [],
+				})
+				await waitFor(() => discoveryTimeout.pendingCount() === 1)
+				assert.deepEqual(backgroundEthAccountsReplies, [])
+				discoveryTimeout.runPending()
+				await waitFor(() => backgroundEthAccountsReplies.length === 1)
 			})
-			await waitFor(() => backgroundEthAccountsReplies.length === 1, { timeoutMs: 3500 })
-		})
+		} finally {
+			discoveryTimeout.restore()
+		}
 
 		assert.deepEqual(backgroundEthAccountsReplies, [{
 			type: 'error',
@@ -123,17 +125,9 @@ describe('inpage signer connection, account discovery and chain switching', () =
 	test('reports a fresh signer epoch when the background requests reconnect status', async () => {
 		const connectedToSignerParams: (readonly unknown[])[] = []
 		const { fakeWindow, sendBackgroundMessage } = createFakeWindow({
-			handleRequest: (request, sendBackgroundReply) => {
-				if (request.method !== 'connected_to_signer') return false
-				connectedToSignerParams.push(request.params ?? [])
-				sendBackgroundReply({
-					interceptorApproved: true,
-					requestId: request.requestId,
-					type: 'result',
-					method: 'connected_to_signer',
-					result: { metamaskCompatibilityMode: true },
-				})
-				return true
+			handleRequest: (request) => {
+				if (request.method === 'connected_to_signer') connectedToSignerParams.push(request.params ?? [])
+				return false
 			},
 		})
 
@@ -160,18 +154,11 @@ describe('inpage signer connection, account discovery and chain switching', () =
 	test('reports reconnect status without waiting for a lost previous status reply', async () => {
 		const connectedToSignerParams: (readonly unknown[])[] = []
 		const { backgroundEthAccountsReplies, fakeWindow, sendBackgroundMessage, signerRequests } = createFakeWindow({
-			handleRequest: (request, sendBackgroundReply) => {
+			handleRequest: (request) => {
 				if (request.method !== 'connected_to_signer') return false
 				connectedToSignerParams.push(request.params ?? [])
-				if (connectedToSignerParams.length === 1) return true
-				sendBackgroundReply({
-					interceptorApproved: true,
-					requestId: request.requestId,
-					type: 'result',
-					method: 'connected_to_signer',
-					result: { metamaskCompatibilityMode: true },
-				})
-				return true
+				// Swallows the first report as if its reply was lost; the harness answers the later ones.
+				return connectedToSignerParams.length === 1
 			},
 		})
 

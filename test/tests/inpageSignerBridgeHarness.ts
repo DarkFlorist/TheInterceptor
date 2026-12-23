@@ -279,20 +279,6 @@ export async function withFakeInpageWindow<T>(fakeWindow: FakePageWindow, scenar
 	}
 }
 
-// inpage.ts rethrows an error from a dapp event listener on a zero-delay timer, so the page sees it as its own uncaught error. Such an uncaught timer error would fail the bun test run, so this wraps setTimeout and collects every error a timer callback throws instead; call restore() when the test ends.
-export function captureTimerCallbackErrors() {
-	const errors: unknown[] = []
-	const realSetTimeout = globalThis.setTimeout
-	const restore = replaceGlobal('setTimeout', (callback: () => void, delay?: number) => realSetTimeout(() => {
-		try {
-			callback()
-		} catch (error: unknown) {
-			errors.push(error)
-		}
-	}, delay))
-	return { errors, restore }
-}
-
 // Lets queued page work run once before a test checks that nothing else happened: bridge MessagePort deliveries, the microtasks they queue and zero-delay timers that are already due. flushMicrotasks from test/harness/async.ts runs before due timers, so it would not wait for the zero-delay timers some fake background handlers use.
 export async function waitOneEventLoopTurn() {
 	await new Promise<void>((resolve) => { setTimeout(resolve, 0) })
