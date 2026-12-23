@@ -26,6 +26,7 @@ import { get4Byte, get4ByteString } from '../utils/calldata.js'
 import { ETHEREUM_LOGS_LOGGER_ADDRESS, FourByteExplanations } from '../utils/constants.js'
 import { type DistributiveOmit, modifyObject } from '../utils/typescript.js'
 import { getAddressBookEntriesForTransactionWithoutSimulation, getAddressBookEntriesForVisualiserFromTransactions, recordIdentifiedAddresses, identifyAddress, identifyAddressWith, lookUpMetadataOnChain, nameTokenIds, retrieveEnsNodeAndLabelHashes } from './metadataUtils.js'
+import { loadKnownAddressIndexesForChain } from './lookalikeKnownAddresses.js'
 import { getFixedAddressRichList, getPreSimulationBlockTimeManipulation, getWethForChainId } from './settings.js'
 import { addressString, dataStringWith0xStart, dateToBigintSeconds, stringToUint8Array } from '../utils/bigint.js'
 import { simulateCompoundGovernanceExecution } from '../simulation/compoundGovernanceFaking.js'
@@ -606,6 +607,8 @@ export async function visualizeSimulatorStateWithLookups<Record>(simulationState
 			async (simulatedTransaction) => simulatedTransaction.ethSimulateV1CallResult.status === 'failure' ? [] : await parseEvents(simulatedTransaction.ethSimulateV1CallResult.logs, lookups.identifyAddress)
 		)
 	)
+	// Reads only the address book and bundled metadata, never the node, so a re-label compares destinations with the address book as it is now.
+	const loadKnownAddressIndexes = async () => await loadKnownAddressIndexesForChain(rpcNetwork.chainId)
 	const protectorsForEachBlockAndTransactionPromise = promiseAllMapAbortSafe(
 		simulationState.simulatedBlocks, async (block, blockIndex) => {
 			const transactions = getWebsiteCreatedEthereumTransactions(block.simulatedTransactions)
@@ -618,7 +621,7 @@ export async function visualizeSimulatorStateWithLookups<Record>(simulationState
 					return eventsForTransaction
 				})
 				const { chainReads, getRecord } = lookups.getProtectorChainReads(slicedSimulationState, blockIndex, transactionIndex)
-				const protectorResults = await runProtectorsForTransaction(transaction.transaction, { chainReads, connectedChainId: rpcNetwork.chainId, identify: lookups.identifyAddress, eventsPromise: eventsForTransactionPromise })
+				const protectorResults = await runProtectorsForTransaction(transaction.transaction, { chainReads, connectedChainId: rpcNetwork.chainId, identify: lookups.identifyAddress, loadKnownAddressIndexes, eventsPromise: eventsForTransactionPromise })
 				return { ...protectorResults, protectorChainReads: getRecord() }
 			})
 		}

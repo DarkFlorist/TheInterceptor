@@ -19,28 +19,28 @@ const runChainIdMismatch = async (transaction: EthereumUnsignedTransaction) => a
 
 describe('chainIdMismatch protector', () => {
 	test('does not warn when the transaction targets the connected chain', async () => {
-		assert.equal(await runChainIdMismatch(createTransaction()), undefined)
+		assert.deepEqual(await runChainIdMismatch(createTransaction()), [])
 	})
 
 	test('warns with both chain names when the transaction targets another chain', async () => {
 		const result = await runChainIdMismatch({ ...createTransaction(), chainId: 11155111n })
 
-		assert.equal(result, 'This transaction is for a different chain (Sepolia) than what you are currently connected to (Ethereum Mainnet).')
+		assert.deepEqual(result, ['This transaction is for a different chain (Sepolia) than what you are currently connected to (Ethereum Mainnet).'])
 	})
 
 	test('falls back to the numeric chain id for unknown chains', async () => {
 		const result = await runChainIdMismatch({ ...createTransaction(), chainId: 987654321987n })
 
-		assert.equal(result, 'This transaction is for a different chain (Chain: 987654321987) than what you are currently connected to (Ethereum Mainnet).')
+		assert.deepEqual(result, ['This transaction is for a different chain (Chain: 987654321987) than what you are currently connected to (Ethereum Mainnet).'])
 	})
 
 	test('does not warn for legacy transactions without a chain id', async () => {
-		assert.equal(await runChainIdMismatch(legacyTransactionWithoutChainId), undefined)
+		assert.deepEqual(await runChainIdMismatch(legacyTransactionWithoutChainId), [])
 	})
 
 	test('warns for legacy transactions that carry a mismatching chain id', async () => {
 		const result = await runChainIdMismatch({ ...legacyTransactionWithoutChainId, chainId: 10n })
 
-		assert.equal(result, 'This transaction is for a different chain (OP Mainnet) than what you are currently connected to (Ethereum Mainnet).')
+		assert.deepEqual(result, ['This transaction is for a different chain (OP Mainnet) than what you are currently connected to (Ethereum Mainnet).'])
 	})
 })

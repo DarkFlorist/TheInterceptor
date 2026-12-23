@@ -5,7 +5,7 @@ import { recordProtectorChainReads, replayRecordedProtectorChainReads, isMissing
 import { createDeferredSignal } from './backgroundEthAccountsTestHarness.js'
 import { activeAddress, recipientAddress, simulator, modules, fakeRpcNetwork, fakeGnosisSafeContract, created } from './confirmTransactionTestHarness.js'
 
-const { getPopupVisualisationForDisplay, getStoredPopupVisualisationState, setStoredPopupVisualisationState } = await import('../../app/ts/background/storageVariables.js')
+const { getUserAddressBookEntries, getPopupVisualisationForDisplay, getStoredPopupVisualisationState, setStoredPopupVisualisationState } = await import('../../app/ts/background/storageVariables.js')
 const { updatePopupVisualisationState } = await import('../../app/ts/background/popupVisualisationUpdater.js')
 const { visualizeStoredRunWithoutNode } = await import('../../app/ts/background/storedRunVisualisation.js')
 
@@ -45,6 +45,17 @@ test('stored visualization replay uses edited local names and recorded chain rea
 	assert.deepEqual(fakeGnosisSafeContract.requestedRpcMethods, [])
 	assert.equal(replayed.visualizedSimulationState.visualizedBlocks[0]?.simulatedAndVisualizedTransactions[0]?.transaction.to?.name, 'Edited replay recipient')
 	assert.deepEqual(replayed.recordedVisualisationLookups, stored.recordedVisualisationLookups)
+	// A contact saved after the run must count as a known address when the re-label checks the stored recipient for lookalikes.
+	const recipientLookalikeContact = { type: 'contact' as const, name: 'Imitated contact', address: recipientAddress ^ (1n << 80n), entrySource: 'User' as const, chainId: fakeRpcNetwork.chainId }
+	const editedAddressBook = await getUserAddressBookEntries()
+	await modules.updateUserAddressBookEntries(() => [...editedAddressBook.filter((entry) => entry.address !== recipientAddress), recipientLookalikeContact])
+	const replayedWithImitatedContact = await visualizeStoredRunWithoutNode(stored.simulationState.value, storedMetadata, stored.recordedVisualisationLookups, fakeRpcNetwork)
+	const replayedTransaction = replayedWithImitatedContact?.visualizedSimulationState.visualizedBlocks[0]?.simulatedAndVisualizedTransactions[0]
+	if (replayedTransaction === undefined || !('quarantineReasons' in replayedTransaction)) throw new Error('Expected a replayed transaction with protector results')
+	assert.match(replayedTransaction.quarantineReasons.join('\n'), /looks like the address book entry "Imitated contact"/)
+	assert.doesNotMatch(replayedTransaction.quarantineReasons.join('\n'), /add the address to addressbook/)
+	assert.deepEqual(fakeGnosisSafeContract.requestedRpcMethods, [])
+	await modules.updateUserAddressBookEntries(() => editedAddressBook)
 	const { relabelPopupVisualisation, updatePopupVisualisationIfNeeded } = await import('../../app/ts/background/popupVisualisationUpdater.js')
 	const publicationStarted = createDeferredSignal()
 	const releasePublication = createDeferredSignal()
