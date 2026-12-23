@@ -75,10 +75,13 @@ export async function keyDownElement(element: MockElement, event: unknown) {
 	await getPreactEventHandler(element, 'KeyDown')(event)
 }
 
+// Lazily loaded popup pages can take longer to import than the default wait of the async helpers.
+const RENDER_WAIT_TIMEOUT_MS = 5000
+
 // Polls condition until it holds, letting Preact apply queued renders (inside act) before each check; use it for UI that updates after async work such as lazily loaded page modules. act() only applies renders when its callback finishes, so a condition polled inside a single act() call never sees them.
 export async function waitForRender(condition: () => boolean, options: WaitOptions = {}) {
 	await waitFor(async () => {
 		await act(async () => { await flushMicrotasks() })
 		return condition()
-	}, options)
+	}, { timeoutMs: RENDER_WAIT_TIMEOUT_MS, ...options })
 }
