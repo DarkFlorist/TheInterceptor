@@ -14,8 +14,8 @@ const getTokenId = (tokenResult: TokenVisualizerResult) => 'tokenId' in tokenRes
 export type FundsDestinations = {
 	// The final recipients of a proxied token transfer, or else the recipient of a direct transfer or transferFrom call or plain ether send; none for other transactions.
 	readonly transferDestinations: readonly AddressBookEntry[]
-	// Every address other than the sender that receives ether or tokens, the transfer destinations included.
-	readonly allRecipients: readonly AddressBookEntry[]
+	// Every address that receives ether or tokens, except the sender, whose own address cannot be a wrongly copied one.
+	readonly recipientsOtherThanSender: readonly AddressBookEntry[]
 }
 
 const identifyDirectTransferDestinations = async (transaction: EthereumUnsignedTransaction, identify: IdentifyAddress): Promise<readonly AddressBookEntry[]> => {
@@ -60,7 +60,7 @@ export async function getFundsDestinations(transaction: EthereumUnsignedTransact
 		.map((tokenResult) => getIdentifiedEntry(tokenResult.to))
 	// A call that fails to simulate has no events, so the ether it attaches is read from the transaction itself.
 	const etherRecipients = transaction.value > 0n && transaction.to !== null ? [await identify(transaction.to)] : []
-	const recipientsOtherThanSender = [...tokenRecipients, ...etherRecipients].filter((recipient) => recipient.address !== transaction.from)
-	const allRecipients = Array.from(new Map([...transferDestinations, ...recipientsOtherThanSender].map((recipient) => [recipient.address, recipient])).values())
-	return { transferDestinations, allRecipients }
+	const recipientByAddress = new Map([...transferDestinations, ...tokenRecipients, ...etherRecipients].map((recipient) => [recipient.address, recipient]))
+	const recipientsOtherThanSender = Array.from(recipientByAddress.values()).filter((recipient) => recipient.address !== transaction.from)
+	return { transferDestinations, recipientsOtherThanSender }
 }

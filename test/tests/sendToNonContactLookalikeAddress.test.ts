@@ -255,6 +255,12 @@ describe('sendToNonContact lookalike destinations', () => {
 		assert.deepEqual(warnings, [expectedAliceLookalikeWarning])
 	})
 
+	test('does not call the sender a lookalike when it sends ether or tokens to itself', async () => {
+		for (const selfTransfer of [sendEtherTo(aliceLookalike), transferTokensTo(aliceLookalike)]) {
+			assert.deepEqual(await getWarnings({ ...selfTransfer, from: aliceLookalike.address }), [expectedNotInAddressBookWarning(aliceLookalike)])
+		}
+	})
+
 	test('ignores zero amount token events and funds that return to the sender', async () => {
 		const contractCall = createTransaction({ input: new Uint8Array([1, 2, 3, 4]), value: 0n })
 		const callFromLookalike = { ...contractCall, from: aliceLookalike.address }
