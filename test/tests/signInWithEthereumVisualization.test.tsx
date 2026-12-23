@@ -16,7 +16,8 @@ import { MOCK_PRIVATE_KEYS_ADDRESS } from '../../app/ts/utils/constants.js'
 import { bytesToHex, stringToBytes } from '../../app/ts/utils/ethereumBytes.js'
 import { getFrameOrigins } from '../../app/ts/utils/requests.js'
 import { SIWE_LOOKALIKE_QUARANTINE_REASON } from '../../app/ts/utils/siwe.js'
-import { clickRenderedElement, findRenderedElement, installDateMock, installDomMock } from './domMock.js'
+import { installDateMock, installDomMock } from './domMock.js'
+import { clickElement, findElement } from './domQueries.js'
 
 // vitalik.eth is in the default address book, so identifying it needs no RPC.
 const VITALIK_ADDRESS = 0xd8da6bf26964af9d7eed9e03e53415d37aa96045n
@@ -300,9 +301,9 @@ describe('Sign-In with Ethereum personal_sign visualization', () => {
 			]) assert.equal(renderedText.includes(expected), true, `expected "${ expected }" in "${ renderedText }"`)
 			assert.equal(renderedText.includes('Expires at'), false)
 
-			const rawMessageHeader = findRenderedElement(dom.document.body, (node) => node.tagName === 'HEADER' && node.textContent?.includes('Raw message') === true)
+			const rawMessageHeader = findElement(dom.document.body, (node) => node.tagName === 'HEADER' && node.textContent.includes('Raw message'))
 			if (rawMessageHeader === undefined) throw new Error('Expected the raw message card')
-			await act(async () => { await clickRenderedElement(rawMessageHeader) })
+			await act(async () => { await clickElement(rawMessageHeader) })
 			assert.equal(dom.document.body.textContent?.includes('example.com wants you to sign in with your Ethereum account:'), true)
 		} finally {
 			await act(() => { render(null, dom.document.body) })

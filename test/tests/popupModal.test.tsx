@@ -9,7 +9,7 @@ import type { AddressBookEntries } from '../../app/ts/types/addressBookTypes.js'
 import type { RpcEntries } from '../../app/ts/types/rpc.js'
 import type { WebsiteAccessArray } from '../../app/ts/types/websiteAccessTypes.js'
 import { installDomMock } from './domMock.js'
-import { waitForRenderedCondition } from './preactRenderWait.js'
+import { waitForRender } from './domQueries.js'
 
 type TestNode = {
 	readonly childNodes?: readonly TestNode[]
@@ -114,7 +114,7 @@ describe('lazy popup pages', () => {
 				render(<LazyPage label = 'Slow popup page' />, dom.document.body)
 			})
 			assert.equal(dom.document.body.textContent.includes('Slow popup page'), false)
-			await waitForRenderedCondition(() => dom.document.body.textContent === 'Slow popup page', 'the slow lazy page')
+			await waitForRender(() => dom.document.body.textContent === 'Slow popup page', { description: 'the slow lazy page' })
 			assert.equal(dom.document.body.textContent, 'Slow popup page')
 		} finally {
 			render(null, dom.document.body)
@@ -162,7 +162,7 @@ describe('lazy popup pages', () => {
 			await act(() => {
 				render(<PopupModal { ...createPopupModalProps({ page: 'ImportSimulation', state: signal('') }) } />, dom.document.body)
 			})
-			await waitForRenderedCondition(() => dom.document.body.textContent.includes('Import Interceptor Simulation Stack'), 'the import simulation page')
+			await waitForRender(() => dom.document.body.textContent.includes('Import Interceptor Simulation Stack'), { description: 'the import simulation page' })
 			assert.notEqual(findByClass(findByClass(dom.document.body, 'modal'), 'is-active'), undefined)
 			assert.match(dom.document.body.textContent, /Import Interceptor Simulation Stack/u)
 		} finally {
@@ -198,7 +198,7 @@ describe('lazy popup pages', () => {
 			await act(() => {
 				render(<PopupModal { ...createPopupModalProps({ page: 'AddNewAddress', state }) } allowCreateAndSwitch = { false } />, dom.document.body)
 			})
-			await waitForRenderedCondition(() => dom.document.body.textContent.includes('Create address'), 'the add address page')
+			await waitForRender(() => dom.document.body.textContent.includes('Create address'), { description: 'the add address page' })
 			assert.equal(dom.document.body.textContent.includes('Create and switch'), false)
 		} finally {
 			render(null, dom.document.body)

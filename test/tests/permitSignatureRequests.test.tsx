@@ -14,7 +14,8 @@ import { EthereumAddress } from '../../app/ts/types/wire-types.js'
 import { MockRequestHandler } from '../MockRequestHandler.js'
 import { Permit2SignatureTransfer, VisualizedPersonalSignRequestPermit2SignatureTransfer } from '../../app/ts/types/personal-message-definitions.js'
 import { getMessageAndDomainHash } from '../../app/ts/utils/eip712.js'
-import { clickRenderedElement, findRenderedElement, installDomMock } from './domMock.js'
+import { installDomMock } from './domMock.js'
+import { clickElement, findElement } from './domQueries.js'
 import { daiPermitMessage, eip2612UsdcPermitMessage, eip712Example, maxUint256, openSeaWithTotalOriginalConsiderationItems, permit2BatchTransferFromMessage, permit2BatchWitnessTransferFromMessage, permit2Message, permit2PermitBatchMessage, permit2Signer, permit2TransferFromMessage, permit2UniswapXWitnessTransferFromMessage, permit2WitnessTransferFromWitnessNotLastMessage, safeTx, seaportJsSeaport16Listing, uniswapUniversalRouter, uniswapXExclusiveDutchOrderReactor, usdcAddress } from './data/eip712Data.js'
 
 // Address metadata, tab state and RPC lookups read extension storage, which is empty for these requests.
@@ -109,9 +110,9 @@ async function renderExpandedSignatureCard<Inspection>(visualizedPersonalSignReq
 				editEnsNamedHashCallBack: () => undefined,
 			}), dom.document.body)
 		})
-		const extraDetailsHeader = findRenderedElement(dom.document.body, (node) => node.tagName === 'HEADER' && node.textContent?.includes('Extra details') === true)
+		const extraDetailsHeader = findElement(dom.document.body, (node) => node.tagName === 'HEADER' && node.textContent.includes('Extra details'))
 		if (extraDetailsHeader === undefined) throw new Error('Expected the extra details card')
-		await act(async () => { await clickRenderedElement(extraDetailsHeader) })
+		await act(async () => { await clickElement(extraDetailsHeader) })
 		const inspection = inspect(dom.document.body)
 		await act(() => { render(null, dom.document.body) })
 		return inspection

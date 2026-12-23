@@ -17,7 +17,8 @@ import { PopupRequestsReplies } from '../../app/ts/types/interceptor-reply-messa
 import type { RpcEntries, RpcEntry } from '../../app/ts/types/rpc.js'
 import type { FailedToCreateWebsiteCreatedEthereumTransaction } from '../../app/ts/types/visualizer-types.js'
 import { serialize } from '../../app/ts/types/wire-types.js'
-import { clickRenderedElement, findAllRenderedElements, findRenderedElement, installDomMock, type RenderedTreeNode } from './domMock.js'
+import { installDomMock, type MockElement } from './domMock.js'
+import { clickElement, findAllElements, findElement, hasClass } from './domQueries.js'
 
 type RuntimeMessageListener = (message: unknown) => unknown
 
@@ -110,30 +111,26 @@ function installPopupBrowserMock({ replyToMessage = () => undefined, rpcListRequ
 	}
 }
 
-function hasClass(node: RenderedTreeNode, className: string) {
-	return node.getAttribute?.('class')?.split(/\s+/).includes(className) === true
-}
-
-async function clickButtonWithText(root: RenderedTreeNode, text: string) {
-	const button = findRenderedElement(root, (node) => node.tagName === 'BUTTON' && node.textContent?.trim() === text)
+async function clickButtonWithText(root: MockElement, text: string) {
+	const button = findElement(root, (node) => node.tagName === 'BUTTON' && node.textContent.trim() === text)
 	if (button === undefined) throw new Error(`Expected a '${ text }' button`)
 	await act(async () => {
-		await clickRenderedElement(button)
+		await clickElement(button)
 		await new Promise((resolve) => setTimeout(resolve, 0))
 	})
 }
 
-function readChainSelectorOptions(root: RenderedTreeNode, chainSelectorContainerClass: string) {
-	const chainSelector = findRenderedElement(root, (node) => hasClass(node, chainSelectorContainerClass))
+function readChainSelectorOptions(root: MockElement, chainSelectorContainerClass: string) {
+	const chainSelector = findElement(root, (node) => hasClass(node, chainSelectorContainerClass))
 	if (chainSelector === undefined) throw new Error(`Expected a chain selector inside .${ chainSelectorContainerClass }`)
 	// Sorted because the DOM mock has no `nextSibling`, so Preact appends re-keyed options instead of inserting them in list order.
-	return findAllRenderedElements(chainSelector, (node) => node.tagName === 'BUTTON' && hasClass(node, 'dropdown-item')).map((option) => option.textContent?.trim()).sort()
+	return findAllElements(chainSelector, (node) => node.tagName === 'BUTTON' && hasClass(node, 'dropdown-item')).map((option) => option.textContent.trim()).sort()
 }
 
 async function assertChainSelectorFollowsRpcListUpdates({ page, replyToMessage, showChainSelector, chainSelectorContainerClass }: {
 	page: FunctionComponent
 	replyToMessage?: (message: unknown) => unknown
-	showChainSelector: (root: RenderedTreeNode, browserMock: ReturnType<typeof installPopupBrowserMock>) => Promise<void>
+	showChainSelector: (root: MockElement, browserMock: ReturnType<typeof installPopupBrowserMock>) => Promise<void>
 	chainSelectorContainerClass: string
 }) {
 	const dom = installDomMock()
@@ -310,8 +307,8 @@ function RpcEntryNames() {
 	return <ul>{ rpcEntries.value.map((entry) => <li key = { entry.httpsRpc }>{ entry.name }</li>) }</ul>
 }
 
-function readRenderedRpcEntryNames(root: RenderedTreeNode) {
-	return findAllRenderedElements(root, (node) => node.tagName === 'LI').map((item) => item.textContent?.trim()).sort()
+function readRenderedRpcEntryNames(root: MockElement) {
+	return findAllElements(root, (node) => node.tagName === 'LI').map((item) => item.textContent.trim()).sort()
 }
 
 async function renderRpcEntryNames(rpcListRequestAnswer: RpcEntries | undefined) {

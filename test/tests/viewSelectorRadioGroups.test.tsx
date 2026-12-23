@@ -8,7 +8,8 @@ import { ViewSelector } from '../../app/ts/components/subcomponents/ViewSelector
 import type { AddressBookEntry } from '../../app/ts/types/addressBookTypes.js'
 import type { VisualizedPersonalSignRequest } from '../../app/ts/types/personal-message-definitions.js'
 import type { RpcNetwork } from '../../app/ts/types/rpc.js'
-import { clickRenderedElement, installDomMock, type RenderedTreeNode } from './domMock.js'
+import { installDomMock, type MockElement } from './domMock.js'
+import { clickElement, findAllElements } from './domQueries.js'
 
 const signerEntry: AddressBookEntry = { type: 'contact', name: 'Signer', address: 0x1111111111111111111111111111111111111111n, entrySource: 'User', chainId: 1n }
 const rpcNetwork: RpcNetwork = { name: 'Ethereum Mainnet', chainId: 1n, httpsRpc: 'https://rpc.example', currencyName: 'Ether', currencyTicker: 'ETH', primary: true, minimized: false }
@@ -59,15 +60,10 @@ const viewSelector = (id: string) => <ViewSelector id = { id }>
 	<ViewSelector.Triggers />
 </ViewSelector>
 
-function collectRenderedElements(node: RenderedTreeNode, matches: (node: RenderedTreeNode) => boolean): RenderedTreeNode[] {
-	const matchingDescendants = (node.childNodes ?? []).flatMap((child) => collectRenderedElements(child, matches))
-	return matches(node) ? [node, ...matchingDescendants] : matchingDescendants
-}
-
-function getRadioGroupNamePerSelector(body: RenderedTreeNode) {
-	const selectors = collectRenderedElements(body, (node) => node.attributes?.class?.split(' ').includes('view-selector') === true)
+function getRadioGroupNamePerSelector(body: MockElement) {
+	const selectors = findAllElements(body, (node) => node.attributes?.class?.split(' ').includes('view-selector') === true)
 	return selectors.map((selector) => {
-		const radios = collectRenderedElements(selector, (node) => node.tagName === 'INPUT' && node.attributes?.type === 'radio')
+		const radios = findAllElements(selector, (node) => node.tagName === 'INPUT' && node.attributes?.type === 'radio')
 		assert.equal(radios.length, 2)
 		const [radioGroupName, ...otherRadioGroupNames] = [...new Set(radios.map((radio) => radio.attributes?.name))]
 		assert.deepEqual(otherRadioGroupNames, [], 'the radios of one selector must stay in one group to remain mutually exclusive')
@@ -75,9 +71,9 @@ function getRadioGroupNamePerSelector(body: RenderedTreeNode) {
 	})
 }
 
-async function expandRawMessageCards(body: RenderedTreeNode) {
-	const isRawMessageHeader = (node: RenderedTreeNode) => node.tagName === 'HEADER' && node.textContent?.includes('Raw message') === true
-	for (const header of collectRenderedElements(body, isRawMessageHeader)) await act(async () => await clickRenderedElement(header))
+async function expandRawMessageCards(body: MockElement) {
+	const isRawMessageHeader = (node: MockElement) => node.tagName === 'HEADER' && node.textContent.includes('Raw message')
+	for (const header of findAllElements(body, isRawMessageHeader)) await act(async () => await clickElement(header))
 }
 
 // Browsers keep one checked radio per document-wide name, so stacked cards rendering the same selector must not share a name.
