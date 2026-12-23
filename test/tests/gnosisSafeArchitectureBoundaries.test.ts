@@ -171,7 +171,7 @@ test('simulation input building and orchestration use shared stack and selection
 	assert.match(simulationInputBuildingSource, /from '\.\.\/utils\/activeStackContext\.js'/u)
 	assert.match(simulationUpdatingSource, /buildSimulationStateInput\(selection, /u)
 	assert.match(activeSettingsSource, /from '\.\.\/utils\/simulationSelection\.js'/u)
-	assert.match(activeSettingsSource, /selectionShowsStack\(updatedSettings\) && \(.*selectionChanged\(previousSelection, updatedSettings\)\)/u)
+	assert.match(activeSettingsSource, /showsStack = selectionShowsStack\(updatedSettings\)[\s\S]*showsStack && \(.*selectionChanged\(previousSelection, updatedSettings\)\)\) servicesUpdate\.requestRefresh\(\)/u)
 	assert.doesNotMatch(activeSettingsSource, /activeStackContextsEqual/u)
 	assert.doesNotMatch(activeSettingsSource, /from '\.\.\/gnosisSafe\/gnosisSafeStack\.js'/u)
 	assert.doesNotMatch(activeSettingsSource, /previousSettings\.activeSigningSafeAddress !== updatedSettings\.activeSigningSafeAddress/u)
