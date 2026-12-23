@@ -9,7 +9,7 @@ import { Future } from '../../app/ts/utils/future.js'
 import { buildSimulationInput, captureSimulationSnapshot } from '../../app/ts/background/simulationUpdating.js'
 import type { RpcNetwork } from '../../app/ts/types/rpc.js'
 import { createSimulationServicesOwnerForServices, type SimulationServices, type SimulationServicesOwner } from '../../app/ts/simulation/serviceLifecycle.js'
-import { runPopupSimulationRefresh } from '../../app/ts/background/popupSimulationRefreshQueue.js'
+import { runPopupSimulationRefresh, startPopupSimulationRefreshInBackground } from '../../app/ts/background/popupSimulationRefreshQueue.js'
 import { waitForBackgroundTasks } from './backgroundTasksTestHarness.js'
 
 // These races append an accepted transaction, so provide a successful reviewed result rather than the shared fixture's empty visualisation.
@@ -878,6 +878,26 @@ test('a stack edit held before its write while services are replaced hands its r
 		fixture.releaseAll()
 		restoreSendMessage()
 	}
+})
+
+test('a background refresh that cannot read the stack leaves the stored visualisation in place', async () => {
+	const fixture = createNetworkSwitchFixture()
+	await modules.browserStorageLocalSet({ simulationMode: true, activeRpcNetwork: fakeRpcNetwork })
+	await storeVisualisationOfCurrentStack(fixture.firstEndpointServices.ethereum)
+	const visualisationBefore = await getPopupVisualisationForDisplay()
+	const publicationsBefore = getPublications().length
+	const unreadableStack = new Error('Stack storage unavailable')
+	browserMock.setStorageGetHandler(async (keys, readStoredItems) => {
+		if (JSON.stringify(keys).includes('interceptorTransactionStack')) throw unreadableStack
+		return readStoredItems()
+	})
+	try {
+		await assert.rejects(startPopupSimulationRefreshInBackground({ ...fixture.firstEndpointServices, invalidateOldState: true }), (error) => error === unreadableStack)
+	} finally {
+		browserMock.setStorageGetHandler(undefined)
+	}
+	assert.deepEqual(await getPopupVisualisationForDisplay(), visualisationBefore)
+	assert.equal(getPublications().length, publicationsBefore, 'The refresh published before it could read the stack')
 })
 
 // A background edit publishes its updating state when prepared, then its queued execution is held at the consumer probe while the selection changes to external-wallet signing without a Gnosis Safe, which shows no stack and queues no refresh of its own.

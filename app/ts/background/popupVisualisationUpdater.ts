@@ -199,15 +199,16 @@ export async function preparePopupVisualisationRefresh(services: SimulationServi
 	if (!services.ethereum.isCurrent()) return undefined
 	const generation = publishUpdatingState ? invalidatePopupVisualisation() : publicationGeneration
 	const snapshot = await captureSimulationSnapshot()
-	// The services can be replaced while the snapshot is read; checked again before publishing progress.
+	// Read before publishing progress, so an unreadable stack rejects here and leaves the stored result in place. It only identifies this request: the queued entry keeps the snapshot, and its execution builds its own input from the stack stored then.
+	const { simulationStateInput } = await buildSimulationInput(snapshot)
+	// The services can be replaced during the reads above; checked again before publishing progress.
 	if (generation !== publicationGeneration || !services.ethereum.isCurrent()) return undefined
 	const preparedUpdatingSimulationId = publishUpdatingState ? (await publishUpdatingPopupVisualisation(invalidateOldState, generation))?.simulationId : undefined
 	if (generation !== publicationGeneration) return undefined
 	const provider = getSimulationProviderForSnapshot(services.ethereum, snapshot)
 	const block = publishUpdatingState ? undefined : provider?.getCachedBlock()
-	// Identifies this request only; the queued entry keeps the snapshot, and its execution builds its own input from the stack stored then.
 	const target = block === undefined ? undefined : {
-		visualisationFingerprint: getPopupVisualisationFingerprint((await buildSimulationInput(snapshot)).simulationStateInput, services.ethereum.getRpcEntry(), block.number),
+		visualisationFingerprint: getPopupVisualisationFingerprint(simulationStateInput, services.ethereum.getRpcEntry(), block.number),
 		blockHash: block.hash,
 		numberOfAddressesMadeRich: snapshot.richAddresses.length,
 		activeStackContext: getActiveStackContext(snapshot),
