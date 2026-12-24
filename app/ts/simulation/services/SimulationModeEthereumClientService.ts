@@ -1,11 +1,11 @@
+import { getPreparedSimulationPrefix } from './preparedSimulationPrefix.js'
 import type { Settings } from '../../types/interceptor-messages.js'
-import { type EthereumClientService, getNextBlockTimeStampOverride } from './EthereumClientService.js'
+import { mergeEcRecoverOverridePreservingExplicitPrecompiles, type EthereumClientService, getExecutedTransaction, getNextBlockTimeStampOverride, getSignedMessagesEcRecoverOverride, getTotalExecutedGasLimit, type RpcTransaction } from './EthereumClientService.js'
 import type { PreparedEthSimulateV1Input } from './EthereumClientService.js'
 import { type EthereumSignedTransactionWithBlockData, type EthereumBlockTag, type EthereumAddress, type EthereumBlockHeader, type EthereumBlockHeaderWithTransactionHashes, EthereumData, EthereumQuantity, EthereumBytes32, type EthereumSendableSignedTransaction } from '../../types/wire-types.js'
 import { addressString, bigintSecondsToDate, bigintToUint8Array, dataStringWith0xStart, dateToBigintSeconds, max, min, stringToUint8Array } from '../../utils/bigint.js'
 import { ERROR_INTERCEPTOR_GAS_ESTIMATION_FAILED, ETHEREUM_LOGS_LOGGER_ADDRESS, MOCK_ADDRESS, MULTICALL3, Multicall3ABI, DEFAULT_CALL_ADDRESS, GAS_PER_BLOB } from '../../utils/constants.js'
-import type { SimulatedTransaction, SimulationState, TokenBalancesAfter, PreSimulationTransaction, SimulationStateInput, SimulationStateInputMinimalData, SimulationStateInputMinimalDataBlock, ExecutionSimulatedTransaction, ExecutionSimulationState, ResolvedExecutionSimulationState, ResolvedSimulationInput, ResolvedSimulationState, SimulationStateBlock } from '../../types/visualizer-types.js'
-import type { Abi } from '../../utils/ethereumPrimitives.js'
+import { authorizesExecutedCall, type SimulatedTransaction, type SimulationState, type TokenBalancesAfter, type PreSimulationTransaction, type SimulationStateInput, type SimulationStateInputMinimalData, type SimulationStateInputMinimalDataBlock, type ExecutionSimulatedTransaction, type ExecutionSimulationState, type ResolvedExecutionSimulationState, type ResolvedSimulationInput, type ResolvedSimulationState, toSimulationStateInputMinimalData, toSimulationStateInputMinimalTransaction } from '../../types/visualizer-types.js'
 import { stringToBytes, keccak256 } from '../../utils/ethereumPrimitives.js'
 import { type IUnsignedTransaction1559, type IUnsignedTransaction7702, rlpEncode } from '../../utils/ethereum.js'
 import type { EthGetLogsResponse, EthGetLogsRequest, EthGetStorageAtResponse, EthTransactionReceiptResponse, PartialEthereumTransaction, EthGetFeeHistoryResponse, FeeHistory } from '../../types/JsonRpc-types.js'
@@ -13,7 +13,7 @@ import { assertNever, modifyObject } from '../../utils/typescript.js'
 import type { EthSimulateV1BlockTag, EthSimulateV1CallResult, EthSimulateV1Params, EthSimulateV1Result, StateOverrides } from '../../types/ethSimulate-types.js'
 import type { BlockCalls as SimulateBlockCalls } from '../../types/ethSimulate-types.js'
 import { stripLeadingZeros } from '../../utils/typed-arrays.js'
-import { getMakeCurrentAddressRich, getSettings } from '../../background/settings.js'
+import { getMakeCurrentAddressRich } from '../../background/settings.js'
 import { JsonRpcResponseError } from '../../utils/errors.js'
 import { deduplicateByFunction, last } from '../../utils/array.js'
 import { promiseAllMapAbortSafe } from '../../utils/requests.js'
@@ -23,11 +23,12 @@ import { decodeFunctionOutput, decodeFunctionOutputSafely, encodeFunctionCall } 
 import { Erc20ABI, Erc1155ABI } from '../../utils/abi.js'
 import { getDesiredMaxFeePerGasForBaseFee, getTransactionFeesForBaseFee, hasExplicitMaxFeePerGas } from '../../utils/transactionFees.js'
 import { createEip1559Or7702Transaction, projectEip7702AuthorizationForRpc } from '../../utils/eip7702Authorization.js'
-import { getCodeByteCode } from '../../utils/ethereumByteCodes.js'
+import { getAccountNonceAfterTransactions } from '../accountNonce.js'
+import { probeSimulatedCode, type SimulatedCodeResult } from '../simulatedCodeProbe.js'
 import { createStorageReaderAccountOverride, decodeStorageReaderResult, encodeStorageReaderCall, PRECOMPILE_RESERVED_ADDRESS_MAX } from '../storageReader.js'
 import { DEFAULT_BLOCK_MANIPULATION } from '../../config/defaults.js'
 import { getGasEstimateFromSimulation, jsonRpcErrorToGasEstimate } from './simulationGasEstimation.js'
-import { calculateRealizedEffectiveGasPrice } from './simulationBlockParameters.js'
+import { getAppendedSimulationBlockOverrides, calculateRealizedEffectiveGasPrice } from './simulationBlockParameters.js'
 import { getSignedTransactionForSimulation, mockSignTransaction } from './simulationTransactionSigning.js'
 import { getMessageHashForPersonalSign, simulatePersonalSign } from './simulationPersonalSigning.js'
 import { type BalanceQuery, getTokenBalanceQueriesForTransaction } from './simulationTokenBalanceQueries.js'
@@ -35,25 +36,10 @@ import { type BalanceQuery, getTokenBalanceQueriesForTransaction } from './simul
 export { getSignedTransactionForSimulation, mockSignTransaction }
 export { getMessageHashForPersonalSign, simulatePersonalSign }
 
-type SuccessfulExecutionSimulationState = Extract<ExecutionSimulationState, { success: true }>
-const GET_CODE_CONTRACT = 0x1ce438391307f908756fefe0fe220c0f0d51508an
-const getCodeAbi = [
-	{
-		type: 'function',
-		name: 'at',
-		stateMutability: 'view',
-		inputs: [{ name: 'target', type: 'address' }],
-		outputs: [{ name: 'code', type: 'bytes' }],
-	},
-] as const satisfies Abi
-
 // keccak256(rlp('')): the root of an empty Merkle-Patricia trie, such as the always-empty withdrawals list of a simulated block.
 const EMPTY_TRIE_ROOT = 0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421n
 
-const getCodeStateOverrides = (): StateOverrides => ({
-	[addressString(GET_CODE_CONTRACT)]: { code: getCodeByteCode() },
-})
-
+type SuccessfulExecutionSimulationState = Extract<ExecutionSimulationState, { success: true }>
 type GroupedEthSimulateV1BlockResult = {
 	inputBlock: SimulationStateInputMinimalDataBlock
 	baseFeePerGas: bigint
@@ -117,7 +103,7 @@ export const getWebsiteCreatedEthereumTransactions = (simulatedTransactions: rea
 
 const transactionQueueTotalGasLimitFromInput = (block: SimulationStateInputMinimalDataBlock | undefined) => {
 	if (block === undefined) return 0n
-	return block.transactions.reduce((totalGasUsed, transaction) => totalGasUsed + transaction.signedTransaction.gas, 0n)
+	return getTotalExecutedGasLimit(block.transactions)
 }
 
 const isEmptySimulationInput = (simulationStateInput: SimulationStateInput | SimulationStateInputMinimalData) => simulationStateInput.length === 0
@@ -127,49 +113,25 @@ const getResolvedSimulationInputValue = (
 ): SimulationStateInputMinimalData | undefined => {
 	if (simulationStateInput === undefined) return undefined
 	if (!('kind' in simulationStateInput)) return simulationStateInput
-	return simulationStateInput.kind === 'passthrough' ? undefined : simulationStateInput.value
+	return simulationStateInput.kind === 'passthrough' ? undefined : toSimulationStateInputMinimalData(simulationStateInput.value)
 }
 
 const getHashOfSimulatedBlockFromInput = (simulationStateInput: SimulationStateInput | SimulationStateInputMinimalData, blockDelta: number) => {
 	return BigInt(keccak256(stringToBytes(`${ getSimulationInputHash(simulationStateInput) }:${ blockDelta }`)))
 }
 
-const prepareSimulationExecution = async (ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationStateInput: SimulationStateInputMinimalData, baseBlockTag: EthereumBlockTag) => {
+const createPreparedSimulationExecutionContext = async (
+	ethereumClientService: EthereumClientService,
+	requestAbortController: AbortController | undefined,
+	simulationStateInput: ResolvedSimulationInput | SimulationStateInputMinimalData | undefined,
+	baseBlockTag: EthereumBlockTag = 'latest',
+): Promise<PreparedSimulationExecutionContext | undefined> => {
+	const resolvedSimulationInput = getResolvedSimulationInputValue(simulationStateInput)
+	if (resolvedSimulationInput === undefined) return undefined
+	if (isEmptySimulationInput(resolvedSimulationInput)) return undefined
 	const parentBlock = await ethereumClientService.getBlock(requestAbortController, baseBlockTag)
 	if (parentBlock === null) throw new Error('The latest block is null')
-	const prepared = await ethereumClientService.prepareEthSimulateV1Input(simulationStateInput, parentBlock.number, requestAbortController)
-	return { parentBlock, prepared }
-}
-
-// Substitute captured values into the prepared layout without redefining how input blocks split into RPC blocks.
-const withCapturedBlockOverrides = (prepared: PreparedEthSimulateV1Input, capturedBlocks: readonly SimulationStateBlock[]): PreparedEthSimulateV1Input => {
-	if (capturedBlocks.length !== prepared.inputBlocks.length) throw new Error('Captured simulation block layout changed')
-	let executionBlockOffset = 0
-	const blockOverrides = prepared.inputBlocks.flatMap((inputBlock, inputIndex) => {
-		const captured = capturedBlocks[inputIndex]
-		if (captured === undefined) throw new Error('Missing captured simulation block')
-		const overrides = prepared.blockOverrides.slice(executionBlockOffset, executionBlockOffset + inputBlock.rpcBlockCount)
-		executionBlockOffset += inputBlock.rpcBlockCount
-		const firstTime = overrides[0]?.time
-		if (firstTime === undefined) throw new Error('Missing timestamp for captured simulation block')
-		return overrides.map((override) => {
-			if (override.time === undefined) throw new Error('Missing timestamp for prepared simulation block')
-			return { ...override, baseFeePerGas: captured.blockBaseFeePerGas, time: new Date(captured.blockTimestamp.getTime() + override.time.getTime() - firstTime.getTime()) }
-		})
-	})
-	const requestOptions = { ...prepared.request.params[0], blockStateCalls: prepared.request.params[0].blockStateCalls.map((block, index) => ({ ...block, blockOverrides: blockOverrides[index] })) }
-	const blockTag = prepared.request.params[1]
-	return {
-		...prepared,
-		blockOverrides,
-		request: {
-			...prepared.request,
-			params: blockTag === undefined ? [requestOptions] : [requestOptions, blockTag],
-		},
-	}
-}
-
-const createSimulationExecutionContext = (simulationStateInput: SimulationStateInputMinimalData, parentBlock: NonNullable<EthereumBlockHeader>, prepared: PreparedEthSimulateV1Input): PreparedSimulationExecutionContext => {
+	const prepared = await ethereumClientService.prepareEthSimulateV1Input(resolvedSimulationInput, parentBlock.number, requestAbortController)
 	let previousBlockHash = parentBlock.hash
 	let previousBlockNumber = parentBlock.number
 	let previousTotalDifficulty = parentBlock.totalDifficulty ?? 0n
@@ -177,10 +139,10 @@ const createSimulationExecutionContext = (simulationStateInput: SimulationStateI
 		const blockOverride = prepared.blockOverrides[blockIndex]
 		if (blockOverride === undefined) throw new Error('missing block override for prepared simulation block')
 		if (blockOverride.time === undefined) throw new Error('missing timestamp for prepared simulation block')
-		// The prepared context has no execution results, so gasUsed is the gas limit upper bound. The base fee is the block override eth_simulateV1 executes the block with, the same value the state-based reader took from the simulated block, so realized gas prices match what the simulation charged. Reporting a projected next-block fee instead would disagree with the simulated balances.
 		const gasUsed = transactionQueueTotalGasLimitFromInput(inputBlock)
+		// The fee eth_simulateV1 executes the block with, not a projected next-block fee, so realized gas prices match what the simulation charged.
 		const baseFeePerGas = parentBlock.baseFeePerGas === undefined ? undefined : blockOverride.baseFeePerGas
-		const blockHash = getHashOfSimulatedBlockFromInput(simulationStateInput, blockIndex)
+		const blockHash = getHashOfSimulatedBlockFromInput(resolvedSimulationInput, blockIndex)
 		const executionBlock = {
 			inputBlock,
 			blockNumber: previousBlockNumber + 1n,
@@ -197,23 +159,18 @@ const createSimulationExecutionContext = (simulationStateInput: SimulationStateI
 		return executionBlock
 	})
 	return {
-		simulationStateInput,
+		simulationStateInput: resolvedSimulationInput,
 		parentBlock,
 		prepared,
 		executionBlocks,
 	}
 }
 
-const createPreparedSimulationExecutionContext = async (
-	ethereumClientService: EthereumClientService,
-	requestAbortController: AbortController | undefined,
-	simulationStateInput: ResolvedSimulationInput | SimulationStateInputMinimalData | undefined,
-	baseBlockTag: EthereumBlockTag = 'latest',
-): Promise<PreparedSimulationExecutionContext | undefined> => {
-	const resolvedSimulationInput = getResolvedSimulationInputValue(simulationStateInput)
-	if (resolvedSimulationInput === undefined || isEmptySimulationInput(resolvedSimulationInput)) return undefined
-	const { parentBlock, prepared } = await prepareSimulationExecution(ethereumClientService, requestAbortController, resolvedSimulationInput, baseBlockTag)
-	return createSimulationExecutionContext(resolvedSimulationInput, parentBlock, prepared)
+// Reads on top of a stored simulation run on the block it was simulated on, so they see the balances, fees and timestamps it reported even after the node's head advances.
+const createPreparedSimulationStateContext = async (ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationState: ResolvedSimulationState, blockTag: EthereumBlockTag = 'latest') => {
+	if (simulationState.kind === 'passthrough' || isNodeOnlyBlockTag(blockTag)) return undefined
+	if (simulationState.value.success === false) throw new JsonRpcResponseError(simulationState.value.jsonRpcError)
+	return await createPreparedSimulationExecutionContext(ethereumClientService, requestAbortController, toSimulationStateInputMinimalData(simulationState.value.simulationStateInput), simulationState.value.blockNumber)
 }
 
 const resolveSimulationBlockTag = (
@@ -269,17 +226,23 @@ export function getInputFieldFromDataOrInput(request: { input?: Uint8Array} | { 
 	return new Uint8Array()
 }
 
-// Snapshot readers keep the captured parent block and execution fees; only explicit input readers prepare against the current head.
-const createPreparedSimulationStateContext = async (ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationState: ResolvedSimulationState, blockTag: EthereumBlockTag = 'latest') => {
-	if (simulationState.kind === 'passthrough' || isNodeOnlyBlockTag(blockTag)) return undefined
-	if (simulationState.value.success === false) throw new JsonRpcResponseError(simulationState.value.jsonRpcError)
-	const input = simulationState.value.simulationStateInput
-	const { parentBlock, prepared } = await prepareSimulationExecution(ethereumClientService, requestAbortController, input, simulationState.value.blockNumber)
-	return createSimulationExecutionContext(input, parentBlock, withCapturedBlockOverrides(prepared, simulationState.value.simulatedBlocks))
+export const getSimulatedTransactionCount = async (ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationState: ResolvedSimulationState, address: bigint, blockTag: EthereumBlockTag = 'latest') => {
+	if (simulationState.kind === 'passthrough' || await canQueryNodeDirectly(simulationState.value, blockTag)) return await ethereumClientService.getTransactionCount(address, blockTag, requestAbortController)
+	const currentState = simulationState.value
+	if (currentState.success === false) throw new JsonRpcResponseError(currentState.jsonRpcError)
+	// The transactions of the simulation input up to the requested block raise the nonce of the block the simulation ran on: the input the simulated blocks came from, block for block, because only it carries the call the node ran for each transaction (getNonceRaisingCall).
+	const simulationInput = toSimulationStateInputMinimalData(currentState.simulationStateInput)
+	const includedInputBlocks = typeof blockTag === 'bigint' ? simulationInput.slice(0, Number(blockTag - currentState.blockNumber)) : simulationInput
+	return await getTransactionCountAfterTransactions(ethereumClientService, requestAbortController, includedInputBlocks, address, currentState.blockNumber)
 }
 
-export const getSimulatedTransactionCount = async (ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationState: ResolvedSimulationState, address: bigint, blockTag: EthereumBlockTag = 'latest') => {
-	return await getSimulatedTransactionCountFromPreparedInputContext(ethereumClientService, requestAbortController, await createPreparedSimulationStateContext(ethereumClientService, requestAbortController, simulationState, blockTag), address, blockTag)
+// The nonce field of a Gnosis Safe execution's own call, which is a display and hash sequence, not the Safe's account nonce: no account sends that call (getNonceRaisingCall). It is one more than the highest such field of the Safe's stacked executions, which stack removal never renumbers, so a removal can't make a stacked execution's number, and with it its hash, reusable. Its mock signature keeps it apart from ordinary transactions (getSignedTransactionForSimulation). Like ordinary transactions, two identical calls formed while both are pending confirmation still share a number and hash; that general mock-hash limitation is tracked in #1713.
+export const getSimulatedGnosisSafeCallNonce = async (ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationState: ResolvedSimulationState, safeAddress: bigint) => {
+	const stackedSafeCallNonces = simulationState.kind === 'passthrough' ? [] : simulationState.value.simulationStateInput.flatMap((block) => block.transactions)
+		.filter((transaction) => transaction.signedTransaction.from === safeAddress && authorizesExecutedCall(transaction))
+		.map((transaction) => transaction.signedTransaction.nonce)
+	if (stackedSafeCallNonces.length === 0) return await getSimulatedTransactionCount(ethereumClientService, requestAbortController, simulationState, safeAddress)
+	return stackedSafeCallNonces.reduce((highest, nonce) => max(highest, nonce)) + 1n
 }
 
 type Simulated1559BlockCall = Pick<IUnsignedTransaction1559, 'type' | 'from' | 'chainId' | 'nonce' | 'maxFeePerGas' | 'maxPriorityFeePerGas' | 'to' | 'value' | 'input'> & Partial<Pick<IUnsignedTransaction1559, 'gasLimit' | 'accessList'>>
@@ -300,6 +263,8 @@ export const createSimulationCallParams = (callParams: PartialEthereumTransactio
 
 type SimulateBlockCallOptions = {
 	extraOverrides?: StateOverrides
+	// Only internal state readers bypass signature emulation so code/storage reads observe the node's precompiles. Public calls and estimates always verify stack signatures.
+	purpose?: 'state-read'
 	simulateWithZeroBaseFee?: boolean
 	simulationPrefixBlockCount?: number
 }
@@ -307,13 +272,31 @@ type SimulateBlockCallOptions = {
 const isInactivePrecompileRelocationError = (error: unknown) => error instanceof JsonRpcResponseError
 	&& error.message.toLowerCase().includes('not a precompile')
 
-const getTransactionNonceContribution = (transaction: EthereumSendableSignedTransaction, address: bigint) => {
-	const senderContribution = transaction.from === address ? 1n : 0n
-	if (transaction.type !== '7702') return senderContribution
-	return transaction.authorizationList.reduce(
-		(contribution, authorization) => authorization.authority === address ? contribution + 1n : contribution,
-		senderContribution,
-	)
+// A transaction raises the nonces the call the node runs raises (getExecutedTransaction). For a Gnosis Safe execution that is its executor's nonce, not the Safe's: no account sends the Safe's own call, so its nonce field raises nothing, also before the input is prepared with the executor's call.
+const getNonceRaisingCall = (transaction: RpcTransaction) => transaction.executedTransaction === undefined && transaction.executedCallAuthorized ? undefined : getExecutedTransaction(transaction)
+
+// Project actual calls while retaining their input prefix, so authorization code reads see overrides and earlier execution effects rather than the final or base-chain state.
+const getTransactionCountAfterTransactions = async (ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, blocks: SimulationStateInputMinimalData, address: bigint, blockTag: EthereumBlockTag, preparedContext?: Pick<PreparedSimulationExecutionContext, 'parentBlock' | 'prepared'>) => {
+	const initialNonce = await ethereumClientService.getTransactionCount(address, blockTag, requestAbortController)
+	const transactions = blocks.flatMap(block => block.transactions)
+	let codeView = preparedContext
+	return await getAccountNonceAfterTransactions({
+		address, chainId: ethereumClientService.getChainId(), initialNonce,
+		transactions: transactions.map(transaction => {
+			const call = getNonceRaisingCall(transaction)
+			return { sender: call?.from, authorizationList: call?.type === '7702' ? call.authorizationList : [] }
+		}),
+		getCode: async (accountAddress, index) => {
+			if (codeView === undefined) {
+				const parentBlock = await ethereumClientService.getBlock(requestAbortController, blockTag === 'pending' ? 'latest' : blockTag)
+				if (parentBlock === null) throw new Error('Missing nonce-accounting parent block')
+				codeView = { parentBlock, prepared: await ethereumClientService.prepareEthSimulateV1Input(blocks, parentBlock.number, requestAbortController) }
+			}
+			const result = await probeSimulatedCode(ethereumClientService, requestAbortController, codeView.prepared, codeView.parentBlock, { transactionIndex: index }, accountAddress)
+			if (result.statusCode === 'failure') throw new Error('Unable to resolve authority code before the transaction')
+			return result.getCodeReturn
+		},
+	})
 }
 
 const createSimulatedBlockCall = (transaction: SimulatedBlockCall): SimulateBlockCalls['calls'][number] => {
@@ -336,36 +319,31 @@ const createSimulatedBlockCall = (transaction: SimulatedBlockCall): SimulateBloc
 	}
 }
 
+// A block appended after a prepared simulation prefix keeps verifying the simulated signatures of that prefix only if it carries their ecrecover override itself.
+const getEcRecoverOverrideAfterPrefix = async (context: PreparedSimulationExecutionContext | undefined, simulationPrefixBlockCount: number) => await getSignedMessagesEcRecoverOverride((context?.prepared.rpcBlocks.slice(0, simulationPrefixBlockCount) ?? []).flatMap((block) => block.signedMessages))
+
 const simulateBlockCallWithPreparedInputContext = async (
 	ethereumClientService: EthereumClientService,
 	requestAbortController: AbortController | undefined,
 	context: PreparedSimulationExecutionContext | undefined,
 	transaction: SimulatedBlockCall,
-	options: SimulateBlockCallOptions = {},
+	options: SimulateBlockCallOptions,
 ) => {
 	const extraOverrides = options.extraOverrides ?? {}
 	const simulateWithZeroBaseFee = options.simulateWithZeroBaseFee ?? false
 	const simulationPrefixBlockCount = options.simulationPrefixBlockCount ?? context?.executionBlocks.length ?? 0
 	const parentBlock = context?.parentBlock ?? await ethereumClientService.getBlock(requestAbortController)
 	if (parentBlock === null) throw new Error('The latest block is null')
-	if (simulationPrefixBlockCount < 0 || simulationPrefixBlockCount > (context?.executionBlocks.length ?? 0)) throw new Error('Simulation prefix block count is out of bounds')
-	const simulationPrefix = context?.prepared.request.params[0].blockStateCalls.slice(0, simulationPrefixBlockCount) ?? []
-	const previousBlockOverride = simulationPrefixBlockCount === 0 ? undefined : context?.prepared.blockOverrides[simulationPrefixBlockCount - 1]
-	const previousBlockTime = previousBlockOverride?.time ?? parentBlock.timestamp
-	const baseFeePerGas = parentBlock.baseFeePerGas === undefined ? 15_000_000n : parentBlock.baseFeePerGas
+	const { prefix: simulationPrefix, previousBlockOverride } = getPreparedSimulationPrefix(context?.prepared, { blockCount: simulationPrefixBlockCount })
 	const blockStateCalls: readonly SimulateBlockCalls[] = [
 		...simulationPrefix,
 		{
 			calls: [createSimulatedBlockCall(transaction)],
-			blockOverrides: {
-				...(previousBlockOverride ?? { feeRecipient: parentBlock.miner }),
-				baseFeePerGas: simulateWithZeroBaseFee ? 0n : baseFeePerGas,
-				time: getNextBlockTimeStampOverride(previousBlockTime, DEFAULT_BLOCK_MANIPULATION),
-			},
-			stateOverrides: extraOverrides,
+			blockOverrides: getAppendedSimulationBlockOverrides(parentBlock, previousBlockOverride, simulateWithZeroBaseFee),
+			stateOverrides: options.purpose !== 'state-read' ? mergeEcRecoverOverridePreservingExplicitPrecompiles(await getEcRecoverOverrideAfterPrefix(context, simulationPrefixBlockCount), extraOverrides) : extraOverrides,
 		},
 	]
-	const simulationResult = await ethereumClientService.ethSimulateV1Request({ method: 'eth_simulateV1', params: [{ blockStateCalls, traceTransfers: true, validation: false }, parentBlock.number] }, requestAbortController)
+	const simulationResult = await ethereumClientService.ethSimulateV1(blockStateCalls, parentBlock.number, requestAbortController)
 	const lastBlock = simulationResult[simulationResult.length - 1]
 	return lastBlock?.calls[0]
 }
@@ -375,7 +353,7 @@ const simulateBlockCallOnTopOfSimulationInput = async (
 	requestAbortController: AbortController | undefined,
 	simulationStateInput: SimulationStateInputMinimalData | undefined,
 	transaction: SimulatedBlockCall,
-	options: SimulateBlockCallOptions = {},
+	options: SimulateBlockCallOptions,
 ) => {
 	return await simulateBlockCallWithPreparedInputContext(
 		ethereumClientService,
@@ -391,8 +369,7 @@ export const simulateEstimateGas = async (ethereumClientService: EthereumClientS
 	return await simulateEstimateGasWithPreparedContext(ethereumClientService, requestAbortController, await createPreparedSimulationStateContext(ethereumClientService, requestAbortController, simulationState), data, blockDelta)
 }
 
-export const getAddressToMakeRich = async (settingsSnapshot?: Settings) => {
-	const settings = settingsSnapshot ?? await getSettings()
+export const getAddressToMakeRich = async (settings: Settings) => {
 	if (!settings.simulationMode) return undefined
 	return await getMakeCurrentAddressRich() ? settings.activeSimulationAddress : undefined
 }
@@ -436,7 +413,7 @@ const inspectSimulationInput = async (
 		return {
 			success: true,
 			base,
-			groupedEthSimulateV1CallResult: simulationStateInput.map((inputBlock) => {
+			groupedEthSimulateV1CallResult: toSimulationStateInputMinimalData(simulationStateInput).map((inputBlock) => {
 				previousTimestamp = getNextBlockTimeStampOverride(previousTimestamp, inputBlock.blockTimeManipulation || DEFAULT_BLOCK_MANIPULATION)
 				return {
 					inputBlock,
@@ -448,7 +425,7 @@ const inspectSimulationInput = async (
 		}
 	}
 	try {
-		const { prepared, result: ethSimulateV1CallResult } = await ethereumClientService.simulatePrepared(simulationStateInput, parentBlock.number, requestAbortController)
+		const { prepared, result: ethSimulateV1CallResult } = await ethereumClientService.simulatePrepared(toSimulationStateInputMinimalData(simulationStateInput), parentBlock.number, requestAbortController)
 		const groupedEthSimulateV1CallResult = groupEthSimulateV1ResultByInputBlocks(prepared, ethSimulateV1CallResult)
 		return {
 			success: true,
@@ -520,7 +497,7 @@ export const createSimulationState = async (ethereumClientService: EthereumClien
 		executionSimulationState.simulatedBlocks.map((block) => ({
 			inputBlock: {
 				stateOverrides: block.stateOverrides,
-				transactions: block.simulatedTransactions.map((transaction) => ({ signedTransaction: transaction.preSimulationTransaction.signedTransaction })),
+				transactions: block.simulatedTransactions.map((transaction) => toSimulationStateInputMinimalTransaction(transaction.preSimulationTransaction)),
 				signedMessages: block.signedMessages,
 				blockTimeManipulation: block.blockTimeManipulation,
 				simulateWithZeroBaseFee: false,
@@ -584,7 +561,7 @@ const createPreparedSimulatedExecutionBlocks = async (
 	})
 }
 
-export const appendTransactionsToInput = (simulationStateInput: SimulationStateInput, transactions: PreSimulationTransaction[], blockDelta: number | undefined = undefined, stateOverrides: StateOverrides = {}, simulateWithZeroBaseFee = false): SimulationStateInput => {
+export const appendTransactionsToInput = (simulationStateInput: SimulationStateInput, transactions: PreSimulationTransaction[], blockDelta: number | undefined = undefined, stateOverrides: StateOverrides = {}): SimulationStateInput => {
 	const blockToAppendTo = blockDelta ?? simulationStateInput.length
 	const mergeStateSets = (oldOverrides: StateOverrides, newOverrides: StateOverrides) => {
 		const copy = { ...oldOverrides }
@@ -605,7 +582,7 @@ export const appendTransactionsToInput = (simulationStateInput: SimulationStateI
 	}
 	return [
 		...simulationStateInput,
-		{ stateOverrides, transactions: newTransactions, signedMessages: [], blockTimeManipulation: DEFAULT_BLOCK_MANIPULATION, simulateWithZeroBaseFee }
+		{ stateOverrides, transactions: newTransactions, signedMessages: [], blockTimeManipulation: DEFAULT_BLOCK_MANIPULATION, simulateWithZeroBaseFee: false }
 	]
 }
 
@@ -619,6 +596,8 @@ export const getNonceFixedSimulationStateInput = async(ethereumClientService: Et
 		return callResult.status === 'failure'
 		&& callResult.error.message === 'wrong transaction nonce' //TODO, change to error code
 		&& transaction.originalRequestParameters.method === 'eth_sendTransaction'
+		// The node runs a Gnosis Safe execution as its executor's call, whose nonce its preparation sets, so the Safe's own nonce field can't fix it.
+		&& !authorizesExecutedCall(transaction)
 	}
 	const simulationInspection = await inspectSimulationInput(ethereumClientService, requestAbortController, simulationStateInput)
 	if (simulationInspection.success === false) return { nonceFixed: false, simulationStateInput }
@@ -649,7 +628,8 @@ export const getNonceFixedSimulationStateInput = async(ethereumClientService: Et
 			}
 			const fixedTransaction = await fixTransaction()
 			processedTransactions.push(fixedTransaction)
-			knownPreviousNonce.set(fromString, fixedTransaction.signedTransaction.nonce)
+			// A Gnosis Safe execution raises no nonce of the Safe (getNonceRaisingCall).
+			if (!authorizesExecutedCall(fixedTransaction)) knownPreviousNonce.set(fromString, fixedTransaction.signedTransaction.nonce)
 		}
 		const oldBlock = simulationStateInput[blockIndex]
 		if (oldBlock === undefined) throw new Error('missing block when checking for nonces')
@@ -678,6 +658,8 @@ const usesInterceptorFilledMaxFeePerGas = (transaction: PreSimulationTransaction
 	return transaction.originalRequestParameters.method === 'eth_sendTransaction'
 		&& isFeeMarketPreSimulationTransaction(transaction)
 		&& !hasExplicitMaxFeePerGas(transaction.originalRequestParameters.params[0].maxFeePerGas)
+		// A Gnosis Safe execution's own call has no fees: its executor pays them (prepareSafeExecutionSimulationInput).
+		&& !authorizesExecutedCall(transaction)
 }
 
 const getBaseFeeAdjustedTransaction = (
@@ -872,11 +854,8 @@ export const getSimulatedTransactionReceipt = async (ethereumClientService: Ethe
 	return await ethereumClientService.getTransactionReceipt(hash, requestAbortController)
 }
 
-// Balance reads use the captured execution results; call and code reads replay that same captured block context when querying additional state.
 export const getSimulatedBalance = async (ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationState: ResolvedSimulationState, address: bigint, blockTag: EthereumBlockTag = 'latest'): Promise<bigint> => {
-	if (simulationState.kind === 'passthrough') return await ethereumClientService.getBalance(address, blockTag, requestAbortController)
-	const nodeBlockTag = resolveSimulationBlockTag(simulationState.value.blockNumber, 0, blockTag)
-	if (await canQueryNodeDirectly(simulationState.value, blockTag)) return await ethereumClientService.getBalance(address, nodeBlockTag, requestAbortController)
+	if (simulationState.kind === 'passthrough' || await canQueryNodeDirectly(simulationState.value, blockTag)) return await ethereumClientService.getBalance(address, blockTag, requestAbortController)
 	const currentState = simulationState.value
 	const ethBalances = new Map<bigint, bigint>()
 	if (currentState.success === false) throw new JsonRpcResponseError(currentState.jsonRpcError)
@@ -894,19 +873,13 @@ export const getSimulatedBalance = async (ethereumClientService: EthereumClientS
 	}
 	const balance = ethBalances.get(address)
 	if (balance !== undefined) return balance
-	return await ethereumClientService.getBalance(address, nodeBlockTag, requestAbortController)
+	return await ethereumClientService.getBalance(address, currentState.blockNumber, requestAbortController)
 }
 
-type SimulatedCodeResult = { readonly statusCode: 'success', readonly getCodeReturn: EthereumData } | { readonly statusCode: 'failure', readonly getCodeReturn?: undefined }
-
 export const getSimulatedCode = async (ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationState: ResolvedSimulationState, address: bigint, blockTag: EthereumBlockTag = 'latest'): Promise<SimulatedCodeResult> => {
-	if (simulationState.kind === 'passthrough' || await canQueryNodeDirectly(simulationState.value, blockTag)) {
-		const nodeTag = simulationState.kind === 'simulated' ? resolveSimulationBlockTag(simulationState.value.blockNumber, 0, blockTag) : blockTag
-		return { statusCode: 'success', getCodeReturn: await ethereumClientService.getCode(address, nodeTag, requestAbortController) }
-	}
-	if (simulationState.kind === 'simulated' && simulationState.value.success === false) return { statusCode: 'failure' }
-	const context = await createPreparedSimulationStateContext(ethereumClientService, requestAbortController, simulationState, blockTag)
-	return await getSimulatedCodeWithPreparedContext(ethereumClientService, requestAbortController, context, address, blockTag)
+	if (simulationState.kind === 'passthrough' || await canQueryNodeDirectly(simulationState.value, blockTag)) return await getSimulatedCodeFromPreparedContext(ethereumClientService, requestAbortController, undefined, address, blockTag)
+	if (!simulationState.value.success) return { statusCode: 'failure' }
+	return await getSimulatedCodeWithInput(ethereumClientService, requestAbortController, toSimulationStateInputMinimalData(simulationState.value.simulationStateInput), address, blockTag, simulationState.value.blockNumber)
 }
 
 const getSimulatedMockBlockFromPreparedContext = async (
@@ -962,17 +935,10 @@ const getSimulatedTransactionCountFromPreparedInputContext = async (
 	}
 	const baseBlockNumber = context.parentBlock.number
 	if (canQueryNodeDirectlyFromInput(baseBlockNumber, context.executionBlocks.length, blockTag)) {
-		return await ethereumClientService.getTransactionCount(address, resolveSimulationBlockTag(baseBlockNumber, 0, blockTag), requestAbortController)
+		return await ethereumClientService.getTransactionCount(address, blockTag, requestAbortController)
 	}
-	const resolvedBlockTag = resolveSimulationBlockTag(baseBlockNumber, context.executionBlocks.length, blockTag)
-	const blockNumToUseForChain = typeof resolvedBlockTag === 'bigint' ? min(resolvedBlockTag, context.parentBlock.number) : resolvedBlockTag
-	let addedTransactions = 0n
-	for (const block of getExecutionBlocksUpToTag(context, blockTag)) {
-		for (const transaction of block.inputBlock.transactions) {
-			addedTransactions += getTransactionNonceContribution(transaction.signedTransaction, address)
-		}
-	}
-	return (await ethereumClientService.getTransactionCount(address, blockNumToUseForChain, requestAbortController)) + addedTransactions
+	const includedInputBlocks = getExecutionBlocksUpToTag(context, blockTag).map(block => block.inputBlock)
+	return await getTransactionCountAfterTransactions(ethereumClientService, requestAbortController, includedInputBlocks, address, baseBlockNumber, context)
 }
 
 export const getSimulatedTransactionCountFromInput = async (
@@ -1107,9 +1073,11 @@ export const ethSimulateV1FromInput = async (
 	if (request.params[0].validation === true) throwEthSimulateV1ValidationWithSimulationStackError()
 
 	const simulationPrefixBlockStateCalls = context.prepared.request.params[0].blockStateCalls.slice(0, simulationPrefixBlockCount)
+	const ecRecoverOverride = await getEcRecoverOverrideAfterPrefix(context, simulationPrefixBlockCount)
+	const requestedBlockStateCalls = request.params[0].blockStateCalls.map((blockStateCall) => ({ ...blockStateCall, stateOverrides: mergeEcRecoverOverridePreservingExplicitPrecompiles(ecRecoverOverride, blockStateCall.stateOverrides ?? {}) }))
 	const payload: EthSimulateV1Params['params'][0] = {
 		...request.params[0],
-		blockStateCalls: [...simulationPrefixBlockStateCalls, ...request.params[0].blockStateCalls],
+		blockStateCalls: [...simulationPrefixBlockStateCalls, ...requestedBlockStateCalls],
 		validation: false,
 	}
 	const prefixedRequest: EthSimulateV1Params = {
@@ -1125,8 +1093,8 @@ export const ethSimulateV1FromInput = async (
 }
 
 export async function getSimulatedBlockFromInput(ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationStateInput: ResolvedSimulationInput, blockTag?: EthereumBlockTag, fullObjects?: true): Promise<EthereumBlockHeader>
-export async function getSimulatedBlockFromInput(ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationStateInput: ResolvedSimulationInput, blockTag: EthereumBlockTag, fullObjects: false): Promise<EthereumBlockHeaderWithTransactionHashes>
 export async function getSimulatedBlockFromInput(ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationStateInput: ResolvedSimulationInput, blockTag: EthereumBlockTag, fullObjects: boolean): Promise<EthereumBlockHeader | EthereumBlockHeaderWithTransactionHashes>
+export async function getSimulatedBlockFromInput(ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationStateInput: ResolvedSimulationInput, blockTag: EthereumBlockTag, fullObjects: false): Promise<EthereumBlockHeaderWithTransactionHashes>
 export async function getSimulatedBlockFromInput(ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationStateInput: ResolvedSimulationInput, blockTag: EthereumBlockTag = 'latest', fullObjects = true): Promise<EthereumBlockHeader | EthereumBlockHeaderWithTransactionHashes> {
 	const context = await createPreparedSimulationExecutionContext(ethereumClientService, requestAbortController, simulationStateInput)
 	if (context === undefined || canQueryNodeDirectlyFromInput(context.parentBlock.number, context.executionBlocks.length, blockTag)) {
@@ -1182,8 +1150,8 @@ const simulatedCallWithPreparedInputContext = async (
 	requestAbortController: AbortController | undefined,
 	context: PreparedSimulationExecutionContext | undefined,
 	params: SimulatedCallParams,
-	blockTag: EthereumBlockTag = 'latest',
-	extraOverrides: StateOverrides = {},
+	blockTag: EthereumBlockTag,
+	callOverrides: SimulateBlockCallOptions,
 ) => {
 	if (isNodeOnlyBlockTag(blockTag)) {
 		try {
@@ -1206,7 +1174,7 @@ const simulatedCallWithPreparedInputContext = async (
 		...(params.gasLimit === undefined ? {} : { gasLimit: params.gasLimit }),
 	} as const
 	try {
-		const callResult = await simulateBlockCallWithPreparedInputContext(ethereumClientService, requestAbortController, context, transaction, { extraOverrides })
+		const callResult = await simulateBlockCallWithPreparedInputContext(ethereumClientService, requestAbortController, context, transaction, callOverrides)
 		if (callResult === undefined) throw new Error('failed to get last call in eth simulate')
 		if (callResult.status === 'failure') return { error: callResult.error }
 		return { result: callResult.returnData }
@@ -1225,16 +1193,41 @@ export const simulatedCallFromInput = async (
 	simulationStateInput: ResolvedSimulationInput,
 	params: SimulatedCallParams,
 	blockTag: EthereumBlockTag = 'latest',
-	extraOverrides: StateOverrides = {},
+	// The block the simulation input runs on top of; a caller that prepared the input for a specific parent block passes it, so a newer block cannot change the state the call sees.
+	baseBlockTag: EthereumBlockTag = 'latest',
 ) => {
 	return await simulatedCallWithPreparedInputContext(
 		ethereumClientService,
 		requestAbortController,
-		await createPreparedSimulationExecutionContext(ethereumClientService, requestAbortController, simulationStateInput),
+		await createPreparedSimulationExecutionContext(ethereumClientService, requestAbortController, simulationStateInput, baseBlockTag),
 		params,
 		blockTag,
-		extraOverrides,
+		{},
 	)
+}
+
+const getSimulatedCodeFromPreparedContext = async (
+	ethereumClientService: EthereumClientService,
+	requestAbortController: AbortController | undefined,
+	context: PreparedSimulationExecutionContext | undefined,
+	address: bigint,
+	blockTag: EthereumBlockTag = 'latest',
+): Promise<SimulatedCodeResult> => {
+	if (context === undefined || canQueryNodeDirectlyFromInput(context.parentBlock.number, context.executionBlocks.length, blockTag)) return { statusCode: 'success', getCodeReturn: await ethereumClientService.getCode(address, blockTag, requestAbortController) }
+	const prefixCount = getExecutionBlocksUpToTag(context, blockTag).length
+	return await probeSimulatedCode(ethereumClientService, requestAbortController, context.prepared, context.parentBlock, { blockCount: prefixCount }, address)
+}
+
+// Context construction belongs to the code-view failure boundary too; malformed ABI data and unexpected preparation failures still propagate.
+const getSimulatedCodeWithInput = async (ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, input: ResolvedSimulationInput | SimulationStateInputMinimalData, address: bigint, blockTag: EthereumBlockTag, baseBlockTag: EthereumBlockTag = 'latest'): Promise<SimulatedCodeResult> => {
+	let context
+	try {
+		context = isNodeOnlyBlockTag(blockTag) ? undefined : await createPreparedSimulationExecutionContext(ethereumClientService, requestAbortController, input, baseBlockTag)
+	} catch (error: unknown) {
+		if (error instanceof JsonRpcResponseError) return { statusCode: 'failure' }
+		throw error
+	}
+	return await getSimulatedCodeFromPreparedContext(ethereumClientService, requestAbortController, context, address, blockTag)
 }
 
 export const getSimulatedCodeFromInput = async (
@@ -1244,43 +1237,7 @@ export const getSimulatedCodeFromInput = async (
 	address: bigint,
 	blockTag: EthereumBlockTag = 'latest',
 ): Promise<SimulatedCodeResult> => {
-	return await getSimulatedCodeWithPreparedContext(ethereumClientService, requestAbortController, await createPreparedSimulationExecutionContext(ethereumClientService, requestAbortController, simulationStateInput), address, blockTag)
-}
-
-const getSimulatedCodeWithPreparedContext = async (
-	ethereumClientService: EthereumClientService,
-	requestAbortController: AbortController | undefined,
-	context: PreparedSimulationExecutionContext | undefined,
-	address: bigint,
-	blockTag: EthereumBlockTag = 'latest',
-): Promise<SimulatedCodeResult> => {
-	if (context === undefined || canQueryNodeDirectlyFromInput(context.parentBlock.number, context.executionBlocks.length, blockTag)) {
-		return {
-			statusCode: 'success',
-			getCodeReturn: await ethereumClientService.getCode(address, context === undefined ? blockTag : resolveSimulationBlockTag(context.parentBlock.number, 0, blockTag), requestAbortController)
-		} as const
-	}
-	const input = stringToUint8Array(encodeFunctionCall(getCodeAbi, 'at', [addressString(address)]))
-	const getCodeTransaction = {
-		type: '1559',
-		from: MOCK_ADDRESS,
-		chainId: ethereumClientService.getChainId(),
-		maxFeePerGas: 0n,
-		maxPriorityFeePerGas: 0n,
-		to: GET_CODE_CONTRACT,
-		value: 0n,
-		input,
-		accessList: []
-	} as const
-	try {
-		const result = await simulatedCallWithPreparedInputContext(ethereumClientService, requestAbortController, context, getCodeTransaction, blockTag, getCodeStateOverrides())
-		if ('error' in result) return { statusCode: 'failure' } as const
-		const parsed = decodeFunctionOutput(getCodeAbi, 'at', result.result)
-		return { statusCode: 'success', getCodeReturn: EthereumData.parse(parsed) } as const
-	} catch(error: unknown) {
-		if (error instanceof JsonRpcResponseError) return { statusCode: 'failure' } as const
-		throw error
-	}
+	return await getSimulatedCodeWithInput(ethereumClientService, requestAbortController, simulationStateInput, address, blockTag)
 }
 
 export const getSimulatedStorageAtFromInput = async (
@@ -1318,21 +1275,22 @@ export const getSimulatedStorageAtFromInput = async (
 		{
 			extraOverrides: { [addressString(address)]: createStorageReaderAccountOverride(relocatePrecompile) },
 			simulationPrefixBlockCount,
+			purpose: 'state-read',
 		},
 	)
 
 	// Precompile availability varies by chain and fork. Relocation asks the node whether a reserved address is active and prevents precompile dispatch from taking precedence over the injected storage-reader code. Inactive reserved addresses are retried without relocation.
-	const simulateStorageLookupWithPrecompileRelocationFallback = async () => {
-		const isReservedPrecompileAddress = address >= 0n && address <= PRECOMPILE_RESERVED_ADDRESS_MAX
-		if (!isReservedPrecompileAddress) return await simulateStorageLookup(false)
+	let result
+	if (address >= 0n && address <= PRECOMPILE_RESERVED_ADDRESS_MAX) {
 		try {
-			return await simulateStorageLookup(true)
+			result = await simulateStorageLookup(true)
 		} catch (error) {
 			if (!isInactivePrecompileRelocationError(error)) throw error
-			return await simulateStorageLookup(false)
+			result = await simulateStorageLookup(false)
 		}
+	} else {
+		result = await simulateStorageLookup(false)
 	}
-	const result = await simulateStorageLookupWithPrecompileRelocationFallback()
 	if (result === undefined) throw new Error('Failed to execute simulated storage lookup')
 	if (result.status === 'failure') {
 		throw new JsonRpcResponseError({
@@ -1372,17 +1330,6 @@ export const getSimulatedBalanceFromInput = async (
 	return await ethereumClientService.getBalance(address, blockTag, requestAbortController)
 }
 
-export const simulateEstimateGasFromInput = async (
-	ethereumClientService: EthereumClientService,
-	requestAbortController: AbortController | undefined,
-	simulationStateInput: ResolvedSimulationInput,
-	data: PartialEthereumTransaction,
-	blockDelta: number | undefined = undefined,
-	extraOverrides: StateOverrides = {},
-): Promise<{ error: ErrorWithCodeAndOptionalData } | { gas: bigint }> => {
-	return await simulateEstimateGasWithPreparedContext(ethereumClientService, requestAbortController, await createPreparedSimulationExecutionContext(ethereumClientService, requestAbortController, simulationStateInput), data, blockDelta, extraOverrides)
-}
-
 const simulateEstimateGasWithPreparedContext = async (
 	ethereumClientService: EthereumClientService,
 	requestAbortController: AbortController | undefined,
@@ -1402,6 +1349,7 @@ const simulateEstimateGasWithPreparedContext = async (
 		from: sendAddress,
 		chainId: ethereumClientService.getChainId(),
 		nonce: await transactionCount,
+		// Ideally, we would estimate using the correct base fee and priority fee values. However, doing so would require the account to hold enough ETH to cover the gas cost of an entire block, which is not a reasonable expectation.
 		maxFeePerGas: 0n,
 		maxPriorityFeePerGas: 0n ,
 		...(data.gas === undefined ? {} : { gasLimit: data.gas }),
@@ -1426,6 +1374,17 @@ const simulateEstimateGasWithPreparedContext = async (
 		if (error instanceof JsonRpcResponseError) return jsonRpcErrorToGasEstimate(error)
 		throw error
 	}
+}
+
+export const simulateEstimateGasFromInput = async (
+	ethereumClientService: EthereumClientService,
+	requestAbortController: AbortController | undefined,
+	simulationStateInput: ResolvedSimulationInput,
+	data: PartialEthereumTransaction,
+	blockDelta: number | undefined = undefined,
+	extraOverrides: StateOverrides = {},
+): Promise<{ error: ErrorWithCodeAndOptionalData } | { gas: bigint }> => {
+	return await simulateEstimateGasWithPreparedContext(ethereumClientService, requestAbortController, await createPreparedSimulationExecutionContext(ethereumClientService, requestAbortController, simulationStateInput), data, blockDelta, extraOverrides)
 }
 
 const getLogsOfPreparedSimulatedExecutionBlock = (executionBlock: PreparedSimulatedExecutionBlock, logFilter: EthGetLogsRequest): EthGetLogsResponse => {
@@ -1542,8 +1501,19 @@ function getSignedTransactionWithBlockData(
 	}
 }
 
-export const simulatedCall = async (ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationState: ResolvedSimulationState, params: SimulatedCallParams, blockTag: EthereumBlockTag = 'latest', extraOverrides: StateOverrides = {}) => {
-	return await simulatedCallWithPreparedInputContext(ethereumClientService, requestAbortController, await createPreparedSimulationStateContext(ethereumClientService, requestAbortController, simulationState, blockTag), params, blockTag, extraOverrides)
+type SimulatedCallArguments = [
+	ethereumClientService: EthereumClientService,
+	requestAbortController: AbortController | undefined,
+	simulationState: ResolvedSimulationState,
+	params: SimulatedCallParams,
+	blockTag: EthereumBlockTag,
+]
+
+// Public calls always include simulated signatures; internal state readers use the private implementation.
+export const simulatedCall = (...args: SimulatedCallArguments) => simulatedCallWithOptions(...args, {})
+
+const simulatedCallWithOptions = async (...[ethereumClientService, requestAbortController, simulationState, params, blockTag, callOverrides]: [...SimulatedCallArguments, SimulateBlockCallOptions]) => {
+	return await simulatedCallWithPreparedInputContext(ethereumClientService, requestAbortController, await createPreparedSimulationStateContext(ethereumClientService, requestAbortController, simulationState, blockTag), params, blockTag, callOverrides)
 }
 
 export const getSimulatedErc20Balance = async (
@@ -1553,23 +1523,25 @@ export const getSimulatedErc20Balance = async (
 	token: EthereumAddress,
 	owner: EthereumAddress,
 ): Promise<bigint | undefined> => {
-	const response = await simulatedCall(ethereumClientService, requestAbortController, simulationState, {
+	const response = await simulatedCallWithOptions(ethereumClientService, requestAbortController, simulationState, {
 		to: token,
 		from: owner,
 		value: 0n,
 		input: stringToUint8Array(encodeFunctionCall(Erc20ABI, 'balanceOf', [addressString(owner)])),
 		maxFeePerGas: 0n,
 		maxPriorityFeePerGas: 0n,
-	})
+	}, 'latest', { purpose: 'state-read' })
 	if ('error' in response) return undefined
 	return decodeFunctionOutputSafely(Erc20ABI, 'balanceOf', response.result, (value): value is bigint => typeof value === 'bigint')
 }
+
+const isEthBalanceQuery = (balanceQuery: BalanceQuery) => balanceQuery.token === ETHEREUM_LOGS_LOGGER_ADDRESS && balanceQuery.type === 'ERC20'
 
 const getSimulatedTokenBalances = async (ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationStateInput: SimulationStateInputMinimalData, balanceQueries: BalanceQuery[]): Promise<TokenBalancesAfter> => {
 	if (balanceQueries.length === 0) return []
 	const deduplicatedBalanceQueries = deduplicateByFunction(balanceQueries, (query: BalanceQuery) => `${ query.type }-${ query.token }-${ query.owner }${ query.type === 'ERC1155' ? `${ query.tokenId }` : '' }`)
 	const tokenAndEthBalancesInputData = stringToUint8Array(encodeFunctionCall(Multicall3ABI, 'aggregate3', [deduplicatedBalanceQueries.map((balanceQuery) => {
-		if (balanceQuery.token === ETHEREUM_LOGS_LOGGER_ADDRESS && balanceQuery.type === 'ERC20') {
+		if (isEthBalanceQuery(balanceQuery)) {
 			return {
 				target: addressString(MULTICALL3),
 				allowFailure: true,
@@ -1600,7 +1572,19 @@ const getSimulatedTokenBalances = async (ethereumClientService: EthereumClientSe
 		nonce: 0n,
 		chainId: ethereumClientService.getChainId(),
 	} as const
-	const aggregate3CallResult = await simulateBlockCallOnTopOfSimulationInput(ethereumClientService, requestAbortController, simulationStateInput, callTransaction)
+	const aggregate3CallResult = await simulateBlockCallOnTopOfSimulationInput(ethereumClientService, requestAbortController, simulationStateInput, callTransaction, { purpose: 'state-read' })
+	const tokenBalanceQueries = deduplicatedBalanceQueries.filter((balanceQuery) => !isEthBalanceQuery(balanceQuery))
+	if (aggregate3CallResult?.status === 'failure' && tokenBalanceQueries.length > 0) {
+		// allowFailure does not protect the batch: Multicall3 still pays to copy each token's reply, so one contract can run the whole call out of gas, and the failure does not say which one. getEthBalance runs no token code, so ETH balances are retried alone and every token balance stays unknown, which the UI hides rather than showing as zero.
+		const ethBalances = await getSimulatedTokenBalances(ethereumClientService, requestAbortController, simulationStateInput, deduplicatedBalanceQueries.filter(isEthBalanceQuery))
+		return [...ethBalances, ...tokenBalanceQueries.map((balanceQuery) => ({
+			token: balanceQuery.token,
+			tokenId: 'tokenId' in balanceQuery ? balanceQuery.tokenId : undefined,
+			owner: balanceQuery.owner,
+			balance: undefined,
+		}))]
+	}
+
 	if (aggregate3CallResult === undefined || aggregate3CallResult.status === 'failure') throw Error('Failed aggregate3')
 	const multicallReturnData = decodeFunctionOutput(Multicall3ABI, 'aggregate3', dataStringWith0xStart(aggregate3CallResult.returnData))
 	if (multicallReturnData.length !== deduplicatedBalanceQueries.length) throw Error('Got wrong number of balances back')
@@ -1629,7 +1613,7 @@ export const getTokenBalancesAfterForTransaction = async (
 	callResult: EthSimulateV1CallResult,
 	transaction: EthereumSendableSignedTransaction,
 ): Promise<TokenBalancesAfter> => {
-	return getSimulatedTokenBalances(ethereumClientService, requestAbortController, simulationStateInput, getTokenBalanceQueriesForTransaction(callResult, transaction))
+	return getSimulatedTokenBalances(ethereumClientService, requestAbortController, toSimulationStateInputMinimalData(simulationStateInput), getTokenBalanceQueriesForTransaction(callResult, transaction))
 }
 
 const sliceSimulationStateInput = (simulationStateInput: SimulationStateInput, blockIndex: number, transactionIndex: number) => {

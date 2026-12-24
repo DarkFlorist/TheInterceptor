@@ -65,7 +65,7 @@ export type MockElement = MockNodeFields & {
 	onscroll: unknown
 	scrollTop: number
 	readonly attributes: Readonly<Record<string, string>>
-	readonly eventListeners: Map<string, Set<MockEventListener>>
+	readonly eventListeners: ListenerRegistry
 	readonly style: MockStyle
 	setAttribute: (name: string, value: unknown) => void
 	removeAttribute: (name: string) => void
@@ -74,13 +74,18 @@ export type MockElement = MockNodeFields & {
 	addEventListener: (type: string, listener: MockEventListener) => void
 	removeEventListener: (type: string, listener: MockEventListener) => void
 	dispatchEvent: (event: Event) => boolean
-	focus: () => undefined
-	blur: () => undefined
+	// Stands for keyboard focus, which :focus-visible reports.
+	focus: () => void
+	blur: () => void
+	// Dispatches the events of a real click. As in a browser, focus only changes when the element did not have it, so an element with keyboard focus keeps :focus-visible through the click.
+	clickWithPointer: () => void
+	// Supports only ':focus-visible'.
+	matches: (selector: string) => boolean
 	// Form controls keep the message from setCustomValidity; reportValidity reports whether it is empty, without showing anything.
 	validationMessage: string
 	setCustomValidity: (message: string) => void
 	reportValidity: () => boolean
-	showPopover: () => undefined
+	showPopover: () => void
 	hidePopover: () => undefined
 	togglePopover: () => undefined
 	getBoundingClientRect: () => MockRect
@@ -103,8 +108,12 @@ export type MockNode = MockTextNode | MockElement
 
 export type MockDocument = {
 	readonly body: MockElement
-	addEventListener: () => undefined
-	removeEventListener: () => undefined
+	// Set by focus and cleared by blur. Unlike a browser, removing the focused element does not reset it, so code under test must also check that it is still connected.
+	activeElement: MockElement | null
+	readonly eventListeners: ListenerRegistry
+	addEventListener: (type: string, listener: MockEventListener) => void
+	removeEventListener: (type: string, listener: MockEventListener) => void
+	dispatchEvent: (event: Event) => boolean
 	createElement: (tagName: string) => MockElement
 	createElementNS: (namespace: string, tagName: string) => MockElement
 	createTextNode: (data: string) => MockTextNode
@@ -199,6 +208,14 @@ function createStyle(): MockStyle {
 	return style
 }
 
+type ListenerRegistry = Map<string, Set<MockEventListener>>
+
+function addListener(registry: ListenerRegistry, type: string, listener: MockEventListener) {
+	const listeners = registry.get(type) ?? new Set()
+	listeners.add(listener)
+	registry.set(type, listeners)
+}
+
 // Each installDomMock() registers its elements here so that the Element, HTMLDivElement and HTMLDialogElement globals it installs only match its own nodes.
 type ElementOwner = {
 	readonly elements: WeakSet<object>
@@ -207,6 +224,7 @@ type ElementOwner = {
 
 function createElement(ownerDocument: MockDocument, tagName: string, owner: ElementOwner | undefined): MockElement {
 	const attributes: Record<string, string> = {}
+	let isFocusedByPointer = false
 	const element: MockElement = {
 		nodeType: ELEMENT_NODE,
 		ownerDocument,
@@ -235,11 +253,7 @@ function createElement(ownerDocument: MockDocument, tagName: string, owner: Elem
 		removeAttribute: (name) => { delete attributes[name] },
 		getAttribute: (name) => attributes[name] ?? null,
 		hasAttribute: (name) => attributes[name] !== undefined,
-		addEventListener: (type, listener) => {
-			const listeners = element.eventListeners.get(type) ?? new Set()
-			listeners.add(listener)
-			element.eventListeners.set(type, listeners)
-		},
+		addEventListener: (type, listener) => { addListener(element.eventListeners, type, listener) },
 		removeEventListener: (type, listener) => { element.eventListeners.get(type)?.delete(listener) },
 		dispatchEvent: (event) => {
 			if (event.target === null) Object.defineProperty(event, 'target', { configurable: true, value: element })
@@ -249,8 +263,24 @@ function createElement(ownerDocument: MockDocument, tagName: string, owner: Elem
 			if (event.bubbles && !event.cancelBubble && isMockElement(element.parentNode)) element.parentNode.dispatchEvent(event)
 			return !event.defaultPrevented
 		},
-		focus: () => undefined,
-		blur: () => undefined,
+		focus: () => {
+			ownerDocument.activeElement = element
+			isFocusedByPointer = false
+		},
+		blur: () => { if (ownerDocument.activeElement === element) ownerDocument.activeElement = null },
+		clickWithPointer: () => {
+			element.dispatchEvent(new Event('mousedown', { bubbles: true }))
+			if (ownerDocument.activeElement !== element) {
+				ownerDocument.activeElement = element
+				isFocusedByPointer = true
+				element.dispatchEvent(new Event('focusin', { bubbles: true }))
+			}
+			element.dispatchEvent(new Event('click', { bubbles: true }))
+		},
+		matches: (selector) => {
+			if (selector !== ':focus-visible') throw new Error(`The DOM mock does not support matches(${ selector })`)
+			return ownerDocument.activeElement === element && !isFocusedByPointer
+		},
 		validationMessage: '',
 		setCustomValidity: (message) => { element.validationMessage = message },
 		reportValidity: () => element.validationMessage === '',
@@ -296,10 +326,16 @@ function createDocument(owner: ElementOwner | undefined): MockDocument {
 		: createElement(document, tagName, owner)
 	const document: MockDocument = {
 		get body() { return body },
-		addEventListener: () => undefined,
-		removeEventListener: () => undefined,
+		activeElement: null,
+		eventListeners: new Map(),
+		addEventListener: (type, listener) => { addListener(document.eventListeners, type, listener) },
+		removeEventListener: (type, listener) => { document.eventListeners.get(type)?.delete(listener) },
+		dispatchEvent: (event) => {
+			for (const listener of document.eventListeners.get(event.type) ?? []) listener(event)
+			return !event.defaultPrevented
+		},
 		createElement: createDocumentElement,
-		createElementNS: (_namespace, tagName) => createDocumentElement(tagName),
+		createElementNS: (_namespace, tagName) => document.createElement(tagName),
 		createTextNode: (data) => createTextNode(document, data),
 	}
 	const body = createElement(document, 'body', owner)
@@ -391,6 +427,16 @@ export function installDomMock() {
 				if (isOwnedByThisMock) defineGlobalValue(name, resolveRestorablePreviousValue(name, state.previousValues.get(name)))
 			}
 		},
+	}
+}
+
+// Runs adjust on every element the document creates from now on, for tests that need elements to measure or behave differently from the mock's defaults.
+export function adjustCreatedElements(document: MockDocument, adjust: (element: MockElement) => void) {
+	const createElementWithoutAdjustment = document.createElement
+	document.createElement = (tagName) => {
+		const element = createElementWithoutAdjustment(tagName)
+		adjust(element)
+		return element
 	}
 }
 
