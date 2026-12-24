@@ -1,7 +1,8 @@
 import { beforeEach, describe, test } from 'bun:test'
 import * as assert from 'node:assert'
-import { createSimulationState, getSimulatedBlock, getSimulatedBlockFromInput, getSimulatedCode, getSimulatedTransactionByHash, getSimulatedTransactionByHashFromInput, getSimulatedTransactionCount, groupEthSimulateV1ResultByInputBlocks, mockSignTransaction, simulatedCall, simulatedCallFromInput } from '../../app/ts/simulation/services/SimulationModeEthereumClientService.js'
-import { toResolvedSimulationInput, toResolvedSimulationState } from '../../app/ts/types/visualizer-types.js'
+import { createSimulationState, getSimulatedBlock, getSimulatedCode, getSimulatedTransactionByHash, getSimulatedTransactionByHashFromInput, getSimulatedTransactionCount, groupEthSimulateV1ResultByInputBlocks, mockSignTransaction, simulatedCall, simulatedCallFromInput } from '../../app/ts/simulation/services/SimulationModeEthereumClientService.js'
+import { getPreparedSimulationPrefix } from '../../app/ts/simulation/services/preparedSimulationPrefix.js'
+import { toResolvedSimulationInput, toResolvedSimulationState, toSimulationStateInputMinimalData } from '../../app/ts/types/visualizer-types.js'
 import { createSimulationModeTestContext, blockNumber, createSimulationStateInput, createTwoBlockSimulationStateInput, exampleTransaction } from './simulationModeEthereumClientServiceTestHelpers.js'
 
 const { ethereum, getBlockNumberFromInput, getBlockFromInput, getBlockByHashFromInput, reset } = createSimulationModeTestContext()
@@ -46,7 +47,7 @@ describe('SimulationModeEthereumClientService', () => {
 
 		await getSimulatedTransactionCount(forwardingEthereum, undefined, resolvedState, exampleTransaction.from, 'safe')
 		await getSimulatedCode(forwardingEthereum, undefined, resolvedState, exampleTransaction.to, 'earliest')
-		await getSimulatedBlockFromInput(forwardingEthereum, undefined, toResolvedSimulationInput(createSimulationStateInput()), 'safe', false)
+		await getSimulatedBlock(forwardingEthereum, undefined, resolvedState, 'safe', false)
 		const callParams = {
 			from: exampleTransaction.from,
 			to: exampleTransaction.to,
@@ -99,7 +100,7 @@ describe('SimulationModeEthereumClientService', () => {
 			simulateWithZeroBaseFee: false,
 		}] as const
 
-		const { prepared, result } = await ethereum.simulatePrepared(splitSimulationStateInput, blockNumber, undefined)
+		const { prepared, result } = await ethereum.simulatePrepared(toSimulationStateInputMinimalData(splitSimulationStateInput), blockNumber, undefined)
 		assert.equal(result.length, 2)
 		const grouped = groupEthSimulateV1ResultByInputBlocks(prepared, result)
 		assert.equal(grouped.length, 1)
@@ -153,32 +154,47 @@ describe('SimulationModeEthereumClientService', () => {
 
 	test('input-based simulated block hash is deterministic and round-trips through getBlockByHash', async () => {
 		const simulationStateInput = [{
-		stateOverrides: {},
-		transactions: [{
-			signedTransaction: mockSignTransaction({
-				...exampleTransaction,
-				nonce: 0n,
-			}),
-			website: { websiteOrigin: 'test', icon: undefined, title: undefined },
-			created: new Date(),
-			originalRequestParameters: { method: 'eth_sendTransaction', params: [{}]},
-			transactionIdentifier: 4n,
-		}],
-		signedMessages: [],
-		blockTimeManipulation: { type: 'AddToTimestamp', deltaToAdd: 12n, deltaUnit: 'Seconds' },
-		simulateWithZeroBaseFee: false,
-	}] as const
+			stateOverrides: {},
+			transactions: [{
+				signedTransaction: mockSignTransaction({
+					...exampleTransaction,
+					nonce: 0n,
+				}),
+				website: { websiteOrigin: 'test', icon: undefined, title: undefined },
+				created: new Date(),
+				originalRequestParameters: { method: 'eth_sendTransaction', params: [{}]},
+				transactionIdentifier: 4n,
+			}],
+			signedMessages: [],
+			blockTimeManipulation: { type: 'AddToTimestamp', deltaToAdd: 12n, deltaUnit: 'Seconds' },
+			simulateWithZeroBaseFee: false,
+		}] as const
 
-	const latestBlock = await getBlockFromInput(simulationStateInput, 'latest', true)
-	if (latestBlock === null) throw new Error('latest simulated block missing')
-	const sameBlock = await getBlockFromInput(simulationStateInput, 'latest', true)
-	if (sameBlock === null) throw new Error('latest simulated block missing on second read')
-	const roundTripped = await getBlockByHashFromInput(simulationStateInput, latestBlock.hash, true)
-	if (roundTripped === null) throw new Error('round-tripped block missing')
+		const latestBlock = await getBlockFromInput(simulationStateInput, 'latest', true)
+		if (latestBlock === null) throw new Error('latest simulated block missing')
+		const sameBlock = await getBlockFromInput(simulationStateInput, 'latest', true)
+		if (sameBlock === null) throw new Error('latest simulated block missing on second read')
+		const roundTripped = await getBlockByHashFromInput(simulationStateInput, latestBlock.hash, true)
+		if (roundTripped === null) throw new Error('round-tripped block missing')
 
-	assert.equal(latestBlock.hash, sameBlock.hash)
+		assert.equal(latestBlock.hash, sameBlock.hash)
 		assert.equal(roundTripped.hash, latestBlock.hash)
 		assert.equal(roundTripped.number, latestBlock.number)
+	})
+
+	test('state-based full blocks include transaction block data and realized gas price', async () => {
+		const simulationState = await createSimulationState(ethereum, undefined, createSimulationStateInput())
+		if (simulationState.success === false) throw new Error('simulation unexpectedly failed')
+		const latestBlock = await getSimulatedBlock(ethereum, undefined, toResolvedSimulationState(simulationState), 'latest', true)
+		if (latestBlock === null) throw new Error('latest simulated block missing')
+		const transaction = latestBlock.transactions[0]
+		if (transaction === undefined || !('blockHash' in transaction)) throw new Error('full simulated transaction data missing')
+
+		assert.equal(transaction.blockHash, latestBlock.hash)
+		assert.equal(transaction.blockNumber, latestBlock.number)
+		assert.equal(transaction.transactionIndex, 0n)
+		assert.deepEqual(transaction.data, transaction.input)
+		assert.equal(transaction.gasPrice, simulationState.simulatedBlocks[0]?.simulatedTransactions[0]?.realizedGasPrice)
 	})
 
 	test('input-based full blocks include transaction block data and realized gas price', async () => {
@@ -319,12 +335,36 @@ describe('SimulationModeEthereumClientService', () => {
 			simulateWithZeroBaseFee: false,
 		}] as const
 
+		const prepared = await ethereum.prepareEthSimulateV1Input(splitSimulationStateInput, blockNumber, undefined)
+		const beforeSecond = getPreparedSimulationPrefix(prepared, { transactionIndex: 1 })
+		assert.equal(beforeSecond.prefix.length, 2)
+		assert.equal(beforeSecond.prefix[0]?.calls.length, 1)
+		assert.equal(beforeSecond.prefix[1]?.calls.length, 0)
+		assert.deepEqual(beforeSecond.previousBlockOverride, prepared.blockOverrides[1])
+
 		const firstBlock = await getBlockFromInput(splitSimulationStateInput, blockNumber + 1n, true)
 		const secondBlock = await getBlockFromInput(splitSimulationStateInput, blockNumber + 2n, true)
 		if (firstBlock === null || secondBlock === null) throw new Error('split execution block missing')
 
 		assert.equal(secondBlock.parentHash, firstBlock.hash)
 		assert.equal(secondBlock.number, firstBlock.number + 1n)
+	})
+
+	test('prepared prefix selection preserves state overrides and rejects invalid or changed layouts', async () => {
+		const input = createSimulationStateInput()
+		const first = input[0]
+		if (first === undefined) throw new Error('Missing prefix fixture block')
+		const prepared = await ethereum.prepareEthSimulateV1Input([{ ...first, transactions: [] }, ...input], blockNumber, undefined)
+		const before = getPreparedSimulationPrefix(prepared, { transactionIndex: 0 })
+		assert.equal(before.prefix.length, 2)
+		assert.equal(before.prefix[1]?.calls.length, 0)
+		assert.deepEqual(before.prefix[1]?.stateOverrides, prepared.request.params[0].blockStateCalls[1]?.stateOverrides)
+		assert.deepEqual(getPreparedSimulationPrefix(undefined, { blockCount: 0 }).prefix, [])
+		assert.throws(() => getPreparedSimulationPrefix(prepared, { blockCount: -1 }), /out of bounds/u)
+		assert.throws(() => getPreparedSimulationPrefix(prepared, { transactionIndex: -1 }), /Invalid prepared transaction position/u)
+		assert.throws(() => getPreparedSimulationPrefix({ ...prepared, rpcBlocks: [] }, { transactionIndex: 0 }), /Inconsistent prepared simulation block layout/u)
+		const replaced = prepared.rpcBlocks.map(block => ({ ...block, transactions: block.transactions.map(transaction => ({ ...transaction })) }))
+		assert.throws(() => getPreparedSimulationPrefix({ ...prepared, rpcBlocks: replaced }, { transactionIndex: 0 }), /changed flat transaction order or identity/u)
 	})
 
 })
