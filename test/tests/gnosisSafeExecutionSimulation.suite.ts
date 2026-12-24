@@ -1093,19 +1093,19 @@ test('an imported Gnosis Safe call runs ordinarily and stays out of signing-mode
 	const { getCurrentSimulationInput, prepareGnosisSafeExecutionsForRpc } = await import('../../app/ts/background/simulationUpdating.js')
 	await changeSimulationMode({ simulationMode: true, rpcNetwork: fakeRpcNetwork, activeSimulationAddress: GNOSIS_SAFE_ADDRESS })
 	await importStackedTransaction(createGnosisSafeCall({ value: 7n, input: new Uint8Array(), gas: 63_000n }, GNOSIS_SAFE_EXECUTION_SIMULATION_OPTIONS))
-	const hypotheticalInput = await getCurrentSimulationInput([])
+	const hypotheticalInput = await getCurrentSimulationInput()
 	assert.equal(hypotheticalInput.flatMap((block) => block.transactions).length, 1)
 	const preparedHypothetical = await prepareGnosisSafeExecutionsForRpc(hypotheticalInput, ethereum)
 	assert.equal(preparedHypothetical.at(-1)?.transactions.at(-1)?.executedTransaction, undefined, 'imported calls cannot assume Gnosis Safe owner approvals')
 
 	for (const activeSigningSafeAddress of [undefined, GNOSIS_SAFE_ADDRESS]) {
 		await changeSimulationMode({ simulationMode: false, rpcNetwork: fakeRpcNetwork, activeSigningSafeAddress })
-		const signingInput = await getCurrentSimulationInput([])
+		const signingInput = await getCurrentSimulationInput()
 		assert.deepEqual(signingInput, [], 'neither EOA nor Gnosis Safe signing uses imported hypothetical transactions as base state')
 		assert.deepEqual(await prepareGnosisSafeExecutionsForRpc(signingInput, ethereum), [])
 	}
 	await changeSimulationMode({ simulationMode: true, rpcNetwork: fakeRpcNetwork, activeSimulationAddress: GNOSIS_SAFE_ADDRESS })
-	assert.equal((await getCurrentSimulationInput([])).flatMap((block) => block.transactions).length, 1, 'switching back preserves the imported scenario')
+	assert.equal((await getCurrentSimulationInput()).flatMap((block) => block.transactions).length, 1, 'switching back preserves the imported scenario')
 })
 
 for (const shape of ['access-list transaction', 'contract creation', 'EOA sender']) test(`import admission removes Gnosis Safe execution authority from an ${ shape } before RPC preparation`, async () => {
