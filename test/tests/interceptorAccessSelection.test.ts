@@ -1,13 +1,12 @@
 import * as assert from 'assert'
-import { afterAll, describe, test } from 'bun:test'
+import { describe, test } from 'bun:test'
 import { assertActiveAddressSelectionAllowed } from '../../app/ts/utils/activeAddressSelection.js'
 import type { PendingAccessRequest } from '../../app/ts/types/accessRequest.js'
 import type { AddressBookEntries } from '../../app/ts/types/addressBookTypes.js'
-import { installBrowserMock } from '../harness/browserMock.js'
+import { installBrowserMockForModuleLoad } from '../harness/perTest.js'
 
-// The access page and dialog modules still import background.ts, whose module setup needs the extension globals, so install them before loading those modules. The imported background graph captures these globals, so keep one file-lifetime install and restore it after this isolated suite.
-const moduleBrowserMock = installBrowserMock({ extensionId: 'test-extension' })
-afterAll(moduleBrowserMock.restore)
+// The access page and dialog modules still import background.ts, whose module setup needs the extension globals, so install them before loading those modules.
+installBrowserMockForModuleLoad({ extensionId: 'test-extension' })
 const { getSelectedPendingAccessRequest } = await import('../../app/ts/components/pages/InterceptorAccess.js')
 const { filterAccessDialogAddressesForChain } = await import('../../app/ts/background/windows/interceptorAccess.js')
 
@@ -71,14 +70,14 @@ describe('InterceptorAccess modal request selection', () => {
 		const contactAddress = 0x5000000000000000000000000000000000000005n
 		const entries: AddressBookEntries = [{
 			type: 'safe',
-			name: 'Current-chain Safe',
+			name: 'Current-chain Gnosis Safe',
 			address: currentChainSafeAddress,
 			chainId: 1n,
 			entrySource: 'User',
 			useAsActiveAddress: true,
 		}, {
 			type: 'safe',
-			name: 'Wrong-chain Safe',
+			name: 'Wrong-chain Gnosis Safe',
 			address: wrongChainSafeAddress,
 			chainId: 2n,
 			entrySource: 'User',

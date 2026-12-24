@@ -12,71 +12,39 @@ function attemptSignerAssignment(target: unknown, property: PropertyKey, value: 
 	if (typeof target === 'object' && target !== null) Reflect.set(target, property, value)
 }
 
-function createLockedCompatibilitySigner() {
-	const baseSigner = {
+// A signer whose selectedAddress is a getter without a setter, so assigning to it fails; only a configurable one can be redefined.
+function createSignerWithGetterOnlySelectedAddress({ configurable }: { readonly configurable: boolean }) {
+	const signer = {
 		isMetaMask: true,
 		isConnected: () => true,
 		request: async ({ method }: { method: string }) => {
-			switch (method) {
-				case 'eth_chainId':
-					return '0x1'
-				default:
-					throw new Error(`Unexpected signer request: ${ method }`)
-			}
+			if (method === 'eth_chainId') return '0x1'
+			throw new Error(`Unexpected signer request: ${ method }`)
 		},
-		on: () => baseSigner,
-		removeListener: () => baseSigner,
+		on: () => signer,
+		removeListener: () => signer,
 	}
-
-	Object.defineProperty(baseSigner, 'selectedAddress', {
-		configurable: false,
-		enumerable: true,
-		get: () => undefined,
-	})
-
-	return baseSigner
-}
-
-function createConfigurableGetterOnlyCompatibilitySigner() {
-	const baseSigner = {
-		isMetaMask: true,
-		isConnected: () => true,
-		request: async ({ method }: { method: string }) => {
-			switch (method) {
-				case 'eth_chainId':
-					return '0x1'
-				default:
-					throw new Error(`Unexpected signer request: ${ method }`)
-			}
-		},
-		on: () => baseSigner,
-		removeListener: () => baseSigner,
-	}
-
-	Object.defineProperty(baseSigner, 'selectedAddress', {
-		configurable: true,
-		enumerable: true,
-		get: () => undefined,
-	})
-
-	return baseSigner
+	Object.defineProperty(signer, 'selectedAddress', { configurable, enumerable: true, get: () => undefined })
+	return signer
 }
 
 describe('inpage MetaMask compatibility properties', () => {
+	test('marks an in-place patched provider with isMetaMask false as MetaMask in compatibility mode', async () => {
+		const { fakeWindow, fakeSigner } = createFakeWindow()
+		fakeSigner.isMetaMask = false
+
+		await withFakeInpageWindow(fakeWindow, 'explicit-false-metamask-marker-compatibility', async () => {
+			const provider = getPageProvider(fakeWindow)
+			await waitFor(() => provider.isMetaMask === true)
+			assert.strictEqual(provider.object, fakeSigner)
+			assert.equal(provider.isInterceptor, true)
+		})
+	})
+
 	test('preserves large chain IDs in the legacy networkVersion compatibility property', async () => {
 		const largeChainId = '0x20000000000001'
 		const { fakeWindow } = createFakeWindow({
 			handleRequest: (request, sendBackgroundReply) => {
-				if (request.method === 'connected_to_signer') {
-					sendBackgroundReply({
-						interceptorApproved: true,
-						requestId: request.requestId,
-						type: 'result',
-						method: request.method,
-						result: { metamaskCompatibilityMode: true },
-					})
-					return true
-				}
 				if (request.method !== 'eth_chainId') return false
 				sendBackgroundReply({
 					interceptorApproved: true,
@@ -271,7 +239,7 @@ describe('inpage MetaMask compatibility properties', () => {
 	test('skips readonly compatibility properties without warning', async () => {
 		const { fakeWindow } = createFakeWindow()
 		const warnings: unknown[] = []
-		fakeWindow.ethereum = createLockedCompatibilitySigner()
+		fakeWindow.ethereum = createSignerWithGetterOnlySelectedAddress({ configurable: false })
 		const restoreWarn = replaceProperty(console, 'warn', (...args: unknown[]) => { warnings.push(args) })
 
 		try {
@@ -377,7 +345,7 @@ describe('inpage MetaMask compatibility properties', () => {
 			},
 		})
 		const warnings: unknown[] = []
-		fakeWindow.ethereum = createConfigurableGetterOnlyCompatibilitySigner()
+		fakeWindow.ethereum = createSignerWithGetterOnlySelectedAddress({ configurable: true })
 		const restoreWarn = replaceProperty(console, 'warn', (...args: unknown[]) => { warnings.push(args) })
 
 		try {
@@ -427,5 +395,4 @@ describe('inpage MetaMask compatibility properties', () => {
 			restoreWarn()
 		}
 	})
-
 })

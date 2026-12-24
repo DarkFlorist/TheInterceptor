@@ -5,6 +5,7 @@
 //   requestHandler.balance = 50n                                              // tests tune the mock node through its mutable fields
 //   assert.equal(requestHandler.ethSimulateV1Calls.at(-1)?.lastCallGas, undefined)
 // Before every test the context restores the mock node's answers and empties its recorders, so no test depends on what an earlier test in the file changed.
+import { addr, authorization as eip7702Authorization } from 'micro-eth-signer'
 import { EthereumClientService } from '../../app/ts/simulation/services/EthereumClientService.js'
 import type { IEthereumJSONRpcRequestHandler } from '../../app/ts/simulation/services/EthereumJSONRpcRequestHandler.js'
 import { getSimulatedBlockByHashFromInput, getSimulatedBlockFromInput, getSimulatedBlockNumberFromInput, getSimulatedLogs, getSimulatedTransactionByHashFromInput, getSimulatedTransactionReceipt, mockSignTransaction } from '../../app/ts/simulation/services/SimulationModeEthereumClientService.js'
@@ -12,14 +13,15 @@ import { STORAGE_READER_ABI } from '../../app/ts/simulation/storageReader.js'
 import { type EthSimulateV1BlockTag, type EthSimulateV1CallResult, type EthSimulateV1Params, EthSimulateV1Result } from '../../app/ts/types/ethSimulate-types.js'
 import type { EthereumJsonRpcRequest } from '../../app/ts/types/JsonRpc-types.js'
 import { toResolvedExecutionSimulationState, toResolvedSimulationInput } from '../../app/ts/types/visualizer-types.js'
-import { serialize } from '../../app/ts/types/wire-types.js'
+import { EthereumAddress, serialize } from '../../app/ts/types/wire-types.js'
 import { decodeFunctionDataStrict, encodeFunctionCall, encodeFunctionReturn } from '../../app/ts/utils/abiRuntime.js'
+import { MULTICALL3 } from '../../app/ts/utils/constants.js'
 import { addressString, bytes32String, dataStringWith0xStart, stringToUint8Array } from '../../app/ts/utils/bigint.js'
 import { getStorageReaderByteCode } from '../../app/ts/utils/ethereumByteCodes.js'
 import { JsonRpcResponseError } from '../../app/ts/utils/errors.js'
 import { areEqualUint8Arrays } from '../../app/ts/utils/typed-arrays.js'
 import { eth_getBlockByNumber_goerli_8443561_false, eth_getBlockByNumber_goerli_8443561_true } from '../RPCResponses.js'
-import { createMockEthSimulateV1Result, createMockEthSimulateV1ResultWithCustomLastBlock, ethSimulateSingleBlockResult, getAggregate3BalanceQueryCount } from './ethSimulateV1MockResults.js'
+import { createMockEthSimulateV1Result, createMockEthSimulateV1ResultWithCustomLastBlock, ethSimulateSingleBlockResult, getAggregate3Targets } from './ethSimulateV1MockResults.js'
 import { readJsonRpcResult } from './rpcResponseParsing.js'
 
 const getCodeAbi = [{
@@ -57,6 +59,7 @@ type EthereumJsonRpcRequestWithMethod<Method extends EthereumJsonRpcRequest['met
 type RecordedEthSimulateV1Call = {
 	readonly blockStateCallCount: number
 	readonly aggregate3BalanceQueryCount: number | undefined
+	readonly aggregate3Targets: readonly bigint[] | undefined
 	readonly lastCallGas: bigint | undefined
 	readonly lastCallNonce: bigint | undefined
 	readonly lastCallAuthorizationList: readonly { chainId: bigint, address: bigint, nonce: bigint, r?: bigint, s?: bigint, yParity?: 'even' | 'odd' }[] | undefined
@@ -75,8 +78,19 @@ type MockSimulationModeRequestHandler = IEthereumJSONRpcRequestHandler & {
 	minimumSuccessfulGasLimit: bigint | undefined
 	malformedGetCodeReturn: boolean
 	balance: bigint
+	// Which balance multicalls fail as a whole, as when a token query runs the batch out of gas.
+	failedAggregate3Batches: 'none' | 'containing-token-query' | 'all'
+	// Logs the last simulated call emits besides the ones in its fixture.
+	additionalTransactionLogs: SuccessfulEthSimulateV1CallResult['logs']
+	blockReadError: Error | undefined
 	storageResponse: string
 	maxPriorityFeePerGasResponse: string
+	syncingResponse: unknown
+	transactionCountReads: number
+	readonly codeByAddress: Map<bigint, string>
+	// Code that an address gets once a simulated call with this input has run.
+	readonly codeChangesByInput: Map<string, { readonly address: bigint, readonly code: string }>
+	readonly ethSyncingBypassCacheArguments: boolean[]
 	readonly ethFeeHistoryCalls: EthereumJsonRpcRequestWithMethod<'eth_feeHistory'>[]
 	readonly ethGetBalanceCalls: EthereumJsonRpcRequestWithMethod<'eth_getBalance'>[]
 	readonly ethGetStorageAtCalls: EthereumJsonRpcRequestWithMethod<'eth_getStorageAt'>[]
@@ -109,8 +123,34 @@ function getSingleTransactionFixture() {
 	return { singleTransactionBlock, singleCall }
 }
 
+// Like geth's StateOverride.Apply, refuses to move a precompile onto an address the same block overrides.
+function rejectMovingPrecompileOntoOverriddenAddress(rpcRequest: EthSimulateV1Params) {
+	for (const { stateOverrides = {} } of rpcRequest.params[0].blockStateCalls) {
+		const overriddenAddresses = new Set(Object.keys(stateOverrides).map((address) => BigInt(address)))
+		for (const { movePrecompileToAddress } of Object.values(stateOverrides)) {
+			if (movePrecompileToAddress === undefined || !overriddenAddresses.has(movePrecompileToAddress)) continue
+			throw new JsonRpcResponseError({ jsonrpc: '2.0', id: 1, error: { code: -32000, message: `account ${ addressString(movePrecompileToAddress) } is already overridden` } })
+		}
+	}
+}
+
+// The code the get-code helper reads in the last block, after the overrides and calls of the blocks before it.
+function getCodeAfterPrefix(handler: MockSimulationModeRequestHandler, prefixBlocks: EthSimulateV1Params['params'][0]['blockStateCalls'], target: bigint) {
+	let code = handler.codeByAddress.get(target) ?? '0x'
+	for (const prefixBlock of prefixBlocks) {
+		const overriddenCode = prefixBlock.stateOverrides?.[addressString(target)]?.code
+		if (overriddenCode !== undefined) code = dataStringWith0xStart(overriddenCode)
+		for (const call of prefixBlock.calls) {
+			const change = handler.codeChangesByInput.get(call.input === undefined ? '0x' : dataStringWith0xStart(call.input))
+			if (change?.address === target) code = change.code
+		}
+	}
+	return code
+}
+
 function answerEthSimulateV1(handler: MockSimulationModeRequestHandler, rpcRequest: EthSimulateV1Params): EthSimulateV1Result {
 	handler.ethSimulateV1Requests.push(rpcRequest)
+	rejectMovingPrecompileOntoOverriddenAddress(rpcRequest)
 	const lastBlockStateCall = rpcRequest.params[0]?.blockStateCalls.at(-1)
 	const lastCall = lastBlockStateCall?.calls[0]
 	const lastCallInput = lastCall?.input
@@ -118,19 +158,22 @@ function answerEthSimulateV1(handler: MockSimulationModeRequestHandler, rpcReque
 	const lastCallNonce = lastCall?.nonce
 	const lastCallAuthorizationList = lastCall?.authorizationList
 	const hasGetCodeOverride = lastBlockStateCall?.stateOverrides?.[addressString(GET_CODE_HELPER_ADDRESS)]?.code !== undefined
-	const aggregate3BalanceQueryCount = getAggregate3BalanceQueryCount(lastCallInput)
+	const aggregate3Targets = getAggregate3Targets(lastCallInput)
+	const aggregate3BalanceQueryCount = aggregate3Targets?.length
 	const blockStateCallCount = rpcRequest.params[0]?.blockStateCalls.length ?? 0
-	handler.ethSimulateV1Calls.push({ blockStateCallCount, aggregate3BalanceQueryCount, lastCallGas, lastCallNonce, lastCallAuthorizationList, hasGetCodeOverride, traceTransfers: rpcRequest.params[0].traceTransfers, validation: rpcRequest.params[0].validation, parentBlockTag: rpcRequest.params[1] })
+	handler.ethSimulateV1Calls.push({ blockStateCallCount, aggregate3BalanceQueryCount, aggregate3Targets, lastCallGas, lastCallNonce, lastCallAuthorizationList, hasGetCodeOverride, traceTransfers: rpcRequest.params[0].traceTransfers, validation: rpcRequest.params[0].validation, parentBlockTag: rpcRequest.params[1] })
 	if (handler.rejectOmittedGas && lastCallGas === undefined) {
 		throw new JsonRpcResponseError({ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'gas required' } })
 	}
 	if (lastCallInput !== undefined && dataStringWith0xStart(lastCallInput).startsWith(getCodeSelector)) {
+		const decodedCodeLookup = decodeFunctionDataStrict(getCodeAbi, dataStringWith0xStart(lastCallInput))
+		const code = getCodeAfterPrefix(handler, rpcRequest.params[0].blockStateCalls.slice(0, -1), BigInt(decodedCodeLookup.args[0]))
 		const { singleTransactionBlock, singleCall } = getSingleTransactionFixture()
 		return createMockEthSimulateV1ResultWithCustomLastBlock(blockStateCallCount, {
 			...singleTransactionBlock,
 			calls: [{
 				...singleCall,
-				returnData: stringToUint8Array(handler.malformedGetCodeReturn ? '0x' : encodeFunctionReturn(getCodeAbi, 'at', ['0x1234'])),
+				returnData: stringToUint8Array(handler.malformedGetCodeReturn ? '0x' : encodeFunctionReturn(getCodeAbi, 'at', [code])),
 			}],
 		})
 	}
@@ -167,17 +210,22 @@ function answerEthSimulateV1(handler: MockSimulationModeRequestHandler, rpcReque
 		})
 	}
 	const result = createMockEthSimulateV1Result(blockStateCallCount, aggregate3BalanceQueryCount)
-	if (aggregate3BalanceQueryCount !== undefined) return result
 	const lastBlock = result.at(-1)
 	const lastResult = lastBlock?.calls[0]
 	if (lastBlock === undefined || lastResult === undefined) return result
 	if (lastResult.status !== 'success') throw new Error('the simulation fixture call is expected to succeed')
+	if (aggregate3Targets !== undefined) {
+		const failsThisBatch = handler.failedAggregate3Batches === 'all' || (handler.failedAggregate3Batches === 'containing-token-query' && aggregate3Targets.some((target) => target !== MULTICALL3))
+		if (!failsThisBatch) return result
+		return createMockEthSimulateV1ResultWithCustomLastBlock(blockStateCallCount, { ...lastBlock, calls: [{ ...toOutOfGasFailure(lastResult, lastResult.gasUsed), returnData: new Uint8Array() }] })
+	}
 	const gasUsed = handler.simulatedCallGasUsed === undefined ? lastResult.gasUsed : handler.simulatedCallGasUsed
 	const maxUsedGas = handler.simulatedCallMaxUsedGas === undefined ? lastResult.maxUsedGas ?? gasUsed : handler.simulatedCallMaxUsedGas
 	const successfulCall = {
 		...lastResult,
 		gasUsed,
 		maxUsedGas,
+		logs: [...lastResult.logs, ...handler.additionalTransactionLogs],
 	}
 	const callResult = lastCallGas !== undefined && handler.minimumSuccessfulGasLimit !== undefined && lastCallGas < handler.minimumSuccessfulGasLimit
 		? toOutOfGasFailure(successfulCall, lastCallGas)
@@ -187,10 +235,16 @@ function answerEthSimulateV1(handler: MockSimulationModeRequestHandler, rpcReque
 }
 
 // Answers like a JSON-RPC node: the returned values are wire JSON that EthereumClientService parses.
-async function answerRpcRequest(handler: MockSimulationModeRequestHandler, rpcRequest: EthereumJsonRpcRequest): Promise<unknown> {
+async function answerRpcRequest(handler: MockSimulationModeRequestHandler, rpcRequest: EthereumJsonRpcRequest, bypassCache: boolean): Promise<unknown> {
 	switch (rpcRequest.method) {
 		case 'eth_blockNumber': return `0x${ blockNumber.toString(16) }`
-		case 'eth_getTransactionCount': return '0x0'
+		case 'eth_syncing':
+			handler.ethSyncingBypassCacheArguments.push(bypassCache)
+			return handler.syncingResponse
+		case 'eth_getTransactionCount':
+			handler.transactionCountReads += 1
+			return '0x0'
+		case 'eth_getCode': return handler.codeByAddress.get(rpcRequest.params[0]) ?? '0x'
 		case 'eth_getBalance':
 			handler.ethGetBalanceCalls.push(rpcRequest)
 			return `0x${ handler.balance.toString(16) }`
@@ -212,6 +266,7 @@ async function answerRpcRequest(handler: MockSimulationModeRequestHandler, rpcRe
 			}
 		}
 		case 'eth_getBlockByNumber': {
+			if (handler.blockReadError !== undefined) throw handler.blockReadError
 			if (rpcRequest.params[0] !== blockNumber && rpcRequest.params[0] !== 'latest') throw new Error('Unsupported block number')
 			if (rpcRequest.params[1] === true) return readJsonRpcResult(eth_getBlockByNumber_goerli_8443561_true)
 			return readJsonRpcResult(eth_getBlockByNumber_goerli_8443561_false)
@@ -225,12 +280,13 @@ async function answerRpcRequest(handler: MockSimulationModeRequestHandler, rpcRe
 			if (rpcRequest.params[1] === true) return readJsonRpcResult(eth_getBlockByNumber_goerli_8443561_true)
 			return readJsonRpcResult(eth_getBlockByNumber_goerli_8443561_false)
 		}
+		case 'eth_getLogs': return []
 		case 'eth_simulateV1': return serialize(EthSimulateV1Result, answerEthSimulateV1(handler, rpcRequest))
 		default: throw new Error(`unsupported method ${ rpcRequest.method }`)
 	}
 }
 
-type MockNodeSettings = Pick<MockSimulationModeRequestHandler, 'rejectOmittedGas' | 'omitMaxUsedGas' | 'simulatedCallGasUsed' | 'simulatedCallMaxUsedGas' | 'minimumSuccessfulGasLimit' | 'malformedGetCodeReturn' | 'balance' | 'storageResponse' | 'maxPriorityFeePerGasResponse'>
+type MockNodeSettings = Pick<MockSimulationModeRequestHandler, 'rejectOmittedGas' | 'omitMaxUsedGas' | 'simulatedCallGasUsed' | 'simulatedCallMaxUsedGas' | 'minimumSuccessfulGasLimit' | 'malformedGetCodeReturn' | 'balance' | 'failedAggregate3Batches' | 'additionalTransactionLogs' | 'blockReadError' | 'storageResponse' | 'maxPriorityFeePerGasResponse' | 'syncingResponse' | 'transactionCountReads'>
 
 // The answers the mock node gives until a test changes them.
 const createDefaultMockNodeSettings = (): MockNodeSettings => ({
@@ -241,14 +297,24 @@ const createDefaultMockNodeSettings = (): MockNodeSettings => ({
 	minimumSuccessfulGasLimit: undefined,
 	malformedGetCodeReturn: false,
 	balance: 0n,
+	failedAggregate3Batches: 'none',
+	additionalTransactionLogs: [],
+	blockReadError: undefined,
 	storageResponse: testBytes32('beef'),
 	maxPriorityFeePerGasResponse: '0x3b9aca00',
+	syncingResponse: false,
+	transactionCountReads: 0,
 })
+
+const CODE_BY_ADDRESS_FIXTURE = [[0x1234n, '0x1234']] as const
 
 function resetMockSimulationModeRequestHandler(handler: MockSimulationModeRequestHandler) {
 	Object.assign(handler, createDefaultMockNodeSettings())
-	for (const recordedCalls of [handler.ethFeeHistoryCalls, handler.ethGetBalanceCalls, handler.ethGetStorageAtCalls, handler.ethSimulateV1Calls, handler.ethSimulateV1Requests]) recordedCalls.length = 0
+	for (const recordedCalls of [handler.ethFeeHistoryCalls, handler.ethGetBalanceCalls, handler.ethGetStorageAtCalls, handler.ethSimulateV1Calls, handler.ethSimulateV1Requests, handler.ethSyncingBypassCacheArguments]) recordedCalls.length = 0
 	handler.ethGetBlockByHashErrorsByHash.clear()
+	handler.codeChangesByInput.clear()
+	handler.codeByAddress.clear()
+	for (const [address, code] of CODE_BY_ADDRESS_FIXTURE) handler.codeByAddress.set(address, code)
 }
 
 function createMockSimulationModeRequestHandler(): MockSimulationModeRequestHandler {
@@ -261,9 +327,12 @@ function createMockSimulationModeRequestHandler(): MockSimulationModeRequestHand
 		ethGetBlockByHashErrorsByHash: new Map(),
 		ethSimulateV1Calls: [],
 		ethSimulateV1Requests: [],
+		codeByAddress: new Map(CODE_BY_ADDRESS_FIXTURE),
+		codeChangesByInput: new Map(),
+		ethSyncingBypassCacheArguments: [],
 		clearCache: () => undefined,
 		getChainId: async () => 5n,
-		jsonRpcRequest: async (rpcRequest) => await answerRpcRequest(handler, rpcRequest),
+		jsonRpcRequest: async (rpcRequest, _requestAbortController, bypassCache = false) => await answerRpcRequest(handler, rpcRequest, bypassCache),
 	}
 	return handler
 }
@@ -327,6 +396,14 @@ export const example7702Transaction = {
 	type: '7702',
 	authorizationList: [],
 } as const
+
+// The node recovers an authorization's authority from its signature alone, so tests sign with test keys instead of naming an authority.
+const testAuthorityPrivateKey = '0x000000000000000000000000000000000000000000000000000000000000beef'
+export const testAuthority = EthereumAddress.parse(addr.fromPrivateKey(testAuthorityPrivateKey))
+export const signTestAuthorization = (chainId: bigint, nonce: bigint, address = 0n, privateKey = testAuthorityPrivateKey) => {
+	const signed = eip7702Authorization.sign({ address: addressString(address), chainId, nonce }, privateKey)
+	return { chainId, address, nonce, r: BigInt(signed.r), s: BigInt(signed.s), yParity: signed.yParity === 0 ? 'even' as const : 'odd' as const }
+}
 
 export const createSimulationStateInput = () => [{
 	stateOverrides: {},

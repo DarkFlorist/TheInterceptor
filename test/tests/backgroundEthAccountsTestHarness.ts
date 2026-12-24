@@ -1,30 +1,32 @@
 // Shared setup for tests that drive the background script's website-connection, account-access and signer flows.
 //
 // Usage:
-//   const installBackgroundBrowserMockForTest = createRestoringBrowserMockInstaller()  // once per file; restores the globals after each test
+//   const installBackgroundBrowserMockForTest = createRestoringBrowserMockInstaller()  // once per file; settles background tasks and restores the globals after each test
 //   const browserMock = installBackgroundBrowserMockForTest()                           // test/harness/browserMock.ts mock plus the background-specific helpers below
 //   const { handleInterceptedRequest } = await loadModules()
 //   const { port, messages } = createPort(socket.tabId)                // a website port whose posted messages are collected as PortMessage values
 //   await waitForPortMessageCount(messages, 'accountsChanged', 1)
 //
 // For deferred values use Promise.withResolvers<T>().
+import { afterEach } from 'bun:test'
 import type { WebsiteTabConnections } from '../../app/ts/types/user-interface-types.js'
-import type { SimulationServicesOwner } from '../../app/ts/simulation/serviceLifecycle.js'
+import { createSimulationServicesOwnerForServices, type SimulationServicesUpdateObserver, type SimulationServicesOwner } from '../../app/ts/simulation/serviceLifecycle.js'
 import { EthereumJSONRpcRequestHandler } from '../../app/ts/simulation/services/EthereumJSONRpcRequestHandler.js'
 import { EthereumClientService } from '../../app/ts/simulation/services/EthereumClientService.js'
 import { TokenPriceService } from '../../app/ts/simulation/services/priceEstimator.js'
 import type { RpcEntry } from '../../app/ts/types/rpc.js'
 import type { PublishRpcConnectionStatus } from '../../app/ts/background/rpcSlowRequestTracking.js'
-import { createSafeTx, safeTxToTypedDataJson } from '../../app/ts/safe/safeCore.js'
+import { createGnosisSafeTx, gnosisSafeTxToTypedDataJson } from '../../app/ts/gnosisSafe/gnosisSafeCore.js'
 import { EthereumJsonRpcRequest } from '../../app/ts/types/JsonRpc-types.js'
 import { addressString } from '../../app/ts/utils/bigint.js'
 import { flushMicrotasks, settleWithin, waitFor } from '../harness/async.js'
 import { createMockPort, installBrowserMock as installSharedBrowserMock, type BrowserMock, type BrowserMockOptions, type MockTabSeed } from '../harness/browserMock.js'
 import { replaceGlobal } from '../harness/globals.js'
 import { createPerTestRestorer } from '../harness/perTest.js'
+import { waitForBackgroundTasks } from './backgroundTasksTestHarness.js'
 
 // The fields tests read from messages that the background posts to a website port; every other field is still present on the message object.
-export type PortMessage = { walletSwitchRequestId?: unknown, type?: unknown, method?: unknown, result?: unknown, requestId?: unknown, error?: { code?: unknown, message?: unknown } }
+export type PortMessage = { bridgeRequestSettled?: unknown, walletSwitchRequestId?: unknown, type?: unknown, method?: unknown, result?: unknown, requestId?: unknown, error?: { code?: unknown, message?: unknown } }
 export const noopPublishRpcConnectionStatus: PublishRpcConnectionStatus = async () => undefined
 
 // Background modules keep dialog window ids between tests (the open access dialog, for example), so each mock creates tabs and windows from a fresh id range, like one long browser session that never reuses ids; otherwise closing an earlier test's dialog would close this test's new dialog.
@@ -91,6 +93,8 @@ export function installBackgroundBrowserMock({ deferFirstChainChangeRemoval = fa
 
 // The background flavour of test/harness/perTest.ts createPerTestBrowserMockInstaller: call once at file or describe level, call the returned installer in each test, and the globals those mocks replaced are restored after the test, newest first.
 export function createRestoringBrowserMockInstaller(): (options?: BackgroundBrowserMockOptions) => BackgroundBrowserMock {
+	// Hooks run in registration order, so access prompts and refreshes a test started finish against its own mock before the restorer removes it.
+	afterEach(waitForBackgroundTasks)
 	return createPerTestRestorer().installForTest(installBackgroundBrowserMock)
 }
 
@@ -101,6 +105,15 @@ function readStorageItem(browserMock: Pick<BrowserMock, 'readStorage'>, key: str
 
 // The previous browser mock and deferred helpers, kept until the background tests that still use them move to installBackgroundBrowserMock and Promise.withResolvers.
 type Listener = () => void
+type StorageGetKeys = string | string[] | Record<string, unknown> | null | undefined
+type StorageHooks = {
+	// Runs after a read has captured its result and before it resolves, so a hook can change storage while the reader still holds the old values.
+	readonly afterGet?: (keys: StorageGetKeys) => Promise<void>
+	// Runs before a write is applied, so a hook can pause a caller that is waiting on that write.
+	readonly beforeSet?: (items: Record<string, unknown>) => Promise<void>
+	// Runs after a write is applied and before it resolves, so a hook can expose the written values while withholding write completion.
+	readonly afterSet?: (items: Record<string, unknown>) => Promise<void>
+}
 
 export function createDeferredSignal() {
 	let resolveSignal = () => undefined
@@ -114,14 +127,25 @@ export function createDeferredValue<T>() {
 	return { promise, resolve: (value: T) => resolveValue(value) }
 }
 
+const requestsStorageKey = (keys: string | string[] | Record<string, unknown> | null | undefined, key: string) => {
+	if (keys === undefined || keys === null) return true
+	if (typeof keys === 'string') return keys === key
+	if (Array.isArray(keys)) return keys.includes(key)
+	return key in keys
+}
+
 // Legacy background stub; migrated tests use the restoring shared installer above.
-export function installLegacyBackgroundBrowserMock({ deferFirstChainChangeRemoval = false, manifestVersion = 3 }: { readonly deferFirstChainChangeRemoval?: boolean, readonly manifestVersion?: 2 | 3 } = {}) {
+export function installLegacyBackgroundBrowserMock({ deferFirstChainChangeRemoval = false, manifestVersion = 3, firstCurrentTabIdReadError }: { readonly deferFirstChainChangeRemoval?: boolean, readonly manifestVersion?: 2 | 3, readonly firstCurrentTabIdReadError?: Error } = {}) {
 	const storageListeners = new Set<(changes: Record<string, { newValue?: unknown, oldValue?: unknown }>, area: string) => void>()
 	const storageState: Record<string, unknown> = {}
+	let storageHooks: StorageHooks = {}
 	const runtimeMessages: unknown[] = []
+	const removedWindowIds: number[] = []
 	const chainChangeRemovalStarted = createDeferredSignal()
 	const chainChangeRemovalRelease = createDeferredSignal()
 	let chainChangeRemovalDeferred = false
+	let currentTabIdReadFailed = false
+	const reloadedTabIds: number[] = []
 	const requestBlockingCalls = {
 		declarativeNetRequestUpdates: 0,
 		webRequestListenerAdds: 0,
@@ -141,16 +165,27 @@ export function installLegacyBackgroundBrowserMock({ deferFirstChainChangeRemova
 		storage: {
 			onChanged: { addListener: (listener: (changes: Record<string, { newValue?: unknown, oldValue?: unknown }>, area: string) => void) => storageListeners.add(listener), removeListener: (listener: (changes: Record<string, { newValue?: unknown, oldValue?: unknown }>, area: string) => void) => storageListeners.delete(listener) },
 			local: {
-				async get(keys?: string | string[] | Record<string, unknown> | null) {
-					if (keys === undefined || keys === null) return { ...storageState }
-					if (Array.isArray(keys)) return Object.fromEntries(keys.filter((key) => key in storageState).map((key) => [key, storageState[key]]))
-					if (typeof keys === 'string') return keys in storageState ? { [keys]: storageState[keys] } : {}
-					return Object.fromEntries(Object.entries(keys).map(([key, defaultValue]) => [key, key in storageState ? storageState[key] : defaultValue]))
+				async get(keys?: StorageGetKeys) {
+					if (firstCurrentTabIdReadError !== undefined && !currentTabIdReadFailed && requestsStorageKey(keys, 'currentTabId')) {
+						currentTabIdReadFailed = true
+						throw firstCurrentTabIdReadError
+					}
+					const readStorage = () => {
+						if (keys === undefined || keys === null) return { ...storageState }
+						if (Array.isArray(keys)) return Object.fromEntries(keys.filter((key) => key in storageState).map((key) => [key, storageState[key]]))
+						if (typeof keys === 'string') return keys in storageState ? { [keys]: storageState[keys] } : {}
+						return Object.fromEntries(Object.entries(keys).map(([key, defaultValue]) => [key, key in storageState ? storageState[key] : defaultValue]))
+					}
+					const result = readStorage()
+					if (storageHooks.afterGet !== undefined) await storageHooks.afterGet(keys)
+					return result
 				},
 				async set(items: Record<string, unknown>) {
+					if (storageHooks.beforeSet !== undefined) await storageHooks.beforeSet(items)
 					const changes = Object.fromEntries(Object.entries(items).map(([key, newValue]) => [key, { oldValue: storageState[key], newValue }]))
 					Object.assign(storageState, items)
 					for (const listener of storageListeners) listener(changes, 'local')
+					if (storageHooks.afterSet !== undefined) await storageHooks.afterSet(items)
 				},
 				async remove(keys: string | string[]) {
 					const keysToRemove = Array.isArray(keys) ? keys : [keys]
@@ -168,6 +203,7 @@ export function installLegacyBackgroundBrowserMock({ deferFirstChainChangeRemova
 			async create() { return { id: 2, active: true } },
 			async get(tabId: number) { return { id: tabId, active: true, status: 'complete' as const } },
 			async update() { return undefined },
+			async reload(tabId: number) { reloadedTabIds.push(tabId) },
 			async remove() { return undefined },
 			onUpdated: { addListener: (_listener: Listener) => undefined, removeListener: (_listener: Listener) => undefined },
 			onRemoved: { addListener: (_listener: Listener) => undefined, removeListener: (_listener: Listener) => undefined },
@@ -176,7 +212,10 @@ export function installLegacyBackgroundBrowserMock({ deferFirstChainChangeRemova
 			async create() { return { id: 2, focused: true } },
 			async get(windowId: number) { return { id: windowId, focused: true } },
 			async update() { return undefined },
-			async remove() { return undefined },
+			async remove(windowId: number) {
+				removedWindowIds.push(windowId)
+				return undefined
+			},
 			onRemoved: { addListener: (_listener: Listener) => undefined, removeListener: (_listener: Listener) => undefined },
 		},
 		action: {
@@ -221,26 +260,32 @@ export function installLegacyBackgroundBrowserMock({ deferFirstChainChangeRemova
 		releaseDeferredChainChangeRemoval: chainChangeRemovalRelease.resolve,
 		requestBlockingCalls,
 		runtimeMessages,
+		reloadedTabIds,
+		removedWindowIds,
 		readStoredValue: (key: string) => storageState[key],
+		setStorageHooks: (hooks: StorageHooks) => { storageHooks = hooks },
 	}
 }
 
 export async function loadModules() {
-	const safeApps = await import('../../app/ts/background/safeAppsCompatibilityCoordinator.js')
+	const safeApps = await import('../../app/ts/background/gnosisSafeAppsCompatibilityCoordinator.js')
 	return {
 		...await import('../../app/ts/background/accessManagement.js'),
+		...await import('../../app/ts/background/requestBlocking.js'),
 		...await import('../../app/ts/background/activeSettings.js'),
 		...await import('../../app/ts/background/background.js'),
 		...await import('../../app/ts/background/backgroundUtils.js'),
 		...await import('../../app/ts/background/popupMessageHandlers.js'),
 		...safeApps,
-		initializeSafeAppsCompatibility: async (connections: WebsiteTabConnections) => {
-			const feature = safeApps.createSafeAppsCompatibilityFeature(connections)
+		initializeGnosisSafeAppsCompatibility: async (connections: WebsiteTabConnections) => {
+			const feature = safeApps.createGnosisSafeAppsCompatibilityFeature(connections)
 			Object.assign(connections, { lifecycle: feature.lifecycle })
-			return await safeApps.initializeSafeAppsCompatibility(feature)
+			return await safeApps.initializeGnosisSafeAppsCompatibility(feature)
 		},
 		...await import('../../app/ts/background/websiteLifecycle.js'),
 		...await import('../../app/ts/background/settings.js'),
+		...await import('../../app/ts/background/settingsImport.js'),
+		...await import('../../app/ts/utils/simulationModeGuard.js'),
 		...await import('../../app/ts/background/storageVariables.js'),
 		...await import('../../app/ts/background/websiteAccessPolicy.js'),
 		...await import('../../app/ts/background/websiteTabConnections.js'),
@@ -323,15 +368,19 @@ export function createEthereumWithGetBlockCounter(
 		getCodeResult,
 		getStorageAtResult,
 		getChainId,
+		getBlockNumberResult,
+		rpcNetwork,
 	}: {
+		readonly rpcNetwork?: RpcEntry
 		readonly initialBlockPolling?: boolean
 		readonly getCodeResult?: Uint8Array
 		readonly getStorageAtResult?: bigint
 		// Replaces EthereumClientService.getChainId, for example to count which services instance answered.
 		readonly getChainId?: () => bigint
+		readonly getBlockNumberResult?: bigint
 	} = {},
 ) {
-	const rpcEntry: RpcEntry = {
+	const rpcEntry: RpcEntry = rpcNetwork ?? {
 		name: 'Test RPC',
 		chainId: 1n,
 		httpsRpc: 'http://127.0.0.1:8545',
@@ -352,7 +401,10 @@ export function createEthereumWithGetBlockCounter(
 			get(target, property, receiver) {
 				if (property === 'isBlockPolling') return () => blockPolling
 				if (property === 'setBlockPolling') return (enabled: boolean) => {
+					// Like the real client, a retired one refuses to poll again.
+					if (enabled && target.isRetired()) return false
 					blockPolling = enabled
+					return enabled
 				}
 				if (property === 'getBlock') {
 					return async () => {
@@ -363,6 +415,7 @@ export function createEthereumWithGetBlockCounter(
 				if (property === 'getCode' && getCodeResult !== undefined) return async () => getCodeResult
 				if (property === 'getStorageAt' && getStorageAtResult !== undefined) return async () => getStorageAtResult
 				if (property === 'getChainId' && getChainId !== undefined) return getChainId
+				if (property === 'getBlockNumber' && getBlockNumberResult !== undefined) return async () => getBlockNumberResult
 				return Reflect.get(target, property, receiver)
 			},
 		},
@@ -375,7 +428,7 @@ export function createEthereumWithGetBlockCounter(
 	}
 }
 
-export { addressString, createSafeTx, EthereumJsonRpcRequest, safeTxToTypedDataJson }
+export { addressString, createGnosisSafeTx, EthereumJsonRpcRequest, gnosisSafeTxToTypedDataJson }
 
 export function getWalletSwitchRequestId(messages: readonly PortMessage[], index = -1) {
 	const id = messages.filter(message => message.method === 'request_signer_to_wallet_switchEthereumChain').at(index)?.walletSwitchRequestId
@@ -383,10 +436,7 @@ export function getWalletSwitchRequestId(messages: readonly PortMessage[], index
 	return id
 }
 
-export function createTestSimulationServicesOwner(initial: { ethereum: EthereumClientService, tokenPriceService: TokenPriceService }, reset?: SimulationServicesOwner['reset']): SimulationServicesOwner {
-	let current = initial
-	return {
-		getCurrent: () => current,
-		reset: network => { current = reset === undefined ? current : reset(network); return current },
-	}
+export function createTestSimulationServicesOwner(initial: { ethereum: EthereumClientService, tokenPriceService: TokenPriceService }, reset?: (network: RpcEntry) => { ethereum: EthereumClientService, tokenPriceService: TokenPriceService }, observe: SimulationServicesUpdateObserver = async (services, outcome) => await (await import('../../app/ts/background/simulationServiceRefresh.js')).refreshAfterSimulationServicesUpdate(services, outcome)): SimulationServicesOwner {
+	// The clients supply their own liveness when the test constructs them; this owner only swaps which pair it hands out.
+	return createSimulationServicesOwnerForServices(initial.ethereum.getRpcEntry(), initial, (current, network) => reset === undefined ? current : reset(network), observe, async (error) => { await (await import('../../app/ts/utils/errors.js')).reportUnexpectedError(error, { code: 'simulation_services_refresh_failed' }) })
 }

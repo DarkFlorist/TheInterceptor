@@ -11,7 +11,6 @@ const emptySimulationInput = toResolvedSimulationInput([])
 
 describe('SimulationModeEthereumClientService', () => {
 	test('simulateEstimateGasFromInput omits gas when input gas is omitted', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
 		const estimateGas = await simulateEstimateGasFromInput(ethereum, undefined, emptySimulationInput, {
 			from: exampleTransaction.from,
 			to: exampleTransaction.to,
@@ -25,20 +24,15 @@ describe('SimulationModeEthereumClientService', () => {
 	test('simulateEstimateGasFromInput uses the node-reported peak gas', async () => {
 		requestHandler.simulatedCallGasUsed = 11_332n
 		requestHandler.simulatedCallMaxUsedGas = 61_000n
-		try {
-			const estimateGas = await simulateEstimateGasFromInput(ethereum, undefined, emptySimulationInput, {
-				from: exampleTransaction.from,
-				to: exampleTransaction.to,
-				value: 0n,
-				input: new Uint8Array(1_000).fill(1),
-			})
+		const estimateGas = await simulateEstimateGasFromInput(ethereum, undefined, emptySimulationInput, {
+			from: exampleTransaction.from,
+			to: exampleTransaction.to,
+			value: 0n,
+			input: new Uint8Array(1_000).fill(1),
+		})
 
-			if ('error' in estimateGas) throw new Error(`estimate gas unexpectedly failed: ${ estimateGas.error.message }`)
-			assert.equal(estimateGas.gas, 76_250n)
-		} finally {
-			requestHandler.simulatedCallGasUsed = undefined
-			requestHandler.simulatedCallMaxUsedGas = undefined
-		}
+		if ('error' in estimateGas) throw new Error(`estimate gas unexpectedly failed: ${ estimateGas.error.message }`)
+		assert.equal(estimateGas.gas, 76_250n)
 	})
 
 	test('simulateEstimateGas uses the node-reported peak gas', async () => {
@@ -46,43 +40,31 @@ describe('SimulationModeEthereumClientService', () => {
 		if (simulationState.success === false) throw new Error('simulation unexpectedly failed')
 		requestHandler.simulatedCallGasUsed = 11_332n
 		requestHandler.simulatedCallMaxUsedGas = 61_000n
-		try {
-			const estimateGas = await simulateEstimateGas(ethereum, undefined, toResolvedSimulationState(simulationState), {
-				from: exampleTransaction.from,
-				to: exampleTransaction.to,
-				value: 0n,
-				input: new Uint8Array(1_000).fill(1),
-			})
+		const estimateGas = await simulateEstimateGas(ethereum, undefined, toResolvedSimulationState(simulationState), {
+			from: exampleTransaction.from,
+			to: exampleTransaction.to,
+			value: 0n,
+			input: new Uint8Array(1_000).fill(1),
+		})
 
-			if ('error' in estimateGas) throw new Error(`estimate gas unexpectedly failed: ${ estimateGas.error.message }`)
-			assert.equal(estimateGas.gas, 76_250n)
-		} finally {
-			requestHandler.simulatedCallGasUsed = undefined
-			requestHandler.simulatedCallMaxUsedGas = undefined
-		}
+		if ('error' in estimateGas) throw new Error(`estimate gas unexpectedly failed: ${ estimateGas.error.message }`)
+		assert.equal(estimateGas.gas, 76_250n)
 	})
 
 	test('simulateEstimateGasFromInput adaptively verifies gas when maxUsedGas is omitted', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
 		requestHandler.omitMaxUsedGas = true
 		requestHandler.simulatedCallGasUsed = 11_332n
 		requestHandler.minimumSuccessfulGasLimit = 113_000n
-		try {
-			const estimateGas = await simulateEstimateGasFromInput(ethereum, undefined, emptySimulationInput, {
-				from: exampleTransaction.from,
-				to: exampleTransaction.to,
-				value: 0n,
-				input: new Uint8Array(1_000).fill(1),
-			})
+		const estimateGas = await simulateEstimateGasFromInput(ethereum, undefined, emptySimulationInput, {
+			from: exampleTransaction.from,
+			to: exampleTransaction.to,
+			value: 0n,
+			input: new Uint8Array(1_000).fill(1),
+		})
 
-			if ('error' in estimateGas) throw new Error(`estimate gas unexpectedly failed: ${ estimateGas.error.message }`)
-			assert.equal(estimateGas.gas, 141_650n)
-			assert.deepEqual(requestHandler.ethSimulateV1Calls.map((call) => call.lastCallGas), [undefined, 14_165n, 28_330n, 56_660n, 113_320n])
-		} finally {
-			requestHandler.omitMaxUsedGas = false
-			requestHandler.simulatedCallGasUsed = undefined
-			requestHandler.minimumSuccessfulGasLimit = undefined
-		}
+		if ('error' in estimateGas) throw new Error(`estimate gas unexpectedly failed: ${ estimateGas.error.message }`)
+		assert.equal(estimateGas.gas, 141_650n)
+		assert.deepEqual(requestHandler.ethSimulateV1Calls.map((call) => call.lastCallGas), [undefined, 14_165n, 28_330n, 56_660n, 113_320n])
 	})
 
 	test('simulateEstimateGas adaptively verifies gas when maxUsedGas is omitted', async () => {
@@ -92,26 +74,19 @@ describe('SimulationModeEthereumClientService', () => {
 		requestHandler.omitMaxUsedGas = true
 		requestHandler.simulatedCallGasUsed = 11_332n
 		requestHandler.minimumSuccessfulGasLimit = 113_000n
-		try {
-			const estimateGas = await simulateEstimateGas(ethereum, undefined, toResolvedSimulationState(simulationState), {
-				from: exampleTransaction.from,
-				to: exampleTransaction.to,
-				value: 0n,
-				input: new Uint8Array(1_000).fill(1),
-			})
+		const estimateGas = await simulateEstimateGas(ethereum, undefined, toResolvedSimulationState(simulationState), {
+			from: exampleTransaction.from,
+			to: exampleTransaction.to,
+			value: 0n,
+			input: new Uint8Array(1_000).fill(1),
+		})
 
-			if ('error' in estimateGas) throw new Error(`estimate gas unexpectedly failed: ${ estimateGas.error.message }`)
-			assert.equal(estimateGas.gas, 141_650n)
-			assert.deepEqual(requestHandler.ethSimulateV1Calls.map((call) => call.lastCallGas), [undefined, 14_165n, 28_330n, 56_660n, 113_320n])
-		} finally {
-			requestHandler.omitMaxUsedGas = false
-			requestHandler.simulatedCallGasUsed = undefined
-			requestHandler.minimumSuccessfulGasLimit = undefined
-		}
+		if ('error' in estimateGas) throw new Error(`estimate gas unexpectedly failed: ${ estimateGas.error.message }`)
+		assert.equal(estimateGas.gas, 141_650n)
+		assert.deepEqual(requestHandler.ethSimulateV1Calls.map((call) => call.lastCallGas), [undefined, 14_165n, 28_330n, 56_660n, 113_320n])
 	})
 
 	test('simulateEstimateGasFromInput preserves explicit gas', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
 		const explicitGas = 54_321n
 		const estimateGas = await simulateEstimateGasFromInput(ethereum, undefined, emptySimulationInput, {
 			from: exampleTransaction.from,
@@ -164,7 +139,6 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 	test('simulateEstimateGasFromInput validates and projects signed 7702 authorizations', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
 		const clearDelegationAuthorization = eip7702Authorization.sign({
 			address: '0x0000000000000000000000000000000000000000',
 			chainId: 5n,
@@ -259,7 +233,6 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 	test('simulatedCallFromInput omits gas when gasLimit is omitted', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
 		const callResult = await simulatedCallFromInput(ethereum, undefined, emptySimulationInput, {
 			from: exampleTransaction.from,
 			to: exampleTransaction.to,
@@ -273,7 +246,6 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 	test('simulatedCallFromInput preserves explicit gasLimit', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
 		const gasLimit = 65_432n
 		const callResult = await simulatedCallFromInput(ethereum, undefined, emptySimulationInput, {
 			from: exampleTransaction.from,
@@ -289,22 +261,17 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 	test('simulateEstimateGasFromInput surfaces RPC errors when omitted gas is rejected', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
 		requestHandler.rejectOmittedGas = true
-		try {
-			const estimateGas = await simulateEstimateGasFromInput(ethereum, undefined, emptySimulationInput, {
-				from: exampleTransaction.from,
-				to: exampleTransaction.to,
-				value: exampleTransaction.value,
-				input: exampleTransaction.input,
-			})
-			if (!('error' in estimateGas)) throw new Error('estimate gas unexpectedly succeeded')
-			assert.equal(estimateGas.error.code, -32000)
-			assert.equal(estimateGas.error.message, 'gas required')
-			assert.equal(requestHandler.ethSimulateV1Calls.length, 1)
-		} finally {
-			requestHandler.rejectOmittedGas = false
-		}
+		const estimateGas = await simulateEstimateGasFromInput(ethereum, undefined, emptySimulationInput, {
+			from: exampleTransaction.from,
+			to: exampleTransaction.to,
+			value: exampleTransaction.value,
+			input: exampleTransaction.input,
+		})
+		if (!('error' in estimateGas)) throw new Error('estimate gas unexpectedly succeeded')
+		assert.equal(estimateGas.error.code, -32000)
+		assert.equal(estimateGas.error.message, 'gas required')
+		assert.equal(requestHandler.ethSimulateV1Calls.length, 1)
 	})
 
 })
