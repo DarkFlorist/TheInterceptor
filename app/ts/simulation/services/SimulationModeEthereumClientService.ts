@@ -1477,8 +1477,11 @@ export const getSimulatedLogs = async (ethereumClientService: EthereumClientServ
 	return await ethereumClientService.getLogs(logFilter, requestAbortController)
 }
 export const getSimulatedBlockNumber = async (ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationState: ResolvedExecutionSimulationState) => {
-	if (simulationState.kind === 'simulated') return await getSimulatedBlockNumberFromInput(ethereumClientService, requestAbortController, { kind: 'simulated', value: simulationState.value.simulationStateInput }, simulationState.value.blockNumber)
-	return await ethereumClientService.getBlockNumber(requestAbortController)
+	if (simulationState.kind !== 'simulated') return await ethereumClientService.getBlockNumber(requestAbortController)
+	const { simulationStateInput, blockNumber } = simulationState.value
+	// getSimulatedLogs reads no further than the state's block, so an empty stack must not report a newer head as already covered.
+	if (isEmptySimulationInput(simulationStateInput)) return blockNumber
+	return await getSimulatedBlockNumberFromInput(ethereumClientService, requestAbortController, { kind: 'simulated', value: simulationStateInput }, blockNumber)
 }
 
 function getSignedTransactionV(transaction: EthereumSendableSignedTransaction): bigint {

@@ -232,6 +232,28 @@ describe('EthereumSubscriptionService', () => {
 		assert.equal(storedFilter.calledInlastBlock, blockNumber + 1n)
 	})
 
+	test('eth_getFilterChanges with an empty stack does not skip a block that arrives after its state was built', async () => {
+		installBrowserMock()
+		const { createNewFilter, getEthFilterChanges } = await loadModules()
+		const ethereum = createEthereum()
+		const socket = { tabId: 1, connectionName: 1n } as const
+		const filterId = await createNewFilter({ method: 'eth_newFilter', params: [{}] }, socket, ethereum, undefined, PASSTHROUGH_STATE)
+		const emptyState = await createExecutionSimulationState(ethereum, undefined, [])
+		const newBlockNumber = emptyState.blockNumber + 1n
+		const getBlockNumber = spyOn(ethereum, 'getBlockNumber').mockImplementation(async () => newBlockNumber)
+		const getLogs = spyOn(ethereum, 'getLogs').mockImplementation(async () => [])
+		try {
+			await getEthFilterChanges(socket, filterId, ethereum, undefined, toResolvedExecutionSimulationState(emptyState))
+			assert.equal(getLogs.mock.calls.length, 0)
+			await getEthFilterChanges(socket, filterId, ethereum, undefined, toResolvedExecutionSimulationState({ ...emptyState, blockNumber: newBlockNumber }))
+			const [firstLogRead] = getLogs.mock.calls
+			assert.deepEqual([firstLogRead?.[0].fromBlock, firstLogRead?.[0].toBlock], [newBlockNumber, newBlockNumber])
+		} finally {
+			getLogs.mockRestore()
+			getBlockNumber.mockRestore()
+		}
+	})
+
 	test('concurrent eth_getFilterChanges calls do not return the same logs twice', async () => {
 		installBrowserMock()
 		const { createNewFilter, getEthFilterChanges } = await loadModules()
