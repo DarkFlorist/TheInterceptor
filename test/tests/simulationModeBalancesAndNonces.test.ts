@@ -4,9 +4,9 @@ import { replaceProperty } from '../harness/globals.js'
 import { addressString, stringToUint8Array } from '../../app/ts/utils/bigint.js'
 import { createExecutionSimulationState, createSimulationState, getBaseFeeAdjustedTransactions, getBaseFeeAdjustmentBalances, getSimulatedBalance, getSimulatedBalanceFromInput, getSimulatedTransactionCount, getSimulatedTransactionCountFromInput, mockSignTransaction, simulateEstimateGasFromInput } from '../../app/ts/simulation/services/SimulationModeEthereumClientService.js'
 import { toResolvedSimulationInput, toResolvedSimulationState } from '../../app/ts/types/visualizer-types.js'
-import { ETHEREUM_LOGS_LOGGER_ADDRESS } from '../../app/ts/utils/constants.js'
+import { ETHEREUM_LOGS_LOGGER_ADDRESS, Multicall3ABI } from '../../app/ts/utils/constants.js'
 import { Erc20ABI } from '../../app/ts/utils/abi.js'
-import { encodeFunctionCall } from '../../app/ts/utils/abiRuntime.js'
+import { encodeFunctionCall, encodeFunctionReturn } from '../../app/ts/utils/abiRuntime.js'
 import { createSimulationModeTestContext, createSimulationStateInput, createTwoBlockSimulationStateInput, example7702Transaction, exampleTransaction, rpcNetwork, signTestAuthorization, testAuthority } from './simulationModeEthereumClientServiceTestHelpers.js'
 
 const { requestHandler, ethereum, reset } = createSimulationModeTestContext()
@@ -291,6 +291,28 @@ describe('SimulationModeEthereumClientService', () => {
 		} finally {
 			restoreGetBlock()
 		}
+	})
+
+	test('an unreadable simulated balance falls back to the block the simulation ran on', async () => {
+		const simulationStateInput = createTwoBlockSimulationStateInput()
+		const parentBlock = await ethereum.getBlock(undefined)
+		if (parentBlock === null) throw new Error('missing parent block')
+		const ethSimulateV1 = ethereum.ethSimulateV1
+		const unreadableBalances = stringToUint8Array(encodeFunctionReturn(Multicall3ABI, 'aggregate3', [[{ success: false, returnData: '0x' }]]))
+		const restoreEthSimulateV1 = replaceProperty(ethereum, 'ethSimulateV1', async (blockStateCalls, blockTag, requestAbortController) => {
+			const blocks = await ethSimulateV1.call(ethereum, blockStateCalls, blockTag, requestAbortController)
+			return blocks.map((block) => ({ ...block, calls: block.calls.map((call) => ({ ...call, returnData: unreadableBalances })) }))
+		})
+		requestHandler.balance = 50n
+		requestHandler.ethGetBalanceCalls.length = 0
+		try {
+			for (const blockTag of ['latest', parentBlock.number + 1n] as const) {
+				assert.equal(await getSimulatedBalanceFromInput(ethereum, undefined, toResolvedSimulationInput(simulationStateInput), exampleTransaction.from, blockTag), 50n)
+			}
+		} finally {
+			restoreEthSimulateV1()
+		}
+		assert.deepEqual(requestHandler.ethGetBalanceCalls.map((request) => request.params), Array.from({ length: 2 }, () => [exampleTransaction.from, parentBlock.number]))
 	})
 
 	test('execution-only simulation skips token balance follow-up simulation', async () => {

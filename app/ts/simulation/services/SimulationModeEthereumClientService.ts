@@ -856,8 +856,8 @@ export const getSimulatedTransactionReceipt = async (ethereumClientService: Ethe
 	return await ethereumClientService.getTransactionReceipt(hash, requestAbortController)
 }
 
-export const getSimulatedBalance = async (ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationState: ResolvedSimulationState, address: bigint, blockTag: EthereumBlockTag = 'latest'): Promise<bigint> => {
-	if (simulationState.kind === 'passthrough' || await canQueryNodeDirectly(simulationState.value, blockTag)) return await ethereumClientService.getBalance(address, blockTag, requestAbortController)
+export const getSimulatedBalance = async (ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationState: ResolvedSimulationState, address: bigint): Promise<bigint> => {
+	if (simulationState.kind === 'passthrough' || await canQueryNodeDirectly(simulationState.value)) return await ethereumClientService.getBalance(address, 'latest', requestAbortController)
 	const currentState = simulationState.value
 	const ethBalances = new Map<bigint, bigint>()
 	if (currentState.success === false) throw new JsonRpcResponseError(currentState.jsonRpcError)
@@ -1330,7 +1330,8 @@ export const getSimulatedBalanceFromInput = async (
 	)
 	const balance = last(tokenBalances)?.balance
 	if (balance !== undefined) return balance
-	return await ethereumClientService.getBalance(address, blockTag, requestAbortController)
+	// The requested tag can name a simulated block that the node does not have, so this falls back to the block the simulation runs on.
+	return await ethereumClientService.getBalance(address, context.parentBlock.number, requestAbortController)
 }
 
 const simulateEstimateGasWithPreparedContext = async (
