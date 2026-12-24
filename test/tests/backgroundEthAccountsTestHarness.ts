@@ -29,10 +29,9 @@ import { waitForBackgroundTasks } from './backgroundTasksTestHarness.js'
 export type PortMessage = { bridgeRequestSettled?: unknown, walletSwitchRequestId?: unknown, type?: unknown, method?: unknown, result?: unknown, requestId?: unknown, error?: { code?: unknown, message?: unknown } }
 export const noopPublishRpcConnectionStatus: PublishRpcConnectionStatus = async () => undefined
 
-// Background modules keep dialog window ids between tests (the open access dialog, for example), so each mock creates tabs and windows from a fresh id range, like one long browser session that never reuses ids; otherwise closing an earlier test's dialog would close this test's new dialog.
+// Background modules keep dialog window ids between tests (the open access dialog, for example), so each mock creates tabs and windows from a fresh id range, like one long browser session that never reuses ids; otherwise closing an earlier test's dialog would close this test's new dialog. Tests assert relationships between ids, never fixed created ids.
 const createdIdRangeSize = 1000
 let createdIdRangeStart = 0
-// IDs are opaque, like Chrome's IDs in a single long-lived session. Tests assert relationships, never fixed created IDs. Resetting this counter per test would let cached background modules close a later test's unrelated dialog.
 const reserveFreshDialogIds = () => {
 	createdIdRangeStart += createdIdRangeSize
 	return { tab: createdIdRangeStart, window: createdIdRangeStart }
@@ -42,7 +41,7 @@ const reserveFreshDialogIds = () => {
 const defaultWebsiteTabs: readonly MockTabSeed[] = [{ id: 1 }, { id: 2 }]
 
 export type BackgroundBrowserMockOptions = Omit<BrowserMockOptions, 'firstCreatedIds'> & {
-	// Holds the first storage removal of chainChangeConfirmationPromise until releaseDeferredChainChangeRemoval() is called.
+	// Holds the first storage removal of chainChangeConfirmationPromise until releaseDeferredChainChangeRemoval() is called. Matches the legacy mock's option, which backgroundSignerLifecycle.test.ts needs before it can move to this mock.
 	readonly deferFirstChainChangeRemoval?: boolean
 }
 
