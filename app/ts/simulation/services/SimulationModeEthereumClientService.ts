@@ -352,13 +352,14 @@ const simulateBlockCallOnTopOfSimulationInput = async (
 	ethereumClientService: EthereumClientService,
 	requestAbortController: AbortController | undefined,
 	simulationStateInput: SimulationStateInputMinimalData | undefined,
+	baseBlockNumber: bigint,
 	transaction: SimulatedBlockCall,
 	options: SimulateBlockCallOptions,
 ) => {
 	return await simulateBlockCallWithPreparedInputContext(
 		ethereumClientService,
 		requestAbortController,
-		await createPreparedSimulationExecutionContext(ethereumClientService, requestAbortController, simulationStateInput),
+		await createPreparedSimulationExecutionContext(ethereumClientService, requestAbortController, simulationStateInput, baseBlockNumber),
 		transaction,
 		options,
 	)
@@ -507,6 +508,7 @@ export const createSimulationState = async (ethereumClientService: EthereumClien
 			calls: block.simulatedTransactions.map((transaction) => transaction.ethSimulateV1CallResult),
 		})),
 		simulationStateInput,
+		executionSimulationState.blockNumber,
 	)
 	return {
 		...executionSimulationState,
@@ -1323,6 +1325,7 @@ export const getSimulatedBalanceFromInput = async (
 		ethereumClientService,
 		requestAbortController,
 		executionBlocksToApply.map((block) => block.inputBlock),
+		context.parentBlock.number,
 		[{ token: ETHEREUM_LOGS_LOGGER_ADDRESS, owner: address, type: 'ERC20' }],
 	)
 	const balance = last(tokenBalances)?.balance
@@ -1537,7 +1540,7 @@ export const getSimulatedErc20Balance = async (
 
 const isEthBalanceQuery = (balanceQuery: BalanceQuery) => balanceQuery.token === ETHEREUM_LOGS_LOGGER_ADDRESS && balanceQuery.type === 'ERC20'
 
-const getSimulatedTokenBalances = async (ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationStateInput: SimulationStateInputMinimalData, balanceQueries: BalanceQuery[]): Promise<TokenBalancesAfter> => {
+const getSimulatedTokenBalances = async (ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationStateInput: SimulationStateInputMinimalData, baseBlockNumber: bigint, balanceQueries: BalanceQuery[]): Promise<TokenBalancesAfter> => {
 	if (balanceQueries.length === 0) return []
 	const deduplicatedBalanceQueries = deduplicateByFunction(balanceQueries, (query: BalanceQuery) => `${ query.type }-${ query.token }-${ query.owner }${ query.type === 'ERC1155' ? `${ query.tokenId }` : '' }`)
 	const tokenAndEthBalancesInputData = stringToUint8Array(encodeFunctionCall(Multicall3ABI, 'aggregate3', [deduplicatedBalanceQueries.map((balanceQuery) => {
@@ -1572,11 +1575,11 @@ const getSimulatedTokenBalances = async (ethereumClientService: EthereumClientSe
 		nonce: 0n,
 		chainId: ethereumClientService.getChainId(),
 	} as const
-	const aggregate3CallResult = await simulateBlockCallOnTopOfSimulationInput(ethereumClientService, requestAbortController, simulationStateInput, callTransaction, { purpose: 'state-read' })
+	const aggregate3CallResult = await simulateBlockCallOnTopOfSimulationInput(ethereumClientService, requestAbortController, simulationStateInput, baseBlockNumber, callTransaction, { purpose: 'state-read' })
 	const tokenBalanceQueries = deduplicatedBalanceQueries.filter((balanceQuery) => !isEthBalanceQuery(balanceQuery))
 	if (aggregate3CallResult?.status === 'failure' && tokenBalanceQueries.length > 0) {
 		// allowFailure does not protect the batch: Multicall3 still pays to copy each token's reply, so one contract can run the whole call out of gas, and the failure does not say which one. getEthBalance runs no token code, so ETH balances are retried alone and every token balance stays unknown, which the UI hides rather than showing as zero.
-		const ethBalances = await getSimulatedTokenBalances(ethereumClientService, requestAbortController, simulationStateInput, deduplicatedBalanceQueries.filter(isEthBalanceQuery))
+		const ethBalances = await getSimulatedTokenBalances(ethereumClientService, requestAbortController, simulationStateInput, baseBlockNumber, deduplicatedBalanceQueries.filter(isEthBalanceQuery))
 		return [...ethBalances, ...tokenBalanceQueries.map((balanceQuery) => ({
 			token: balanceQuery.token,
 			tokenId: 'tokenId' in balanceQuery ? balanceQuery.tokenId : undefined,
@@ -1610,10 +1613,11 @@ export const getTokenBalancesAfterForTransaction = async (
 	ethereumClientService: EthereumClientService,
 	requestAbortController: AbortController | undefined,
 	simulationStateInput: SimulationStateInput,
+	baseBlockNumber: bigint,
 	callResult: EthSimulateV1CallResult,
 	transaction: EthereumSendableSignedTransaction,
 ): Promise<TokenBalancesAfter> => {
-	return getSimulatedTokenBalances(ethereumClientService, requestAbortController, toSimulationStateInputMinimalData(simulationStateInput), getTokenBalanceQueriesForTransaction(callResult, transaction))
+	return getSimulatedTokenBalances(ethereumClientService, requestAbortController, toSimulationStateInputMinimalData(simulationStateInput), baseBlockNumber, getTokenBalanceQueriesForTransaction(callResult, transaction))
 }
 
 const sliceSimulationStateInput = (simulationStateInput: SimulationStateInput, blockIndex: number, transactionIndex: number) => {
@@ -1652,6 +1656,7 @@ const getTokenBalancesAfter = async (
 	requestAbortController: AbortController | undefined,
 	ethSimulateV1Result: GroupedEthSimulateV1Result,
 	simulationStateInput: SimulationStateInput,
+	baseBlockNumber: bigint,
 ): Promise<TokenBalancesBlocksAfter> => {
 	const tokenBalancesAfterArray = await promiseAllMapAbortSafe(Array.from(simulationStateInput.entries()), async ([inputBlockIndex, inputBlock]) => {
 		const groupedResultBlock = ethSimulateV1Result[inputBlockIndex]
@@ -1664,6 +1669,7 @@ const getTokenBalancesAfter = async (
 				ethereumClientService,
 				requestAbortController,
 				inputStateJustAfterTransaction,
+				baseBlockNumber,
 				simulateResultTransaction,
 				inputTransaction.signedTransaction,
 			)

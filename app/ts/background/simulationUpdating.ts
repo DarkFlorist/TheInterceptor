@@ -237,10 +237,11 @@ export const getGovernanceExecutionSimulationInput = (
 export const getGovernanceExecutionTokenBalancesAfter = async (
 	ethereum: EthereumClientService,
 	simulationInput: SimulationStateInput,
+	baseBlockNumber: bigint,
 	executionTransaction: PreSimulationTransaction,
 	executionTimestamp: Date,
 	executionStateOverrides: StateOverrides,
-	callResult: Parameters<typeof getTokenBalancesAfterForTransaction>[3],
+	callResult: Parameters<typeof getTokenBalancesAfterForTransaction>[4],
 ) => {
 	const simulationInputAfterExecution = getGovernanceExecutionSimulationInput(
 		simulationInput,
@@ -252,6 +253,7 @@ export const getGovernanceExecutionTokenBalancesAfter = async (
 		ethereum,
 		undefined,
 		simulationInputAfterExecution,
+		baseBlockNumber,
 		callResult,
 		executionTransaction.signedTransaction
 	)
@@ -304,6 +306,7 @@ export const simulateGovernanceContractExecution = async (pendingTransaction: Pe
 		const tokenBalancesAfter = await getGovernanceExecutionTokenBalancesAfter(
 			ethereum,
 			simulationInput,
+			parentBlock.number,
 			executionTransaction,
 			contractExecutionResult.executionTimestamp,
 			contractExecutionResult.executionStateOverrides,
