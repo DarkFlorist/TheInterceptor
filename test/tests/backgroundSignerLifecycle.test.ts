@@ -499,7 +499,7 @@ describe('background eth_accounts', () => {
 		installLegacyBackgroundBrowserMock()
 		const {
 			changeSimulationMode,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			handleInterceptedRequest,
 			popupChangeActiveRpc,
 			resolveChainChange,

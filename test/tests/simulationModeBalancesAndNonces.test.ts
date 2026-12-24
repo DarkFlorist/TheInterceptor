@@ -5,28 +5,20 @@ import { createExecutionSimulationState, createSimulationState, getBaseFeeAdjust
 import { toResolvedSimulationInput, toResolvedSimulationState } from '../../app/ts/types/visualizer-types.js'
 import { Erc20ABI } from '../../app/ts/utils/abi.js'
 import { encodeFunctionCall } from '../../app/ts/utils/abiRuntime.js'
-import { createSimulationModeTestContext, example7702Transaction, exampleTransaction } from './simulationModeEthereumClientServiceTestHelpers.js'
+import { createSimulationModeTestContext, example7702Transaction, exampleTransaction, rpcNetwork, signTestAuthorization, testAuthority } from './simulationModeEthereumClientServiceTestHelpers.js'
 
 const { requestHandler, ethereum, reset } = createSimulationModeTestContext()
 beforeEach(reset)
 
 describe('SimulationModeEthereumClientService', () => {
 	test('sponsored 7702 authorizations increment both the sponsor and authority nonces', async () => {
-		const authority = 0x0000000000000000000000000000000000000004n
+		const authority = testAuthority
 		const simulationState = await createSimulationState(ethereum, undefined, [{
 			stateOverrides: {},
 			transactions: [{
 				signedTransaction: mockSignTransaction({
 					...example7702Transaction,
-					authorizationList: [{
-						chainId: example7702Transaction.chainId,
-						address: 0n,
-						nonce: 0n,
-						authority,
-						r: 1n,
-						s: 2n,
-						yParity: 'even',
-					}],
+					authorizationList: [{ ...signTestAuthorization(rpcNetwork.chainId, 0n), authority }],
 				}),
 				website: { websiteOrigin: 'test', icon: undefined, title: undefined },
 				created: new Date(),
@@ -44,21 +36,13 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 	test('input-based nonce and estimation account for sponsored 7702 authorities', async () => {
-		const authority = 0x0000000000000000000000000000000000000004n
+		const authority = testAuthority
 		const simulationStateInput = [{
 			stateOverrides: {},
 			transactions: [{
 				signedTransaction: mockSignTransaction({
 					...example7702Transaction,
-					authorizationList: [{
-						chainId: example7702Transaction.chainId,
-						address: 0n,
-						nonce: 0n,
-						authority,
-						r: 1n,
-						s: 2n,
-						yParity: 'even',
-					}],
+					authorizationList: [{ ...signTestAuthorization(rpcNetwork.chainId, 0n), authority }],
 				}),
 				website: { websiteOrigin: 'test', icon: undefined, title: undefined },
 				created: new Date(),
@@ -80,7 +64,7 @@ describe('SimulationModeEthereumClientService', () => {
 			value: 0n,
 			input: new Uint8Array(),
 		})
-		if ('error' in estimateGas) throw new Error(`estimate gas unexpectedly failed: ${ estimateGas.error.message }`)
+		if ('error' in estimateGas) throw new Error(`estimate gas unexpectedly failed: ${ estimateGas.message }`)
 		assert.equal(requestHandler.ethSimulateV1Calls.at(-1)?.lastCallNonce, 1n)
 	})
 
@@ -278,7 +262,6 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 	test('input-based balance preserves pending block tag for empty input', async () => {
-		requestHandler.ethGetBalanceCalls.length = 0
 		const emptySimulationStateInput = [] as const
 
 		await getSimulatedBalanceFromInput(ethereum, undefined, toResolvedSimulationInput(emptySimulationStateInput), exampleTransaction.from, 'pending')

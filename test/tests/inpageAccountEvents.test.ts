@@ -419,9 +419,9 @@ describe('inpage account exposure and request-scoped provider events', () => {
 		})
 	})
 
-	test('resolves eth_requestAccounts when request-scoped provider listeners throw', async () => {
+	test('resolves eth_requestAccounts when request-scoped provider listeners throw, and reports the first error', async () => {
 		const signerAccount = '0x1111111111111111111111111111111111111111'
-		const { fakeWindow, signerRequests } = createFakeWindow({
+		const { fakeWindow, interceptorErrorPayloads, signerRequests } = createFakeWindow({
 			handleRequest: (request, sendBackgroundMessageForRequest) => {
 				if (request.method !== 'eth_requestAccounts') return false
 				sendBackgroundMessageForRequest({
@@ -448,27 +448,35 @@ describe('inpage account exposure and request-scoped provider events', () => {
 				return true
 			},
 		})
+		const consoleErrors: unknown[] = []
+		const restoreConsoleError = replaceProperty(console, 'error', (...args: unknown[]) => { consoleErrors.push(...args) })
 
-		await withFakeInpageWindow(fakeWindow, 'request-scoped-listener-throws', async () => {
-			const provider = getPageProvider(fakeWindow)
-			await waitFor(() => signerRequests.includes('eth_chainId'))
-			let connectCallbackCount = 0
-			let accountCallbackCount = 0
-			provider.on('connect', () => {
-				connectCallbackCount += 1
-				throw new Error('dapp connect listener failed')
+		try {
+			await withFakeInpageWindow(fakeWindow, 'request-scoped-listener-throws', async () => {
+				const provider = getPageProvider(fakeWindow)
+				await waitFor(() => signerRequests.includes('eth_chainId'))
+				let connectCallbackCount = 0
+				let accountCallbackCount = 0
+				provider.on('connect', () => {
+					connectCallbackCount += 1
+					throw new Error('dapp connect listener failed')
+				})
+				provider.on('accountsChanged', () => {
+					accountCallbackCount += 1
+					throw new Error('dapp accounts listener failed')
+				})
+
+				const accountReply = await provider.request({ method: 'eth_requestAccounts' })
+
+				assert.deepEqual(accountReply, [signerAccount])
+				assert.equal(connectCallbackCount, 1)
+				assert.equal(accountCallbackCount, 1)
+				await waitFor(() => interceptorErrorPayloads.length === 1)
+				assert.match(String(interceptorErrorPayloads[0]), /dapp connect listener failed/)
+				assert.equal(consoleErrors.some((error) => error instanceof Error && error.message === 'dapp connect listener failed'), true)
 			})
-			provider.on('accountsChanged', () => {
-				accountCallbackCount += 1
-				throw new Error('dapp accounts listener failed')
-			})
-
-			const accountReply = await provider.request({ method: 'eth_requestAccounts' })
-
-			assert.deepEqual(accountReply, [signerAccount])
-			assert.equal(connectCallbackCount, 1)
-			assert.equal(accountCallbackCount, 1)
-		})
+		} finally {
+			restoreConsoleError()
+		}
 	})
-
 })
