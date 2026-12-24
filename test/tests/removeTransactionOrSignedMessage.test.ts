@@ -138,6 +138,9 @@ function makePreSimulationTransaction(mockSignTransaction: (transaction: ReturnT
 	}
 }
 
+// Stands in for the installed client; with no simulation consumer open, a refresh only asks whether it is still installed.
+const standInClient = { isCurrent: () => true }
+
 describe('removeTransactionOrSignedMessage', () => {
 	test('keeps later raw transactions unchanged when removing an earlier same-sender transaction', async () => {
 		const modules = await loadModules()
@@ -149,7 +152,7 @@ describe('removeTransactionOrSignedMessage', () => {
 			],
 		}))
 
-		await modules.removeTransactionOrSignedMessage({}, undefined, {
+		await modules.removeTransactionOrSignedMessage(standInClient, undefined, {
 			method: 'popup_removeTransactionOrSignedMessage',
 			data: { type: 'Transaction', transactionIdentifier: 1n },
 		})
@@ -171,7 +174,7 @@ describe('removeTransactionOrSignedMessage', () => {
 			],
 		}))
 
-		await modules.removeTransactionOrSignedMessage({}, undefined, {
+		await modules.removeTransactionOrSignedMessage(standInClient, undefined, {
 			method: 'popup_removeTransactionOrSignedMessage',
 			data: { type: 'Transaction', transactionIdentifier: 1n },
 		})
@@ -193,7 +196,7 @@ describe('removeTransactionOrSignedMessage', () => {
 			],
 		}))
 
-		await modules.removeTransactionOrSignedMessage({}, undefined, {
+		await modules.removeTransactionOrSignedMessage(standInClient, undefined, {
 			method: 'popup_removeTransactionOrSignedMessage',
 			data: { type: 'Transaction', transactionIdentifier: 1n },
 		})
@@ -215,7 +218,7 @@ describe('removeTransactionOrSignedMessage', () => {
 			],
 		}))
 
-		await modules.removeTransactionOrSignedMessage({}, undefined, {
+		await modules.removeTransactionOrSignedMessage(standInClient, undefined, {
 			method: 'popup_removeTransactionOrSignedMessage',
 			data: { type: 'Transaction', transactionIdentifier: 1n },
 		})
@@ -238,7 +241,7 @@ describe('removeTransactionOrSignedMessage', () => {
 			],
 		}))
 
-		await modules.removeTransactionOrSignedMessage({}, undefined, {
+		await modules.removeTransactionOrSignedMessage(standInClient, undefined, {
 			method: 'popup_removeTransactionOrSignedMessage',
 			data: { type: 'Transaction', transactionIdentifier: 1n },
 		})
@@ -258,7 +261,7 @@ describe('removeTransactionOrSignedMessage', () => {
 			],
 		}))
 
-		await modules.removeTransactionOrSignedMessage({}, undefined, {
+		await modules.removeTransactionOrSignedMessage(standInClient, undefined, {
 			method: 'popup_removeTransactionOrSignedMessage',
 			data: { type: 'Transaction', transactionIdentifier: 1n },
 		})
