@@ -1,7 +1,7 @@
 import { replaceProperty } from '../harness/globals.js'
 import { beforeEach, describe, spyOn, test } from 'bun:test'
 import * as assert from 'node:assert'
-import { createSimulationCallParams, createSimulationState, getSimulatedBalance, getSimulatedCode, getSimulatedTransactionCount, getSimulatedTransactionCountFromInput, simulateEstimateGas, simulateEstimateGasFromInput, simulatedCall, simulatedCallFromInput } from '../../app/ts/simulation/services/SimulationModeEthereumClientService.js'
+import { createSimulationCallParams, createSimulationState, getSimulatedBalance, getSimulatedBlockNumber, getSimulatedCode, getSimulatedTransactionCount, getSimulatedTransactionCountFromInput, simulateEstimateGas, simulateEstimateGasFromInput, simulatedCall, simulatedCallFromInput } from '../../app/ts/simulation/services/SimulationModeEthereumClientService.js'
 import { PASSTHROUGH_STATE, toResolvedSimulationInput, toResolvedSimulationState, toSimulationStateInputMinimalData } from '../../app/ts/types/visualizer-types.js'
 import { JsonRpcResponseError } from '../../app/ts/utils/errors.js'
 import { EthereumClientService } from '../../app/ts/simulation/services/EthereumClientService.js'
@@ -355,6 +355,7 @@ describe('SimulationModeEthereumClientService', () => {
 			await simulatedCall(ethereum, undefined, state, { to: exampleTransaction.to, value: 0n, input: new Uint8Array(), maxFeePerGas: 0n, maxPriorityFeePerGas: 0n }, 'latest')
 			assert.equal((await getSimulatedCode(ethereum, undefined, state, exampleTransaction.from)).statusCode, 'success')
 			await getSimulatedBalance(ethereum, undefined, state, 0x9999n)
+			assert.equal(await getSimulatedBlockNumber(ethereum, undefined, state), captured.blockNumber + BigInt(capturedBlockOverrides.length))
 			assert.ok(getTransactionCount.mock.calls.length > 0)
 			assert.ok(getTransactionCount.mock.calls.every(([_address, blockTag]) => blockTag === captured.blockNumber))
 		} finally {
