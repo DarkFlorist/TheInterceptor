@@ -1,4 +1,4 @@
-// These tests guard current access-control behaviour and all stay; they call the website-access reconciliation API that the background access rework replaces, so that change moves each of them unchanged into background*.test.ts before deleting this file.
+// These tests guard current access-control behaviour and all stay; they call the website-access reconciliation and access-dialog APIs that the background access rework replaces, so that change moves each of them unchanged into background*.test.ts before deleting this file.
 import { notifyWebsiteLifecycle } from '../../app/ts/background/websiteLifecycle.js'
 import type { WebsiteTabConnections } from '../../app/ts/types/user-interface-types.js'
 import * as assert from 'assert'
