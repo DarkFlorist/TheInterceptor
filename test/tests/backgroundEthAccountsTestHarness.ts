@@ -1,13 +1,14 @@
 // Shared setup for tests that drive the background script's website-connection, account-access and signer flows.
 //
 // Usage:
-//   const installBackgroundBrowserMockForTest = createRestoringBrowserMockInstaller()  // once per file; restores the globals after each test
+//   const installBackgroundBrowserMockForTest = createRestoringBrowserMockInstaller()  // once per file; settles background tasks and restores the globals after each test
 //   const browserMock = installBackgroundBrowserMockForTest()                           // test/harness/browserMock.ts mock plus the background-specific helpers below
 //   const { handleInterceptedRequest } = await loadModules()
 //   const { port, messages } = createPort(socket.tabId)                // a website port whose posted messages are collected as PortMessage values
 //   await waitForPortMessageCount(messages, 'accountsChanged', 1)
 //
 // For deferred values use Promise.withResolvers<T>().
+import { afterEach } from 'bun:test'
 import type { WebsiteTabConnections } from '../../app/ts/types/user-interface-types.js'
 import { createSimulationServicesOwnerForServices, type SimulationServicesUpdateObserver, type SimulationServicesOwner } from '../../app/ts/simulation/serviceLifecycle.js'
 import { EthereumJSONRpcRequestHandler } from '../../app/ts/simulation/services/EthereumJSONRpcRequestHandler.js'
@@ -22,6 +23,7 @@ import { flushMicrotasks, settleWithin, waitFor } from '../harness/async.js'
 import { createMockPort, installBrowserMock as installSharedBrowserMock, type BrowserMock, type BrowserMockOptions, type MockTabSeed } from '../harness/browserMock.js'
 import { replaceGlobal } from '../harness/globals.js'
 import { createPerTestRestorer } from '../harness/perTest.js'
+import { waitForBackgroundTasks } from './backgroundTasksTestHarness.js'
 
 // The fields tests read from messages that the background posts to a website port; every other field is still present on the message object.
 export type PortMessage = { bridgeRequestSettled?: unknown, walletSwitchRequestId?: unknown, type?: unknown, method?: unknown, result?: unknown, requestId?: unknown, error?: { code?: unknown, message?: unknown } }
@@ -91,6 +93,8 @@ export function installBackgroundBrowserMock({ deferFirstChainChangeRemoval = fa
 
 // The background flavour of test/harness/perTest.ts createPerTestBrowserMockInstaller: call once at file or describe level, call the returned installer in each test, and the globals those mocks replaced are restored after the test, newest first.
 export function createRestoringBrowserMockInstaller(): (options?: BackgroundBrowserMockOptions) => BackgroundBrowserMock {
+	// Hooks run in registration order, so access prompts and refreshes a test started finish against its own mock before the restorer removes it.
+	afterEach(waitForBackgroundTasks)
 	return createPerTestRestorer().installForTest(installBackgroundBrowserMock)
 }
 
