@@ -124,6 +124,7 @@ const signedMessage: SignedMessageTransaction = {
 }
 
 const ethereum = {
+	isCurrent: () => true,
 	getBlock: async () => ({ timestamp: new Date('2024-01-01T00:00:00.000Z') }),
 } as never as Parameters<typeof setTransactionOrMessageBlockTimeManipulator>[0]
 const tokenPriceService = {} as never as Parameters<typeof setTransactionOrMessageBlockTimeManipulator>[1]

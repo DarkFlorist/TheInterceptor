@@ -5,7 +5,10 @@ const backgroundSource = await Bun.file(new URL('../../app/ts/background/backgro
 const confirmTransactionSource = await Bun.file(new URL('../../app/ts/background/windows/confirmTransaction.ts', import.meta.url)).text()
 const popupMessageHandlersSource = await Bun.file(new URL('../../app/ts/background/popupMessageHandlers.ts', import.meta.url)).text()
 const activeSettingsSource = await Bun.file(new URL('../../app/ts/background/activeSettings.ts', import.meta.url)).text()
+const simulationInputBuildingSource = await Bun.file(new URL('../../app/ts/background/simulationInputBuilding.ts', import.meta.url)).text()
 const simulationUpdatingSource = await Bun.file(new URL('../../app/ts/background/simulationUpdating.ts', import.meta.url)).text()
+const serviceLifecycleSource = await Bun.file(new URL('../../app/ts/simulation/serviceLifecycle.ts', import.meta.url)).text()
+const popupVisualisationUpdaterSource = await Bun.file(new URL('../../app/ts/background/popupVisualisationUpdater.ts', import.meta.url)).text()
 const safeTransactionConfirmationSource = await Bun.file(new URL('../../app/ts/background/gnosisSafeTransactionConfirmation.ts', import.meta.url)).text()
 const confirmTransactionComponentSource = await Bun.file(new URL('../../app/ts/components/pages/ConfirmTransaction.tsx', import.meta.url)).text()
 const safeSourceDirectory = new URL('../../app/ts/gnosisSafe/', import.meta.url).pathname
@@ -163,14 +166,17 @@ test('the simulation layer imports neither the Gnosis Safe layer, which imports 
 	for (const simulationSource of simulationSources) assert.doesNotMatch(simulationSource, /from '(?:\.\.\/)+(?:safe\/|types\/accessRequest\.js')/u)
 })
 
-test('general simulation orchestration gets active stack policy from the shared utility layer', () => {
+test('simulation input building and orchestration use shared stack and selection policies', () => {
 	assert.match(activeSettingsSource, /from '\.\.\/utils\/activeStackContext\.js'/u)
-	assert.match(simulationUpdatingSource, /from '\.\.\/utils\/activeStackContext\.js'/u)
-	assert.match(activeSettingsSource, /!activeStackContextsEqual\(previousStackContext, getActiveStackContext\(updatedSettings\)\)/u)
+	assert.match(simulationInputBuildingSource, /from '\.\.\/utils\/activeStackContext\.js'/u)
+	assert.match(simulationUpdatingSource, /buildSimulationStateInput\(selection, /u)
+	assert.match(activeSettingsSource, /from '\.\.\/utils\/simulationSelection\.js'/u)
+	assert.match(activeSettingsSource, /showsStack = selectionShowsStack\(updatedSettings\)[\s\S]*showsStack && \(.*selectionChanged\(previousSelection, updatedSettings\)\)\) servicesUpdate\.requestRefresh\(\)/u)
+	assert.doesNotMatch(activeSettingsSource, /activeStackContextsEqual/u)
 	assert.doesNotMatch(activeSettingsSource, /from '\.\.\/gnosisSafe\/gnosisSafeStack\.js'/u)
 	assert.doesNotMatch(activeSettingsSource, /previousSettings\.activeSigningSafeAddress !== updatedSettings\.activeSigningSafeAddress/u)
 	assert.doesNotMatch(simulationUpdatingSource, /from '\.\.\/gnosisSafe\/gnosisSafeStack\.js'/u)
-	assert.doesNotMatch(simulationUpdatingSource, /if \(!settings\.simulationMode\) break/u)
+	assert.doesNotMatch(simulationInputBuildingSource, /if \(!selection\.simulationMode\) break/u)
 })
 
 test('the confirmation presentation imports shared Gnosis Safe flow policy from the domain layer', () => {
@@ -238,4 +244,20 @@ test('whole-stack export delegates SAFE selection and rejection policy to the SA
 	const exportHandler = popupMessageHandlersSource.slice(popupMessageHandlersSource.indexOf('export async function requestInterceptorSimulationInput'), popupMessageHandlersSource.indexOf('export async function importSimulationStack'))
 	assert.match(exportHandler, /selectGnosisSafeStacksForExport\(ethereumClientService, storedSafeStacks\)/u)
 	assert.doesNotMatch(exportHandler, /getGnosisSafeTransactionStacks|assertGnosisSafeStackImportLimits|assertUniqueGnosisSafeTransactionStacks/u)
+})
+
+test('whether services are still installed is a capability of each client, not a module-level owner registry', () => {
+	// A registry fails open for any client that was never registered; the factories that build production clients require the capability, so it cannot be left out.
+	assert.doesNotMatch(serviceLifecycleSource, /new WeakMap|new WeakSet|new Map\(|installingOwners|recordInstalledServices|simulationServicesAreCurrent/u)
+	for (const factory of ['createEthereumClientService', 'createSimulationServices', 'resetSimulationServices']) assert.match(serviceLifecycleSource, new RegExp(`export function ${ factory }\\([^)]*\\n\\tliveness: ClientLiveness,`, 'u'))
+	assert.match(popupVisualisationUpdaterSource, /&& ethereum\.isCurrent\(\)/u)
+	// Only the services pair type may come from the lifecycle module; the updater asks each client, never the owner.
+	assert.doesNotMatch(popupVisualisationUpdaterSource, /^import (?!type )[^\n]*from '\.\.\/simulation\/serviceLifecycle\.js'/mu)
+})
+
+test('the simulation services sublayer does not depend on the service lifecycle that orchestrates it', async () => {
+	const servicesDirectory = new URL('../../app/ts/simulation/services/', import.meta.url).pathname
+	const sources = await Array.fromAsync(new Bun.Glob('**/*.{ts,tsx}').scan({ cwd: servicesDirectory }))
+	assert.ok(sources.includes('clientLiveness.ts'))
+	for (const source of sources) assert.doesNotMatch(await Bun.file(`${ servicesDirectory }${ source }`).text(), /from '\.\.\/serviceLifecycle\.js'/u, source)
 })

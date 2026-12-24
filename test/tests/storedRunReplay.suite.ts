@@ -21,7 +21,7 @@ test('stored visualization replay uses edited local names and recorded chain rea
 	} }] }))
 	const delegationLookup = spyOn(simulator.ethereum, 'getDelegation').mockResolvedValue(recipientAddress)
 	try {
-		await updatePopupVisualisationState(simulator.ethereum, simulator.tokenPriceService, undefined, true)
+		await updatePopupVisualisationState(simulator.ethereum, simulator.tokenPriceService, { throwOnUnexpectedError: true })
 	} finally {
 		delegationLookup.mockRestore()
 	}

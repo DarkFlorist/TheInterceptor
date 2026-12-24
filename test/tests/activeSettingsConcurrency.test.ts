@@ -223,7 +223,7 @@ describe('active settings concurrency', () => {
 		])
 	})
 
-	test.each(['signing preference', 'stack storage', 'settings broadcast'])('preserves visualization when %s fails', async (failurePoint) => {
+	test.each(['signing preference', 'stack storage', 'settings broadcast'])('keeps committed selection visualization coherent when %s fails', async (failurePoint) => {
 		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
 		const { activateAddressSelection, requireSettingsWithReadableNetwork } = await loadModules()
 		const { getStoredPopupVisualisationState, setStoredPopupVisualisationState, getLatestUnexpectedError } = await import('../../app/ts/background/storageVariables.js')
@@ -262,11 +262,52 @@ describe('active settings concurrency', () => {
 				await assert.rejects(transition, error => error === failure)
 				assert.equal(runtimeMessages.some(message => message.method === 'popup_settingsUpdated'), true)
 			}
-			assert.deepEqual(await getStoredPopupVisualisationState(), previousVisualisation)
-			assert.equal(runtimeMessages.some(message => message.method === 'popup_simulation_state_changed'), false)
+			await waitForBackgroundTasks()
+			if (failurePoint === 'stack storage') {
+				// The committed chain change installed new services, so their background refresh invalidates the previous chain's view as after any network switch; the unrelated stack failure must not turn that into a failed publication.
+				const stored = await getStoredPopupVisualisationState()
+				assert.deepEqual({ simulationId: stored.simulationId, simulationUpdatingState: stored.simulationUpdatingState, simulationResultState: stored.simulationResultState }, { simulationId: 43, simulationUpdatingState: 'updating', simulationResultState: 'invalid' })
+			} else {
+				// External-wallet signing shows no stack, so nothing refreshes and the cached view stays.
+				assert.deepEqual(await getStoredPopupVisualisationState(), previousVisualisation)
+				assert.equal(runtimeMessages.some(message => message.method === 'popup_simulation_state_changed'), false)
+			}
 		} finally {
 			Object.defineProperty(browser.storage.local, 'set', { configurable: true, value: originalSet })
 			Object.defineProperty(browser.runtime, 'sendMessage', { configurable: true, value: originalSend })
+		}
+	})
+
+	test.each([false, true])('requests a refresh for a committed Gnosis Safe selection when storing its preference fails (endpoint changed: %s)', async (endpointChanged) => {
+		installLegacyBackgroundBrowserMock()
+		const { activateAddressSelection, requireSettingsWithReadableNetwork, updateUserAddressBookEntries } = await loadModules()
+		const { activeRpcNetwork } = await requireSettingsWithReadableNetwork()
+		if (activeRpcNetwork.httpsRpc === undefined) throw new Error('Expected a configured RPC')
+		const safe: GnosisSafeEntry = { type: 'safe', name: 'Owned Gnosis Safe', address: 3n, chainId: activeRpcNetwork.chainId, entrySource: 'User', useAsActiveAddress: true, safeSignerAddresses: [firstAddress.address] }
+		await updateUserAddressBookEntries(() => [firstAddress, safe])
+		const previousServices = createEthereumWithGetBlockCounter({ count: 0 }, { rpcNetwork: activeRpcNetwork })
+		const replacementServices = createEthereumWithGetBlockCounter({ count: 0 })
+		const refreshes: { readonly usesReplacement: boolean, readonly status: string }[] = []
+		const owner = createTestSimulationServicesOwner(previousServices, () => replacementServices, async (services, outcome) => { refreshes.push({ usesReplacement: services.ethereum === replacementServices.ethereum, status: outcome.status }) })
+		const failure = new Error('Injected signing preference failure')
+		const originalSet = browser.storage.local.set.bind(browser.storage.local)
+		Object.defineProperty(browser.storage.local, 'set', {
+			configurable: true,
+			value: async (items: object) => {
+				if ('signingAddressPreferences' in items) throw failure
+				await originalSet(items)
+			},
+		})
+		try {
+			await assert.rejects(activateAddressSelection(owner, new Map(), { type: 'addressBookEntry', entry: safe }, {
+				simulationMode: false, signerAddress: firstAddress.address, promptForAccessesIfNeeded: false,
+				...(endpointChanged ? { rpcNetwork: { ...activeRpcNetwork, httpsRpc: 'https://other-endpoint.example' } } : {}),
+			}), error => error === failure)
+			assert.equal((await requireSettingsWithReadableNetwork()).activeSigningSafeAddress, safe.address)
+			// The refresh runs on the services of the committed endpoint.
+			assert.deepEqual(refreshes, [{ usesReplacement: endpointChanged, status: 'failed' }])
+		} finally {
+			Object.defineProperty(browser.storage.local, 'set', { configurable: true, value: originalSet })
 		}
 	})
 

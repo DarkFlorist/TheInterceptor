@@ -1,8 +1,8 @@
+import { createTestSimulationServicesOwner } from './backgroundEthAccountsTestHarness.js'
 import * as assert from 'assert'
 import { describe, test } from 'bun:test'
 import { h, render } from 'preact'
 import { act } from 'preact/test-utils'
-import { createSimulationServicesOwnerForServices } from '../../app/ts/simulation/serviceLifecycle.js'
 import { FetchSimulationStack } from '../../app/ts/components/pages/FetchSimulationStack.js'
 import { useLiveSimulationHomeData } from '../../app/ts/components/hooks/useLiveSimulationHomeData.js'
 import { retainPreviousVisualisation } from '../../app/ts/utils/popupVisualisationLifecycle.js'
@@ -190,7 +190,7 @@ const requestHandler = {
 }
 const ethereum = new EthereumClientService(requestHandler, async () => undefined, async () => undefined, rpcNetwork)
 const tokenPriceService = new TokenPriceService(ethereum, 60_000)
-const simulationServicesOwner = createSimulationServicesOwnerForServices(rpcNetwork, { ethereum, tokenPriceService }, () => {
+const simulationServicesOwner = createTestSimulationServicesOwner({ ethereum, tokenPriceService }, () => {
 	throw new Error('Unexpected RPC replacement in the fixed-network simulation refresh fixture')
 })
 
@@ -276,7 +276,7 @@ async function setUpSimulationModeWithOpenConsumer() {
 
 describe('FetchSimulationStack simulation refreshes', () => {
 	test('opening next to a live simulation consumer simulates once and publishes once', async () => {
-		assert.equal(simulationServicesOwner.ensureNetwork(rpcNetwork), 'unchanged')
+		assert.equal(await simulationServicesOwner.update(async ({ ensureNetwork }) => ensureNetwork(rpcNetwork)), 'unchanged')
 		const harness = await setUpSimulationModeWithOpenConsumer()
 		try {
 			await harness.openFetchSimulationStack()
@@ -629,7 +629,7 @@ describe('FetchSimulationStack address-book re-labels', () => {
 			} }] },
 		})
 		await setFetchSimulationStackRequestPromise(pendingFetchSimulationStackRequest)
-		await updatePopupVisualisationState(ethereum, tokenPriceService, undefined, true)
+		await updatePopupVisualisationState(ethereum, tokenPriceService, { throwOnUnexpectedError: true })
 		const page = await openFetchSimulationStackPage({ handle: dispatchToBackground })
 		try {
 			assert.ok(page.getText().includes('Original Contract'))
