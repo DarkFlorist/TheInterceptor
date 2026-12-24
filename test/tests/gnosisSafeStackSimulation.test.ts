@@ -442,6 +442,7 @@ describe('Gnosis Safe stack simulation', () => {
 		const tokenBalancesAfter = await modules.getGovernanceExecutionTokenBalancesAfter(
 			ethereum,
 			simulationInput,
+			(await ethereum.getBlock(undefined))?.number ?? 0n,
 			executionTransaction,
 			executionTimestamp,
 			executionStateOverrides,
