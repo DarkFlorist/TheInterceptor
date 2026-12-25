@@ -1,15 +1,9 @@
-import { checkAndThrowRuntimeLastError, getHostWithPort, getTabIfExists, isMissingBrowserTargetError } from './requests.js'
-import { reportLocalRecoveryBestEffort, reportUnexpectedError } from './errors.js'
+import { getHostWithPort } from './requests.js'
+import { reportUnexpectedError } from './errors.js'
 import { getManifestV2IsolatedWorldInjections, getPageWorldScriptPaths } from './contentScriptInjectionArtifacts.js'
 import type { ContentScriptRegistrationConfiguration } from './contentScriptInjectionConfiguration.js'
 
 const injectableSitesWildcard = ['file://*/*', 'http://*/*', 'https://*/*']
-const injectableSitesRegexp = [/^file:\/\/.*/, /^http:\/\/.*/, /^https:\/\/.*/]
-const extensionGallerySitesRegexp = [/^https:\/\/chromewebstore\.google\.com(?:[\/?#]|$)/, /^https:\/\/chrome\.google\.com\/webstore(?:[\/?#]|$)/]
-const otherExtensionInjectionTargetErrorMessage = 'Cannot access a chrome-extension:// URL of different extension'
-const extensionGalleryInjectionTargetErrorMessage = 'The extensions gallery cannot be scripted.'
-const isInjectableSite = (url: string) => injectableSitesRegexp.some((regexpPattern) => regexpPattern.test(url)) && !extensionGallerySitesRegexp.some((regexpPattern) => regexpPattern.test(url))
-const isExpectedManifestV2InjectionTargetError = (error: unknown) => error instanceof Error && (error.message === otherExtensionInjectionTargetErrorMessage || error.message === extensionGalleryInjectionTargetErrorMessage)
 const asRootRelativePaths = (paths: readonly string[]) => paths.map((scriptPath) => `/${ scriptPath }`)
 const haveSameScriptFiles = (first: readonly string[] | undefined, second: readonly string[] | undefined) => {
 	if (first === undefined || second === undefined) return first === second
@@ -125,34 +119,31 @@ export const updateContentScriptInjectionStrategyManifestV3 = async ({ injection
 	}
 }
 
-type GetContentScriptInjectionConfiguration = () => Promise<ContentScriptRegistrationConfiguration>
+// Firefox ignores ports in match patterns and compares globs with the whole URL, credentials included, so neither can exclude exactly one stored origin. The registration therefore starts with this check, which compares the document's host and port with the disabled origins as getHostWithPort writes them, and document_start.ts injects nothing where it marked the document.
+export const getManifestV2DisabledSiteCheckCode = (interceptorDisabledSites: readonly string[]) => `if (${ JSON.stringify(interceptorDisabledSites) }.includes(location.host)) globalThis[Symbol.for('TheInterceptor.disabledForDocument')] = true`
 
-const createInjectLogic = (getContentScriptInjectionConfiguration: GetContentScriptInjectionConfiguration) => async (content: browser.webNavigation._OnCommittedDetails) => {
-	if (!isInjectableSite(content.url)) return false
-	const { injectionSites: { interceptorDisabledSites }, pageWorldProvider: { metamaskCompatibilityMode } } = await getContentScriptInjectionConfiguration()
-	// The tab can navigate while settings are loading, including to another extension page where injection is prohibited.
-	const thisTab = await getTabIfExists(content.tabId)
-	if (thisTab?.url === undefined || !isInjectableSite(thisTab.url)) return false
-	const urls = [content.url, thisTab.url]
-	const hostnames = urls.map((url) => getHostWithPort(url))
-	const noMatches = interceptorDisabledSites.every(excludeMatch => !hostnames.includes(excludeMatch))
-	if (!noMatches) return false
+// Firefox drops a contentScripts.register registration with the background page, and only the returned object can remove it. The caller serializes the updates that replace it.
+let currentManifestV2Registration: browser.contentScripts.RegisteredContentScript | undefined
+
+export const updateContentScriptInjectionStrategyManifestV2 = async ({ injectionSites: { interceptorDisabledSites }, pageWorldProvider: { metamaskCompatibilityMode } }: ContentScriptRegistrationConfiguration) => {
+	const previousRegistration = currentManifestV2Registration
+	// The replacement is added before the previous registration is removed, so no page loads without either. document_start.ts injects only once into a page that gets both.
+	const replacementRegistration = await browser.contentScripts.register({
+		matches: injectableSitesWildcard,
+		js: [{ code: getManifestV2DisabledSiteCheckCode(interceptorDisabledSites) }, ...getManifestV2IsolatedWorldInjections(metamaskCompatibilityMode).map(({ file }) => ({ file: `/${ file }` }))],
+		runAt: 'document_start',
+		allFrames: false,
+	})
 	try {
-		for (const injection of getManifestV2IsolatedWorldInjections(metamaskCompatibilityMode)) {
-			await browser.tabs.executeScript(content.tabId, { file: `/${ injection.file }`, allFrames: false, runAt: 'document_start' })
+		await previousRegistration?.unregister()
+	} catch (error: unknown) {
+		// The previous registration stays in force, so the replacement is withdrawn to keep the registered scripts in line with the settings that the caller rolls back.
+		try {
+			await replacementRegistration.unregister()
+		} catch (rollbackError: unknown) {
+			await reportUnexpectedError(rollbackError, { code: 'content_script_registration_rollback_failed' })
 		}
-		checkAndThrowRuntimeLastError()
-	} catch(error) {
-		if (isMissingBrowserTargetError(error) || isExpectedManifestV2InjectionTargetError(error)) return false
-		reportLocalRecoveryBestEffort(error, { code: 'manifest_v2_content_script_injection_failed', message: 'Leaving this navigation without early injection.' })
+		throw error
 	}
-	return false
-}
-
-let registeredManifestV2InjectLogic: ReturnType<typeof createInjectLogic> | undefined
-
-export const updateContentScriptInjectionStrategyManifestV2 = async (getContentScriptInjectionConfiguration: GetContentScriptInjectionConfiguration) => {
-	if (registeredManifestV2InjectLogic !== undefined) browser.webNavigation.onCommitted.removeListener(registeredManifestV2InjectLogic)
-	registeredManifestV2InjectLogic = createInjectLogic(getContentScriptInjectionConfiguration)
-	browser.webNavigation.onCommitted.addListener(registeredManifestV2InjectLogic, { url: injectableSitesWildcard.map((urlMatches) => ({ urlMatches })) })
+	currentManifestV2Registration = replacementRegistration
 }

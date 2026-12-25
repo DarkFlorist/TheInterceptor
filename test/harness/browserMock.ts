@@ -574,9 +574,6 @@ export function createBrowserMock(options: BrowserMockOptions = {}) {
 			browserAction: actions.browserAction,
 			declarativeNetRequest: declarativeNetRequest.api,
 			scripting: scripting.api,
-			webNavigation: {
-				onCommitted: createMockEvent<[details: browser.webNavigation._OnCommittedDetails]>(),
-			},
 			webRequest: webRequest.api,
 		},
 		chrome: { runtime: { id: extensionId } },

@@ -19,12 +19,11 @@ type ContentScriptInjectionStrategyRefresh =
 
 // Callers must hold contentScriptInjectionConfigurationSemaphore, which serializes every registration update.
 async function applyContentScriptInjectionStrategy(refresh: ContentScriptInjectionStrategyRefresh) {
+	const configuration = refresh.configurationSource === 'storage' ? await getContentScriptInjectionConfiguration() : refresh.configuration
 	if (browser.runtime.getManifest().manifest_version === 2) {
-		// MV2 installs a lazy reader because each navigation is injected through webNavigation.
-		await updateContentScriptInjectionStrategyManifestV2(getContentScriptInjectionConfiguration)
+		await updateContentScriptInjectionStrategyManifestV2(configuration)
 		return
 	}
-	const configuration = refresh.configurationSource === 'storage' ? await getContentScriptInjectionConfiguration() : refresh.configuration
 	await updateContentScriptInjectionStrategyManifestV3(configuration)
 }
 
@@ -46,7 +45,7 @@ type ContentScriptConfigurationUpdate<Transaction extends StorageTransactionOutc
 	| { readonly onRefreshFailure: 'reportAndKeepUpdate', readonly refreshFailureCode: string, readonly runUpdate: () => Promise<unknown> }
 
 async function applyConfigurationAndReloadConnectedTabs(websiteTabConnections: WebsiteTabConnections, configuration: ContentScriptRegistrationConfiguration, onRefreshFailure: RefreshFailureHandling) {
-	// Rolled-back updates look up tabs before registering so a lookup failure leaves registration untouched; kept updates register first so the persisted change reaches MV3 registration even when optional tab lookup fails.
+	// Rolled-back updates look up tabs before registering so a lookup failure leaves registration untouched; kept updates register first so the persisted change reaches the registration even when optional tab lookup fails.
 	if (onRefreshFailure === 'rollBackUpdate') {
 		const tabIdsToReload = await getConnectedTabIdsToReload(websiteTabConnections)
 		await applyContentScriptInjectionStrategy({ configurationSource: 'updated', configuration })

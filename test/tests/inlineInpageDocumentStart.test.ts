@@ -2,6 +2,7 @@ import * as assert from 'assert'
 import { test } from 'bun:test'
 import * as ts from 'typescript'
 import { getManifestV2DocumentStartScriptPath, getPageWorldScriptPaths } from '../../app/ts/utils/contentScriptInjectionArtifacts.js'
+import { getManifestV2DisabledSiteCheckCode } from '../../app/ts/utils/contentScriptsUpdating.js'
 import { metamaskCompatibilityModeAtPageLoadMarker, pageWorldProviderScriptPathMarker, pageWorldProviderSourceMarker } from '../../scripts/content-script-injection-markers.mts'
 import { generateInpageArtifacts, inlineDocumentStartPageWorldProvider, inlineMetamaskCompatibilityModeAtPageLoad } from '../../scripts/inline-inpage-document-start.mts'
 import { bundlePageWorldProvider } from '../../build/bundler.mts'
@@ -45,7 +46,7 @@ const createFakeScriptElement = (): FakeScriptElement => {
 }
 
 // Runs a generated MV2 document-start script against a fake page. Like a browser, inserting an inline script runs it synchronously in the page world, unless the page CSP blocks inline scripts; an external script is only queued, because a browser loads it asynchronously.
-function runDocumentStart(documentStartSource: string, { pageCspBlocksInlineScripts }: { readonly pageCspBlocksInlineScripts: boolean }) {
+function runDocumentStart(documentStartSource: string, { pageCspBlocksInlineScripts, disabledSiteCheckCode }: { readonly pageCspBlocksInlineScripts: boolean, readonly disabledSiteCheckCode?: string }) {
 	// The provider's Gnosis Safe Apps bridge schedules its request deadlines with the page window's timers.
 	const pageWindow = Object.assign(new EventTarget(), { postMessage: () => undefined, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout })
 	Reflect.set(pageWindow, 'parent', pageWindow)
@@ -69,6 +70,7 @@ function runDocumentStart(documentStartSource: string, { pageCspBlocksInlineScri
 	const contentScriptDocument = { head: scriptContainer, documentElement: scriptContainer, createElement: createFakeScriptElement }
 	const fakeBrowser = { runtime: { lastError: undefined, getURL: (path: string) => `moz-extension://interceptor/${ path }` } }
 	const errors: unknown[] = []
+	if (disabledSiteCheckCode !== undefined) new Function('globalThis', 'location', disabledSiteCheckCode)(contentScriptGlobal, new URL('https://disabled.test/'))
 	new Function('globalThis', 'browser', 'document', 'console', documentStartSource)(contentScriptGlobal, fakeBrowser, contentScriptDocument, { error: (...args: unknown[]) => errors.push(args) })
 	return { pageWindow, insertedScripts, contentScriptGlobal, errors }
 }
@@ -111,6 +113,15 @@ test('MV2 document-start loads the provider from its extension URL when the page
 			{ external: true, ranSynchronously: false, src: `moz-extension://interceptor/${ getPageWorldScriptPaths(metamaskCompatibilityMode)[0] }` },
 		])
 		assert.equal(contentScriptGlobal.interceptorInjected, true)
+	}
+})
+
+test('MV2 document-start injects nothing into a document that its registration marked as disabled', async () => {
+	const documentStart = getArtifact(await generateArtifactsFromSources(), getManifestV2DocumentStartScriptPath(false))
+	for (const { disabledSites, expectedInjections } of [{ disabledSites: ['disabled.test'], expectedInjections: 0 }, { disabledSites: ['other.test'], expectedInjections: 1 }]) {
+		const { insertedScripts, errors } = runDocumentStart(documentStart.source, { pageCspBlocksInlineScripts: false, disabledSiteCheckCode: getManifestV2DisabledSiteCheckCode(disabledSites) })
+		assert.equal(insertedScripts.length, expectedInjections)
+		assert.deepEqual(errors, [])
 	}
 })
 
