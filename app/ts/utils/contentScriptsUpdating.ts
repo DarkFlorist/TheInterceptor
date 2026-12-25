@@ -123,6 +123,7 @@ export const updateContentScriptInjectionStrategyManifestV3 = async ({ injection
 export const getManifestV2DisabledSiteCheckCode = (interceptorDisabledSites: readonly string[]) => `globalThis[Symbol.for('TheInterceptor.disabledForDocument')] = ${ JSON.stringify(interceptorDisabledSites) }.includes(location.host)`
 
 // Firefox drops a contentScripts.register registration with the background page, and only the returned object can remove it. The caller serializes the updates that replace it.
+// Like MV3's, a registration only reaches pages that load after it. A page opened before the background has registered, or left open across an extension update, gets the provider on its next load: injecting into open pages could add a second provider beside one from the previous extension instance.
 let currentManifestV2Registration: browser.contentScripts.RegisteredContentScript | undefined
 
 export const updateContentScriptInjectionStrategyManifestV2 = async ({ injectionSites: { interceptorDisabledSites }, pageWorldProvider: { metamaskCompatibilityMode } }: ContentScriptRegistrationConfiguration) => {
