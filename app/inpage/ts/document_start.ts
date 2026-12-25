@@ -1,5 +1,7 @@
 function injectPageWorldScripts() {
 	if ((globalThis as unknown as { interceptorInjected: true | undefined }).interceptorInjected) return
+	// Set by the check that precedes this script in its registration (getManifestV2DisabledSiteCheckCode) when the user disabled the Interceptor for this site.
+	if (Reflect.get(globalThis, Symbol.for('TheInterceptor.disabledForDocument')) === true) return
 
 	const checkAndThrowRuntimeLastError = () => {
 		const error: browser.runtime._LastError | undefined | null = browser.runtime.lastError // firefox returns `null` when there is no error
