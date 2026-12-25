@@ -1457,6 +1457,18 @@ class InterceptorMessageListener {
 		throw new Error('wrong type')
 	}
 
+	// Like MetaMask's SafeEventEmitter: a throwing page listener must not stop the listeners after it or be reported as an Interceptor error, so its error is rethrown from a timer, where the page sees it as its own uncaught error. Creating the payload stays outside the try, so a malformed background payload is still handled as an Interceptor error.
+	private static readonly notifyPageListeners = <Payload>(listeners: ReadonlySet<(payload: Payload) => void>, createPayload: () => Payload) => {
+		for (const listener of listeners) {
+			const payload = createPayload()
+			try {
+				listener(payload)
+			} catch (listenerError: unknown) {
+				setTimeout(() => { throw listenerError }, 0)
+			}
+		}
+	}
+
 	private readonly requestChangeChainFromSigner = async (chainId: string, walletSwitchRequestId: string) => {
 		if (this.signerWindowEthereumRequest === undefined) {
 			await this.sendInternalMessageToBackgroundPage({
@@ -1569,9 +1581,7 @@ class InterceptorMessageListener {
 	private readonly handleReplyRequest = async(replyRequest: InterceptedRequestForwardWithResult) => {
 		try {
 			if (replyRequest.subscription !== undefined) {
-				for (const callback of this.onMessageCallBacks) {
-					callback({ type: 'eth_subscription', data: replyRequest.result })
-				}
+				InterceptorMessageListener.notifyPageListeners(this.onMessageCallBacks, () => ({ type: 'eth_subscription', data: replyRequest.result }))
 				return
 			}
 			// inform callbacks
@@ -1584,9 +1594,7 @@ class InterceptorMessageListener {
 						if (this.currentAddress === replyAddress && !replayedForSettledRequest) return
 						this.currentAddress = replyAddress
 						this.refreshAccountCompatibilityProperties(reply)
-						for (const callback of this.onAccountsChangedCallBacks) {
-							callback(reply)
-						}
+						InterceptorMessageListener.notifyPageListeners(this.onAccountsChangedCallBacks, () => reply)
 					}
 					if (replayedForSettledRequest) {
 						const callbacks = this.outstandingRequests.get(replyRequest.requestId)?.requestScopedProviderEventCallbacks
@@ -1603,9 +1611,7 @@ class InterceptorMessageListener {
 				case 'connect': {
 					const notifyConnect = () => {
 						this.connected = true
-						for (const callback of this.onConnectCallBacks) {
-							callback(InterceptorMessageListener.getProviderConnectInfo(replyRequest.result))
-						}
+						InterceptorMessageListener.notifyPageListeners(this.onConnectCallBacks, () => InterceptorMessageListener.getProviderConnectInfo(replyRequest.result))
 					}
 					if (replyRequest.requestId !== undefined) {
 						const callbacks = this.outstandingRequests.get(replyRequest.requestId)?.requestScopedProviderEventCallbacks
@@ -1624,9 +1630,7 @@ class InterceptorMessageListener {
 					if (replyRequest.requestId !== undefined) return
 					if (!this.connected) return
 					this.connected = false
-					for (const callback of this.onDisconnectCallBacks) {
-						callback({ name: 'disconnect', code: METAMASK_ERROR_PROVIDER_DISCONNECTED, message: 'Provider disconnected from all chains.' })
-					}
+					InterceptorMessageListener.notifyPageListeners(this.onDisconnectCallBacks, () => ({ name: 'disconnect', code: METAMASK_ERROR_PROVIDER_DISCONNECTED, message: 'Provider disconnected from all chains.' }))
 					return
 				}
 				case 'chainChanged': {
@@ -1638,9 +1642,7 @@ class InterceptorMessageListener {
 						setCompatibilityProperty(inpageWindow.ethereum, 'chainId', reply, 'window.ethereum.chainId')
 						setCompatibilityProperty(inpageWindow.ethereum, 'networkVersion', chainIdToNetworkVersion(reply), 'window.ethereum.networkVersion')
 					}
-					for (const callback of this.onChainChangedCallBacks) {
-						callback(reply)
-					}
+					InterceptorMessageListener.notifyPageListeners(this.onChainChangedCallBacks, () => reply)
 					return
 				}
 				case 'safe_apps_compatibility': {

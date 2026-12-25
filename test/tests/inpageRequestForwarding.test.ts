@@ -425,6 +425,24 @@ describe('inpage request forwarding, replies and error propagation', () => {
 		assert.deepEqual(forwardedSignerRequests, [{ method: 'eth_getStorageAt', params: storageParams }])
 	})
 
+	test('settles a forwarded wallet_addEthereumChain request with the null a signer replies on success', async () => {
+		const bridgeMethods: string[] = []
+		const { fakeWindow } = createFakeWindow({
+			handleRequest: (request, sendBackgroundMessage) => {
+				bridgeMethods.push(request.method)
+				if (request.method !== 'wallet_addEthereumChain') return false
+				sendBackgroundMessage({ interceptorApproved: true, requestId: request.requestId, type: 'forwardToSigner', method: request.method, params: request.params, replyWithSignersReply: true })
+				return true
+			},
+			handleSignerRequest: ({ method }) => method === 'wallet_addEthereumChain' ? null : undefined,
+		})
+
+		await withFakeInpageWindow(fakeWindow, 'forwarded-add-chain', async () => {
+			assert.equal(await getPageProvider(fakeWindow).request({ method: 'wallet_addEthereumChain', params: [{ chainId: '0x5' }] }), null)
+		})
+		assert.equal(bridgeMethods.includes('signer_reply'), false)
+	})
+
 	test('preserves string JSON-RPC error data from signer replies', async () => {
 		const revertData = '0x08c379a0'
 		const { fakeWindow, signerRequests } = createFakeWindow({

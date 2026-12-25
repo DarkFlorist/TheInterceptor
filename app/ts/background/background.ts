@@ -99,9 +99,10 @@ async function handleRPCRequest(
 	const requestRoutingState = { simulationMode: settings.simulationMode, signerAvailable: !request.usingInterceptorWithoutSigner }
 	const forwardToSigner = isForwardingRequestsToSigner(requestRoutingState)
 	const bypassInterceptorOnNetworkWithoutRpc = isBypassingInterceptorOnNetworkWithoutRpc(settings.activeRpcNetwork, requestRoutingState)
+	// The page's request settles directly from the signer's reply; the background keeps no pending request that could settle it instead.
 	const getForwardingMessage = (request: SendRawTransactionParams | SendTransactionParams | WalletAddEthereumChain | EthGetStorageAtParams) => {
 		if (!forwardToSigner) throw new Error('Should not forward to signer')
-		return { type: 'forwardToSigner' as const, ...request }
+		return { type: 'forwardToSigner' as const, replyWithSignersReply: true as const, ...request }
 	}
 
 	if (maybeParsedRequest.success === false) {
@@ -210,7 +211,7 @@ async function handleRPCRequest(
 			return { type: 'result' as const, method: rpcRequest.method, error: { code: 10000, message: 'wallet_addEthereumChain not implemented' } }
 		}),
 		eth_getStorageAt: rpcRequestHandler('eth_getStorageAt', async (_context, rpcRequest) => {
-			if (forwardToSigner && !simulationOverlayEnabled) return { ...getForwardingMessage(rpcRequest), replyWithSignersReply: true as const }
+			if (forwardToSigner && !simulationOverlayEnabled) return getForwardingMessage(rpcRequest)
 			return await withSimulationInput((simulationInput) => getStorageAt(ethereum, simulationInput, rpcRequest))
 		}),
 		eth_getLogs: rpcRequestHandler('eth_getLogs', async (_context, rpcRequest) => await withExecutionSimulationState((simulationState) => getLogs(ethereum, simulationState, rpcRequest))),

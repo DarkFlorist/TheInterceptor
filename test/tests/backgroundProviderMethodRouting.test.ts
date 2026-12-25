@@ -227,7 +227,11 @@ describe('background provider method routing', () => {
 		})
 	})
 
-	test('asks the inpage bridge to settle forwarded EOA storage reads from the signer reply', async () => {
+	const chainToAdd = { chainId: '0x89', chainName: 'Polygon', nativeCurrency: { name: 'POL', symbol: 'POL', decimals: 18 }, rpcUrls: ['https://polygon.example.test'] }
+	for (const { method, params, forwardedParams } of [
+		{ method: 'eth_getStorageAt', params: ['0xE592427A0AEce92De3Edee1F18E0157C05861564', '0x0', 'latest'], forwardedParams: ['0xe592427a0aece92de3edee1f18e0157c05861564', '0x0', 'latest'] },
+		{ method: 'wallet_addEthereumChain', params: [chainToAdd], forwardedParams: [chainToAdd] },
+	]) test(`asks the inpage bridge to settle a forwarded EOA ${ method } request from the signer reply`, async () => {
 		installBackgroundBrowserMockForTest()
 		const { handleInterceptedRequest, websiteSocketToString, updateWebsiteAccess, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateTabState } = await loadModules()
 		const websiteOrigin = 'https://example.test'
@@ -250,8 +254,8 @@ describe('background provider method routing', () => {
 			interceptorRequest: true,
 			usingInterceptorWithoutSigner: false,
 			uniqueRequestIdentifier: { requestId: 1, requestSocket: socket },
-			method: 'eth_getStorageAt',
-			params: ['0xE592427A0AEce92De3Edee1F18E0157C05861564', '0x0', 'latest'],
+			method,
+			params,
 		}, websiteTabConnections, noopPublishRpcConnectionStatus)
 
 		assert.deepEqual(messages.at(-1), {
@@ -259,8 +263,8 @@ describe('background provider method routing', () => {
 			requestId: 1,
 			type: 'forwardToSigner',
 			replyWithSignersReply: true,
-			method: 'eth_getStorageAt',
-			params: ['0xe592427a0aece92de3edee1f18e0157c05861564', '0x0', 'latest'],
+			method,
+			params: forwardedParams,
 		})
 	})
 
