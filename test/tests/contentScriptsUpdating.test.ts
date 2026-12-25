@@ -891,6 +891,57 @@ describe('content script injection strategy', () => {
 		assert.deepEqual(getManifestV2RegistrationOperations(), operationsAfterRepair)
 	})
 
+	test('a repair that fails again is reported without undoing the unrelated website access change that triggered it', async () => {
+		const allowedWebsiteAccess: WebsiteAccessArray = [{ website: { websiteOrigin: 'allowed.test', title: undefined, icon: undefined }, addressAccess: [], access: true }]
+		for (const manifestVersion of [2, 3] as const) {
+			const registrationError = new Error('register failed')
+			const { failNextManifestV2Operation, getManifestV2Registrations, getRegisteredContentScripts, getStorageState } = installBrowserMock({ manifestVersion, websiteAccess: allowedWebsiteAccess, registerErrors: [registrationError, registrationError] })
+			const { getInterceptorErrorDiagnostics, refreshContentScriptInjectionStrategy } = await loadModules()
+			const { tryUpdateWebsiteAccessAndContentScriptInjectionStrategy } = await import('../../app/ts/background/websiteAccessUpdating.js')
+			const setAccess = async (access: boolean) => await tryUpdateWebsiteAccessAndContentScriptInjectionStrategy(new Map(), (entries) => entries.map((entry) => ({ ...entry, access })))
+			const countRegistrations = () => manifestVersion === 2 ? getManifestV2Registrations().length : getRegisteredContentScripts().length
+
+			failNextManifestV2Operation('register')
+			await withSilencedConsole(refreshContentScriptInjectionStrategy)
+			failNextManifestV2Operation('register')
+			await withSilencedConsole(async () => {
+				const outcome = await setAccess(false)
+				assert.deepEqual([outcome.status, outcome.storage, outcome.reload], ['completed', 'written', 'not-needed'])
+			})
+
+			assert.deepEqual(getStorageState().websiteAccess, [{ ...allowedWebsiteAccess[0], access: false }])
+			assert.deepEqual((await getInterceptorErrorDiagnostics()).map(({ code }) => code), ['content_script_registration_failed', 'content_script_registration_failed'])
+			assert.equal(countRegistrations(), 0)
+
+			assert.equal((await setAccess(false)).reload, 'handled')
+			assert.equal(countRegistrations(), manifestVersion === 2 ? 1 : 2)
+		}
+	})
+
+	test('a disabled site whose failed change could not be rolled back is applied by the next update', async () => {
+		const { failNextManifestV2Operation, getManifestV2Registrations, getStorageState } = installBrowserMock({ manifestVersion: 2, websiteAccess: [] })
+		const { getManifestV2DisabledSiteCheckCode, refreshContentScriptInjectionStrategy } = await loadModules()
+		const { tryUpdateContentScriptInjectionSitesAndReloadTabsIfChanged } = await import('../../app/ts/background/contentScriptInjectionStrategy.js')
+		const { tryUpdateWebsiteAccessAndContentScriptInjectionStrategy } = await import('../../app/ts/background/websiteAccessUpdating.js')
+		const { updateWebsiteAccess } = await import('../../app/ts/background/settings.js')
+		await refreshContentScriptInjectionStrategy()
+
+		failNextManifestV2Operation('register')
+		await withSilencedConsole(async () => await tryUpdateContentScriptInjectionSitesAndReloadTabsIfChanged(new Map(), () => disabledWebsiteAccess, async (update, afterUpdate) => {
+			const websiteAccess = await updateWebsiteAccess(update)
+			try {
+				await afterUpdate(websiteAccess)
+			} catch (error: unknown) {
+				return { status: 'failed', storage: 'rollback-failed', error }
+			}
+			throw new Error('The refresh should have failed')
+		}))
+		assert.deepEqual(getStorageState().websiteAccess, disabledWebsiteAccess)
+
+		await tryUpdateWebsiteAccessAndContentScriptInjectionStrategy(new Map(), () => disabledWebsiteAccess)
+		assert.deepEqual(getManifestV2Registrations().map(({ js }) => js?.[0]), [{ code: getManifestV2DisabledSiteCheckCode(['disabled.test']) }])
+	})
+
 	test('startup refresh records manifest v3 registration failures as unexpected errors', async () => {
 		const { sentMessages } = installBrowserMock({ registerError: new Error('registration failed') })
 		const { refreshContentScriptInjectionStrategy, getLatestUnexpectedError } = await loadModules()

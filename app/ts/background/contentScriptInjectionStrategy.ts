@@ -11,7 +11,7 @@ import { getMetamaskCompatibilityMode } from './settings.js'
 
 const contentScriptInjectionConfigurationSemaphore = new Semaphore(1)
 
-// True after the refresh for a stored setting did not finish: the registration can be behind storage, or missing on MV2, where registrations do not survive a restart, and connected tabs can still run the previous scripts. The next update then refreshes even if it changes nothing itself. A failed update that rolls its setting back needs no repair.
+// True while a stored setting's refresh did not finish: the registration can be behind storage, or missing on MV2, where registrations do not survive a restart, and connected tabs can still run the previous scripts. The next settings update then repairs it, even if that update changes nothing itself.
 let hasUnfinishedRefresh = false
 
 type WebsiteAccessUpdateTransaction<Transaction extends StorageTransactionOutcome> = (update: (previousWebsiteAccess: WebsiteAccessArray) => WebsiteAccessArray, afterUpdate: (websiteAccess: WebsiteAccessArray) => Promise<void>) => Promise<Transaction>
@@ -58,6 +58,18 @@ async function applyConfigurationAndReloadConnectedTabs(websiteTabConnections: W
 	await reloadTabs(await getConnectedTabIdsToReload(websiteTabConnections))
 }
 
+// Runs after an update has been stored and refreshed, so a repair that fails again is reported without undoing that unrelated update.
+async function repairUnfinishedRefresh(websiteTabConnections: WebsiteTabConnections) {
+	try {
+		await applyConfigurationAndReloadConnectedTabs(websiteTabConnections, await getContentScriptInjectionConfiguration(), 'reportAndKeepUpdate')
+		return true
+	} catch (error: unknown) {
+		hasUnfinishedRefresh = true
+		await reportUnexpectedError(error, { code: 'content_script_registration_failed' })
+		return false
+	}
+}
+
 // Reload ownership is an outcome even when refresh/error reporting fails, so callers can finish their own post-commit work without an out-parameter.
 export type ContentScriptConfigurationUpdateOutcome<Transaction extends StorageTransactionOutcome = StorageTransactionOutcome> = {
 	readonly transaction: Transaction | undefined
@@ -74,11 +86,12 @@ async function updateContentScriptConfigurationAndReloadTabsIfChanged<Snapshot, 
 		try {
 			const configurationBeforeUpdate = await readConfigurationBeforeUpdate()
 			const refreshErrors = new Set<unknown>()
+			const hadUnfinishedRefresh = hasUnfinishedRefresh
 			const refreshIfChanged = async () => {
 				try {
 					const configurationAfterUpdate = await getContentScriptInjectionConfiguration()
-					if (!hasUnfinishedRefresh && hasSameConfiguration(configurationBeforeUpdate, configurationAfterUpdate)) return
-					// This layer owns the reload for a refreshed registration, including failed attempts and rollback.
+					if (hasSameConfiguration(configurationBeforeUpdate, configurationAfterUpdate)) return
+					// This layer owns the reload for a changed configuration, including failed attempts and rollback.
 					reload = 'handled'
 					await applyConfigurationAndReloadConnectedTabs(websiteTabConnections, configurationAfterUpdate, update.onRefreshFailure)
 				} catch (error: unknown) {
@@ -91,6 +104,7 @@ async function updateContentScriptConfigurationAndReloadTabsIfChanged<Snapshot, 
 				if (update.onRefreshFailure === 'rollBackUpdate') {
 					transaction = await update.runUpdateWithRefresh(refreshIfChanged)
 					storage = transaction.storage
+					if (storage === 'rollback-failed') hasUnfinishedRefresh = true
 					if (transaction.status === 'failed') throw transaction.error
 				} else {
 					await update.runUpdate()
@@ -101,6 +115,8 @@ async function updateContentScriptConfigurationAndReloadTabsIfChanged<Snapshot, 
 				if (!refreshErrors.has(error)) throw error
 				await reportUnexpectedError(error, { code: update.refreshFailureCode })
 			}
+			// A refresh that this update ran has either finished the earlier one too or just failed, so only an update without one repairs it.
+			if (hadUnfinishedRefresh && reload === 'not-needed' && refreshErrors.size === 0 && await repairUnfinishedRefresh(websiteTabConnections)) reload = 'handled'
 			return { status: 'completed', reload, storage, transaction }
 		} catch (error: unknown) {
 			return { status: 'failed', reload, storage, error, transaction }
