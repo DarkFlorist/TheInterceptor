@@ -70,8 +70,9 @@ function runDocumentStart(documentStartSource: string, { pageCspBlocksInlineScri
 	const contentScriptDocument = { head: scriptContainer, documentElement: scriptContainer, createElement: createFakeScriptElement }
 	const fakeBrowser = { runtime: { lastError: undefined, getURL: (path: string) => `moz-extension://interceptor/${ path }` } }
 	const errors: unknown[] = []
-	if (disabledSiteCheckCode !== undefined) new Function('globalThis', 'location', disabledSiteCheckCode)(contentScriptGlobal, new URL('https://disabled.test/'))
-	new Function('globalThis', 'browser', 'document', 'console', documentStartSource)(contentScriptGlobal, fakeBrowser, contentScriptDocument, { error: (...args: unknown[]) => errors.push(args) })
+	const documentLocation = new URL('https://disabled.test/')
+	if (disabledSiteCheckCode !== undefined) new Function('globalThis', 'location', disabledSiteCheckCode)(contentScriptGlobal, documentLocation)
+	new Function('globalThis', 'browser', 'document', 'console', 'location', documentStartSource)(contentScriptGlobal, fakeBrowser, contentScriptDocument, { error: (...args: unknown[]) => errors.push(args) }, documentLocation)
 	return { pageWindow, insertedScripts, contentScriptGlobal, errors }
 }
 
@@ -123,6 +124,14 @@ test('MV2 document-start injects nothing into a document that its registration m
 		assert.equal(insertedScripts.length, expectedInjections)
 		assert.deepEqual(errors, [])
 	}
+})
+
+test('re-enabling a site injects once into a page that gets both the previous and the replacement registration', async () => {
+	const { source } = getArtifact(await generateArtifactsFromSources(), getManifestV2DocumentStartScriptPath(false))
+	// Each registration runs its own check followed by the same document-start script, in one content-script world.
+	const { insertedScripts, errors } = runDocumentStart(`${ source }\n${ getManifestV2DisabledSiteCheckCode([]) }\n${ source }\n${ source }`, { pageCspBlocksInlineScripts: false, disabledSiteCheckCode: getManifestV2DisabledSiteCheckCode(['disabled.test']) })
+	assert.equal(insertedScripts.length, 1)
+	assert.deepEqual(errors, [])
 })
 
 test('MV2 generated document-start scripts keep no build markers', async () => {

@@ -120,14 +120,14 @@ export const updateContentScriptInjectionStrategyManifestV3 = async ({ injection
 }
 
 // Firefox ignores ports in match patterns and compares globs with the whole URL, credentials included, so neither can exclude exactly one stored origin. The registration therefore starts with this check, which compares the document's host and port with the disabled origins as getHostWithPort writes them, and document_start.ts injects nothing where it marked the document.
-export const getManifestV2DisabledSiteCheckCode = (interceptorDisabledSites: readonly string[]) => `if (${ JSON.stringify(interceptorDisabledSites) }.includes(location.host)) globalThis[Symbol.for('TheInterceptor.disabledForDocument')] = true`
+export const getManifestV2DisabledSiteCheckCode = (interceptorDisabledSites: readonly string[]) => `globalThis[Symbol.for('TheInterceptor.disabledForDocument')] = ${ JSON.stringify(interceptorDisabledSites) }.includes(location.host)`
 
 // Firefox drops a contentScripts.register registration with the background page, and only the returned object can remove it. The caller serializes the updates that replace it.
 let currentManifestV2Registration: browser.contentScripts.RegisteredContentScript | undefined
 
 export const updateContentScriptInjectionStrategyManifestV2 = async ({ injectionSites: { interceptorDisabledSites }, pageWorldProvider: { metamaskCompatibilityMode } }: ContentScriptRegistrationConfiguration) => {
 	const previousRegistration = currentManifestV2Registration
-	// The replacement is added before the previous registration is removed, so no page loads without either. document_start.ts injects only once into a page that gets both.
+	// The replacement is added before the previous registration is removed, so no page loads without either. In a page that gets both, document_start.ts injects only once, and the replacement's own check decides whether it injects after a previous registration that did not.
 	const replacementRegistration = await browser.contentScripts.register({
 		matches: injectableSitesWildcard,
 		js: [{ code: getManifestV2DisabledSiteCheckCode(interceptorDisabledSites) }, ...getManifestV2IsolatedWorldInjections(metamaskCompatibilityMode).map(({ file }) => ({ file: `/${ file }` }))],

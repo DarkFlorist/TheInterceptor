@@ -457,7 +457,7 @@ describe('content script injection strategy', () => {
 		assert.deepEqual(getRegisteredContentScripts().find(({ id }) => id === 'inpage')?.js, ['/inpage/js/inpage-metamask-compatibility.js'])
 	})
 
-	test('settings import remains saved when its best-effort registration refresh fails', async () => {
+	test('settings import remains saved when its best-effort registration refresh fails, and the next unchanged update repairs the registration', async () => {
 		const registrationError = new Error('delayed imported registration refresh failed')
 		const registrationStarted = createDeferred()
 		const releaseRegistration = createDeferred()
@@ -472,6 +472,7 @@ describe('content script injection strategy', () => {
 		const { persistMetamaskCompatibilityMode } = await import('../../app/ts/background/settings.js')
 		const { setMetamaskCompatibilityMode } = await import('../../app/ts/background/metamaskCompatibilityMode.js')
 
+		let registeredAfterImport: readonly string[] | undefined
 		await withSilencedConsole(async () => {
 			const settingsImport = updateAllContentScriptConfigurationAfterSettingsImport(
 				new Map(),
@@ -481,11 +482,13 @@ describe('content script injection strategy', () => {
 			const queuedCompatibilityUpdate = setMetamaskCompatibilityMode(new Map(), true)
 			releaseRegistration.resolve()
 			await settingsImport
+			registeredAfterImport = getRegisteredContentScripts().find(({ id }) => id === 'inpage')?.js
 			await queuedCompatibilityUpdate
 		})
 
 		assert.equal(getStorageState().metamaskCompatibilityMode, true)
-		assert.deepEqual(getRegisteredContentScripts().find(({ id }) => id === 'inpage')?.js, ['/inpage/js/inpage.js'])
+		assert.deepEqual(registeredAfterImport, ['/inpage/js/inpage.js'])
+		assert.deepEqual(getRegisteredContentScripts().find(({ id }) => id === 'inpage')?.js, ['/inpage/js/inpage-metamask-compatibility.js'])
 	})
 
 	test('queued disabled-site update reconciles registration after a best-effort import refresh failure', async () => {
