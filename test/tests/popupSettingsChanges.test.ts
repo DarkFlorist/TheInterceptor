@@ -2,7 +2,7 @@ import { withSilencedConsole } from './consoleSilence.js'
 import { waitForBackgroundTasks } from './backgroundTasksTestHarness.js'
 import { createTestSimulationServicesOwner } from './backgroundEthAccountsTestHarness.js'
 import * as assert from 'assert'
-import { afterEach, describe, spyOn, test } from 'bun:test'
+import { afterEach, describe, test } from 'bun:test'
 import { getWalletSwitchRequestId, confirmedSignerOwnership, createDeferredValue, createEthereumWithGetBlockCounter, createPort, installLegacyBackgroundBrowserMock, loadModules, waitForPortMessageCount } from './backgroundEthAccountsTestHarness.js'
 
 afterEach(waitForBackgroundTasks)
@@ -438,10 +438,6 @@ describe('popup settings changes', () => {
 		const { ExportedSettings } = await import('../../app/ts/types/exportedSettingsTypes.js')
 		const { getSettingsForConfigurationChange } = await import('../../app/ts/background/settings.js')
 		await modules.updateWebsiteAccess(() => [{ website: { websiteOrigin: 'https://approved.example' }, access: true, addressAccess: [] }])
-		// The background registers its content scripts at startup, so an import that leaves the injection settings alone has nothing to register.
-		const startupRegistration = spyOn(await import('../../app/ts/utils/contentScriptsUpdating.js'), 'updateContentScriptInjectionStrategyManifestV3').mockImplementation(async () => undefined)
-		await (await import('../../app/ts/background/contentScriptInjectionStrategy.js')).refreshContentScriptInjectionStrategy()
-		startupRegistration.mockRestore()
 		const backup = await modules.exportSettingsAndAddressBook()
 		const services = createEthereumWithGetBlockCounter({ count: 0 })
 		await modules.updateInterceptorTransactionStack(() => ({ operations: [{ type: 'TimeManipulation', blockTimeManipulation: { type: 'AddToTimestamp', deltaToAdd: 1n, deltaUnit: 'Seconds' } }] }))

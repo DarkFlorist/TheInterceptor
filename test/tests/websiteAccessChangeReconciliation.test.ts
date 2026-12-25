@@ -19,10 +19,6 @@ async function setUpApprovedConnectionAndOtherTab({ browserMockOptions = {}, int
 	await modules.setUseSignersAddressAsActiveAddress(false)
 	const websiteAccessEntry = { website, access: true, addressAccess: [{ address: account, access: true }], interceptorDisabled }
 	await modules.updateWebsiteAccess(() => [websiteAccessEntry])
-	// The background registers its content scripts at startup, so an update that leaves the injection settings alone has nothing to register.
-	const startupRegistration = mockContentScriptInjectionUpdate()
-	await (await import('../../app/ts/background/contentScriptInjectionStrategy.js')).refreshContentScriptInjectionStrategy()
-	startupRegistration.mockRestore()
 	const approvedSocket = { tabId: 1, connectionName: 0n }
 	const otherSocket = { tabId: 3, connectionName: 0n }
 	await modules.updateTabState(approvedSocket.tabId, (previousState) => ({ ...previousState, signerAccounts: [account], activeSigningAddress: account }))

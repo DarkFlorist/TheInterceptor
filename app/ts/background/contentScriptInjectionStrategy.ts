@@ -3,6 +3,7 @@ import type { WebsiteTabConnections } from '../types/user-interface-types.js'
 import type { WebsiteAccessArray } from '../types/websiteAccessTypes.js'
 import { updateContentScriptInjectionStrategyManifestV2, updateContentScriptInjectionStrategyManifestV3 } from '../utils/contentScriptsUpdating.js'
 import { reportUnexpectedError } from '../utils/errors.js'
+import { createBackoffRetryScheduler } from '../utils/retryScheduler.js'
 import { Semaphore } from '../utils/semaphore.js'
 import { hasSameContentScriptInjectionSitesConfiguration, hasSameContentScriptRegistrationConfiguration, hasSamePageWorldProviderConfiguration, type ContentScriptRegistrationConfiguration } from '../utils/contentScriptInjectionConfiguration.js'
 import { getContentScriptInjectionConfiguration } from './contentScriptInjectionConfigurationLoader.js'
@@ -11,8 +12,7 @@ import { getMetamaskCompatibilityMode } from './settings.js'
 
 const contentScriptInjectionConfigurationSemaphore = new Semaphore(1)
 
-// The configuration of the last registration that succeeded since the background started. A failed refresh leaves it as it was, so comparing it with the stored settings shows whether the registration is behind them.
-let registeredConfiguration: ContentScriptRegistrationConfiguration | undefined
+const registrationRetry = createBackoffRetryScheduler(1_000)
 
 type WebsiteAccessUpdateTransaction<Transaction extends StorageTransactionOutcome> = (update: (previousWebsiteAccess: WebsiteAccessArray) => WebsiteAccessArray, afterUpdate: (websiteAccess: WebsiteAccessArray) => Promise<void>) => Promise<Transaction>
 
@@ -25,16 +25,29 @@ async function applyContentScriptInjectionStrategy(refresh: ContentScriptInjecti
 	const configuration = refresh.configurationSource === 'storage' ? await getContentScriptInjectionConfiguration() : refresh.configuration
 	if (browser.runtime.getManifest().manifest_version === 2) await updateContentScriptInjectionStrategyManifestV2(configuration)
 	else await updateContentScriptInjectionStrategyManifestV3(configuration)
-	registeredConfiguration = configuration
+	registrationRetry.reset()
+}
+
+// For a failed refresh whose setting stays stored: retries until the registration matches storage. The caller reports the failure, so failed retries are not reported again. No tabs are reloaded, because by then the user may be using them.
+function scheduleRegistrationRetry() {
+	registrationRetry.schedule(() => {
+		void contentScriptInjectionConfigurationSemaphore.execute(async () => {
+			try {
+				await applyContentScriptInjectionStrategy({ configurationSource: 'storage' })
+			} catch {
+				scheduleRegistrationRetry()
+			}
+		})
+	})
 }
 
 // Each exported entry point below is the one place that reports a refresh failure, once and with the code of its context; the scripting layer only throws.
 export async function refreshContentScriptInjectionStrategy() {
 	await contentScriptInjectionConfigurationSemaphore.execute(async () => {
-		registeredConfiguration = undefined
 		try {
 			await applyContentScriptInjectionStrategy({ configurationSource: 'storage' })
 		} catch (error: unknown) {
+			scheduleRegistrationRetry()
 			await reportUnexpectedError(error, { code: 'content_script_registration_failed' })
 		}
 	})
@@ -58,16 +71,6 @@ async function applyConfigurationAndReloadConnectedTabs(websiteTabConnections: W
 	await reloadTabs(await getConnectedTabIdsToReload(websiteTabConnections))
 }
 
-// An earlier refresh can have failed while its setting stayed stored. This runs outside the transaction of the update that finds it, so a repair that fails again is reported without undoing that unrelated update, and it reloads no tabs because that update did not change what they run.
-async function repairRegistrationBehindStorage(storedConfiguration: ContentScriptRegistrationConfiguration) {
-	if (registeredConfiguration !== undefined && hasSameContentScriptRegistrationConfiguration(registeredConfiguration, storedConfiguration)) return
-	try {
-		await applyContentScriptInjectionStrategy({ configurationSource: 'updated', configuration: storedConfiguration })
-	} catch (error: unknown) {
-		await reportUnexpectedError(error, { code: 'content_script_registration_failed' })
-	}
-}
-
 // Reload ownership is an outcome even when refresh/error reporting fails, so callers can finish their own post-commit work without an out-parameter.
 export type ContentScriptConfigurationUpdateOutcome<Transaction extends StorageTransactionOutcome = StorageTransactionOutcome> = {
 	readonly transaction: Transaction | undefined
@@ -84,14 +87,10 @@ async function updateContentScriptConfigurationAndReloadTabsIfChanged<Snapshot, 
 		try {
 			const configurationBeforeUpdate = await readConfigurationBeforeUpdate()
 			const refreshErrors = new Set<unknown>()
-			let unchangedConfiguration: ContentScriptRegistrationConfiguration | undefined
 			const refreshIfChanged = async () => {
 				try {
 					const configurationAfterUpdate = await getContentScriptInjectionConfiguration()
-					if (hasSameConfiguration(configurationBeforeUpdate, configurationAfterUpdate)) {
-						unchangedConfiguration = configurationAfterUpdate
-						return
-					}
+					if (hasSameConfiguration(configurationBeforeUpdate, configurationAfterUpdate)) return
 					// This layer owns the reload for a changed configuration, including failed attempts and rollback.
 					reload = 'handled'
 					await applyConfigurationAndReloadConnectedTabs(websiteTabConnections, configurationAfterUpdate, update.onRefreshFailure)
@@ -104,6 +103,7 @@ async function updateContentScriptConfigurationAndReloadTabsIfChanged<Snapshot, 
 				if (update.onRefreshFailure === 'rollBackUpdate') {
 					transaction = await update.runUpdateWithRefresh(refreshIfChanged)
 					storage = transaction.storage
+					if (storage === 'rollback-failed') scheduleRegistrationRetry()
 					if (transaction.status === 'failed') throw transaction.error
 				} else {
 					await update.runUpdate()
@@ -112,9 +112,9 @@ async function updateContentScriptConfigurationAndReloadTabsIfChanged<Snapshot, 
 				}
 			} catch (error: unknown) {
 				if (!refreshErrors.has(error)) throw error
+				if (update.onRefreshFailure === 'reportAndKeepUpdate') scheduleRegistrationRetry()
 				await reportUnexpectedError(error, { code: update.refreshFailureCode })
 			}
-			if (unchangedConfiguration !== undefined) await repairRegistrationBehindStorage(unchangedConfiguration)
 			return { status: 'completed', reload, storage, transaction }
 		} catch (error: unknown) {
 			return { status: 'failed', reload, storage, error, transaction }
