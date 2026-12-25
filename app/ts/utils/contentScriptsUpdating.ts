@@ -127,7 +127,7 @@ let currentManifestV2Registration: browser.contentScripts.RegisteredContentScrip
 
 export const updateContentScriptInjectionStrategyManifestV2 = async ({ injectionSites: { interceptorDisabledSites }, pageWorldProvider: { metamaskCompatibilityMode } }: ContentScriptRegistrationConfiguration) => {
 	const previousRegistration = currentManifestV2Registration
-	// The replacement is added before the previous registration is removed, so no page loads without either. In a page that gets both, document_start.ts injects only once, and the replacement's own check decides whether it injects after a previous registration that did not.
+	// Firefox cannot swap registrations atomically, so the replacement is added first: removing first would let pages load without the provider. A page that loads in between runs both, and document_start.ts injects if either allows it, once. A page of a site that is just being disabled is then in the same state as one that loaded a moment before the change: it has the provider until it reloads, and the background already refuses its requests.
 	const replacementRegistration = await browser.contentScripts.register({
 		matches: injectableSitesWildcard,
 		js: [{ code: getManifestV2DisabledSiteCheckCode(interceptorDisabledSites) }, ...getManifestV2IsolatedWorldInjections(metamaskCompatibilityMode).map(({ file }) => ({ file: `/${ file }` }))],

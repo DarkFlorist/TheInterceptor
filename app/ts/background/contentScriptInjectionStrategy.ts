@@ -11,8 +11,8 @@ import { getMetamaskCompatibilityMode } from './settings.js'
 
 const contentScriptInjectionConfigurationSemaphore = new Semaphore(1)
 
-// True while a stored setting's refresh did not finish: the registration can be behind storage, or missing on MV2, where registrations do not survive a restart, and connected tabs can still run the previous scripts. The next settings update then repairs it, even if that update changes nothing itself.
-let hasUnfinishedRefresh = false
+// The configuration of the last registration that succeeded since the background started. A failed refresh leaves it as it was, so comparing it with the stored settings shows whether the registration is behind them.
+let registeredConfiguration: ContentScriptRegistrationConfiguration | undefined
 
 type WebsiteAccessUpdateTransaction<Transaction extends StorageTransactionOutcome> = (update: (previousWebsiteAccess: WebsiteAccessArray) => WebsiteAccessArray, afterUpdate: (websiteAccess: WebsiteAccessArray) => Promise<void>) => Promise<Transaction>
 
@@ -25,16 +25,16 @@ async function applyContentScriptInjectionStrategy(refresh: ContentScriptInjecti
 	const configuration = refresh.configurationSource === 'storage' ? await getContentScriptInjectionConfiguration() : refresh.configuration
 	if (browser.runtime.getManifest().manifest_version === 2) await updateContentScriptInjectionStrategyManifestV2(configuration)
 	else await updateContentScriptInjectionStrategyManifestV3(configuration)
-	hasUnfinishedRefresh = false
+	registeredConfiguration = configuration
 }
 
 // Each exported entry point below is the one place that reports a refresh failure, once and with the code of its context; the scripting layer only throws.
 export async function refreshContentScriptInjectionStrategy() {
 	await contentScriptInjectionConfigurationSemaphore.execute(async () => {
+		registeredConfiguration = undefined
 		try {
 			await applyContentScriptInjectionStrategy({ configurationSource: 'storage' })
 		} catch (error: unknown) {
-			hasUnfinishedRefresh = true
 			await reportUnexpectedError(error, { code: 'content_script_registration_failed' })
 		}
 	})
@@ -58,15 +58,13 @@ async function applyConfigurationAndReloadConnectedTabs(websiteTabConnections: W
 	await reloadTabs(await getConnectedTabIdsToReload(websiteTabConnections))
 }
 
-// Runs after an update has been stored and refreshed, so a repair that fails again is reported without undoing that unrelated update.
-async function repairUnfinishedRefresh(websiteTabConnections: WebsiteTabConnections) {
+// An earlier refresh can have failed while its setting stayed stored. This runs outside the transaction of the update that finds it, so a repair that fails again is reported without undoing that unrelated update, and it reloads no tabs because that update did not change what they run.
+async function repairRegistrationBehindStorage(storedConfiguration: ContentScriptRegistrationConfiguration) {
+	if (registeredConfiguration !== undefined && hasSameContentScriptRegistrationConfiguration(registeredConfiguration, storedConfiguration)) return
 	try {
-		await applyConfigurationAndReloadConnectedTabs(websiteTabConnections, await getContentScriptInjectionConfiguration(), 'reportAndKeepUpdate')
-		return true
+		await applyContentScriptInjectionStrategy({ configurationSource: 'updated', configuration: storedConfiguration })
 	} catch (error: unknown) {
-		hasUnfinishedRefresh = true
 		await reportUnexpectedError(error, { code: 'content_script_registration_failed' })
-		return false
 	}
 }
 
@@ -86,17 +84,19 @@ async function updateContentScriptConfigurationAndReloadTabsIfChanged<Snapshot, 
 		try {
 			const configurationBeforeUpdate = await readConfigurationBeforeUpdate()
 			const refreshErrors = new Set<unknown>()
-			const hadUnfinishedRefresh = hasUnfinishedRefresh
+			let unchangedConfiguration: ContentScriptRegistrationConfiguration | undefined
 			const refreshIfChanged = async () => {
 				try {
 					const configurationAfterUpdate = await getContentScriptInjectionConfiguration()
-					if (hasSameConfiguration(configurationBeforeUpdate, configurationAfterUpdate)) return
+					if (hasSameConfiguration(configurationBeforeUpdate, configurationAfterUpdate)) {
+						unchangedConfiguration = configurationAfterUpdate
+						return
+					}
 					// This layer owns the reload for a changed configuration, including failed attempts and rollback.
 					reload = 'handled'
 					await applyConfigurationAndReloadConnectedTabs(websiteTabConnections, configurationAfterUpdate, update.onRefreshFailure)
 				} catch (error: unknown) {
 					refreshErrors.add(error)
-					if (update.onRefreshFailure === 'reportAndKeepUpdate') hasUnfinishedRefresh = true
 					throw error
 				}
 			}
@@ -104,7 +104,6 @@ async function updateContentScriptConfigurationAndReloadTabsIfChanged<Snapshot, 
 				if (update.onRefreshFailure === 'rollBackUpdate') {
 					transaction = await update.runUpdateWithRefresh(refreshIfChanged)
 					storage = transaction.storage
-					if (storage === 'rollback-failed') hasUnfinishedRefresh = true
 					if (transaction.status === 'failed') throw transaction.error
 				} else {
 					await update.runUpdate()
@@ -115,8 +114,7 @@ async function updateContentScriptConfigurationAndReloadTabsIfChanged<Snapshot, 
 				if (!refreshErrors.has(error)) throw error
 				await reportUnexpectedError(error, { code: update.refreshFailureCode })
 			}
-			// A refresh that this update ran has either finished the earlier one too or just failed, so only an update without one repairs it.
-			if (hadUnfinishedRefresh && reload === 'not-needed' && refreshErrors.size === 0 && await repairUnfinishedRefresh(websiteTabConnections)) reload = 'handled'
+			if (unchangedConfiguration !== undefined) await repairRegistrationBehindStorage(unchangedConfiguration)
 			return { status: 'completed', reload, storage, transaction }
 		} catch (error: unknown) {
 			return { status: 'failed', reload, storage, error, transaction }

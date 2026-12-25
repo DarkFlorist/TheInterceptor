@@ -468,10 +468,11 @@ describe('content script injection strategy', () => {
 			onRegister: () => registrationStarted.resolve(),
 			registeredContentScriptIds: ['inpage', 'inpage2'],
 		})
-		const { updateAllContentScriptConfigurationAfterSettingsImport } = await import('../../app/ts/background/contentScriptInjectionStrategy.js')
+		const { refreshContentScriptInjectionStrategy, updateAllContentScriptConfigurationAfterSettingsImport } = await import('../../app/ts/background/contentScriptInjectionStrategy.js')
 		const { persistMetamaskCompatibilityMode } = await import('../../app/ts/background/settings.js')
 		const { setMetamaskCompatibilityMode } = await import('../../app/ts/background/metamaskCompatibilityMode.js')
 
+		await refreshContentScriptInjectionStrategy()
 		let registeredAfterImport: readonly string[] | undefined
 		await withSilencedConsole(async () => {
 			const settingsImport = updateAllContentScriptConfigurationAfterSettingsImport(
@@ -877,7 +878,7 @@ describe('content script injection strategy', () => {
 		assert.equal(getManifestV2Registrations().length, 0)
 		await setMetamaskCompatibilityMode(connections, false)
 		assert.equal(getManifestV2Registrations().length, 1)
-		assert.deepEqual(getReloadedTabs(), [42])
+		assert.deepEqual(getReloadedTabs(), [])
 
 		// This update keeps its setting although the registration fails, so saving the same value again has to apply it.
 		failNextManifestV2Operation('register')
@@ -913,7 +914,7 @@ describe('content script injection strategy', () => {
 			assert.deepEqual((await getInterceptorErrorDiagnostics()).map(({ code }) => code), ['content_script_registration_failed', 'content_script_registration_failed'])
 			assert.equal(countRegistrations(), 0)
 
-			assert.equal((await setAccess(false)).reload, 'handled')
+			assert.equal((await setAccess(false)).reload, 'not-needed')
 			assert.equal(countRegistrations(), manifestVersion === 2 ? 1 : 2)
 		}
 	})
