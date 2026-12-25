@@ -1,7 +1,7 @@
 import * as assert from 'assert'
 import * as fs from 'node:fs'
 import { runInNewContext } from 'node:vm'
-import { describe, test } from 'bun:test'
+import { beforeEach, describe, test } from 'bun:test'
 import { waitFor } from '../harness/async.js'
 import { installManualTimers } from '../harness/timers.js'
 import { withSilencedConsole } from './consoleSilence.js'
@@ -248,6 +248,12 @@ function getManifestV3WebAccessibleResources() {
 }
 
 describe('content script injection strategy', () => {
+	// A failed refresh schedules a retry. A successful one drops it, so no retry left over from one test can run in the next.
+	beforeEach(async () => {
+		installBrowserMock()
+		await (await loadModules()).refreshContentScriptInjectionStrategy()
+	})
+
 	const disabledWebsiteAccess: WebsiteAccessArray = [{
 		website: { websiteOrigin: 'disabled.test', title: 'Disabled website', icon: undefined },
 		addressAccess: [],
@@ -904,7 +910,6 @@ describe('content script injection strategy', () => {
 		for (const failingRefresh of failingRefreshes) {
 			const { failNextManifestV2Operation, getManifestV2Registrations, getManifestV2RegistrationOperations, getReloadedTabs, getStorageState } = installBrowserMock({ manifestVersion: 2, metamaskCompatibilityMode: false, websiteAccess: [] })
 			const { getInterceptorErrorDiagnostics, getManifestV2DisabledSiteCheckCode, refreshContentScriptInjectionStrategy } = await loadModules()
-			// A successful startup also drops any retry that an earlier test left pending.
 			await refreshContentScriptInjectionStrategy()
 			const timers = installManualTimers({ onlyDelayMs: 1_000 })
 			const secondRetryTimers = installManualTimers({ onlyDelayMs: 2_000 })
@@ -940,8 +945,7 @@ describe('content script injection strategy', () => {
 	})
 
 	test('manifest v3 scripts that a failed website access change could neither update nor restore are registered again by the retry', async () => {
-		installBrowserMock()
-		await (await loadModules()).refreshContentScriptInjectionStrategy()
+		const { getInterceptorErrorDiagnostics } = await loadModules()
 		const { getRegisteredContentScripts, getStorageState } = installBrowserMock({ registeredContentScriptIds: ['inpage', 'obsolete-inpage'], registerErrors: [new Error('register failed'), new Error('restore failed')], websiteAccess: disabledWebsiteAccess })
 		const { tryUpdateWebsiteAccessAndContentScriptInjectionStrategy } = await import('../../app/ts/background/websiteAccessUpdating.js')
 		const timers = installManualTimers({ onlyDelayMs: 1_000 })
@@ -949,6 +953,10 @@ describe('content script injection strategy', () => {
 			await withSilencedConsole(async () => await tryUpdateWebsiteAccessAndContentScriptInjectionStrategy(new Map(), () => []))
 			assert.deepEqual(getStorageState().websiteAccess, disabledWebsiteAccess)
 			assert.deepEqual(getRegisteredContentScripts(), [])
+			// Both failures reach the user as one report.
+			const diagnostics = await getInterceptorErrorDiagnostics()
+			assert.deepEqual(diagnostics.map(({ code }) => code), ['website_access_content_script_refresh_failed'])
+			assert.match(diagnostics[0]?.message ?? '', /register failed.*restore failed/)
 
 			assert.equal(timers.pendingCount(), 1)
 			timers.runPending()

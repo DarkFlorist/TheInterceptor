@@ -1,5 +1,5 @@
 import { getHostWithPort } from './requests.js'
-import { reportUnexpectedError } from './errors.js'
+import { createWorkflowStepsError, reportUnexpectedError } from './errors.js'
 import { getManifestV2IsolatedWorldInjections, getPageWorldScriptPaths } from './contentScriptInjectionArtifacts.js'
 import type { ContentScriptRegistrationConfiguration } from './contentScriptInjectionConfiguration.js'
 
@@ -110,11 +110,10 @@ export const updateContentScriptInjectionStrategyManifestV3 = async ({ injection
 				if (currentRegisteredContentScriptIds.length > 0) await browser.scripting.unregisterContentScripts({ ids: currentRegisteredContentScriptIds })
 				if (previousRegisteredContentScripts.length > 0) await browser.scripting.registerContentScripts(previousRegisteredContentScripts)
 			} catch (rollbackError) {
-				// A failed rollback is a second failure that the rethrown registration error does not carry, so only it is reported here.
-				await reportUnexpectedError(rollbackError, { code: 'content_script_registration_rollback_failed' })
+				throw createWorkflowStepsError([{ code: 'content_script_registration_failed', error }, { code: 'content_script_registration_rollback_failed', error: rollbackError }])
 			}
 		}
-		// The caller reports the registration failure with the code of its own context, so it is only rethrown here.
+		// The caller reports the failure with the code of its own context, so it is only thrown here.
 		throw error
 	}
 }
