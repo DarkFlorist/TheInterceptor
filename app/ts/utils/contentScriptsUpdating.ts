@@ -134,16 +134,11 @@ export const updateContentScriptInjectionStrategyManifestV2 = async ({ injection
 		runAt: 'document_start',
 		allFrames: false,
 	})
+	currentManifestV2Registration = replacementRegistration
 	try {
 		await previousRegistration?.unregister()
 	} catch (error: unknown) {
-		// The previous registration stays in force, so the replacement is withdrawn and a failed update always leaves the registration as it was.
-		try {
-			await replacementRegistration.unregister()
-		} catch (rollbackError: unknown) {
-			await reportUnexpectedError(rollbackError, { code: 'content_script_registration_rollback_failed' })
-		}
-		throw error
+		// Firefox drops a registration before the steps of unregister that can fail, and its object cannot be used again, so the replacement is in force either way.
+		await reportUnexpectedError(error, { code: 'content_script_unregistration_failed' })
 	}
-	currentManifestV2Registration = replacementRegistration
 }

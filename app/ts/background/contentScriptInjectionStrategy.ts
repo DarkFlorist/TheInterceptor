@@ -28,7 +28,7 @@ async function applyContentScriptInjectionStrategy(refresh: ContentScriptInjecti
 	registrationRetry.reset()
 }
 
-// For a failed refresh whose setting stays stored: retries until the registration matches storage. The caller reports the failure, so failed retries are not reported again. No tabs are reloaded, because by then the user may be using them.
+// Every failed refresh retries until the registration matches storage, also when its setting was rolled back, because the browser's registration can have failed to roll back. The failed refresh is reported by its caller, so failed retries are not reported again. No tabs are reloaded, because by then the user may be using them.
 function scheduleRegistrationRetry() {
 	registrationRetry.schedule(() => {
 		void contentScriptInjectionConfigurationSemaphore.execute(async () => {
@@ -96,6 +96,7 @@ async function updateContentScriptConfigurationAndReloadTabsIfChanged<Snapshot, 
 					await applyConfigurationAndReloadConnectedTabs(websiteTabConnections, configurationAfterUpdate, update.onRefreshFailure)
 				} catch (error: unknown) {
 					refreshErrors.add(error)
+					scheduleRegistrationRetry()
 					throw error
 				}
 			}
@@ -103,7 +104,6 @@ async function updateContentScriptConfigurationAndReloadTabsIfChanged<Snapshot, 
 				if (update.onRefreshFailure === 'rollBackUpdate') {
 					transaction = await update.runUpdateWithRefresh(refreshIfChanged)
 					storage = transaction.storage
-					if (storage === 'rollback-failed') scheduleRegistrationRetry()
 					if (transaction.status === 'failed') throw transaction.error
 				} else {
 					await update.runUpdate()
@@ -112,7 +112,6 @@ async function updateContentScriptConfigurationAndReloadTabsIfChanged<Snapshot, 
 				}
 			} catch (error: unknown) {
 				if (!refreshErrors.has(error)) throw error
-				if (update.onRefreshFailure === 'reportAndKeepUpdate') scheduleRegistrationRetry()
 				await reportUnexpectedError(error, { code: update.refreshFailureCode })
 			}
 			return { status: 'completed', reload, storage, transaction }

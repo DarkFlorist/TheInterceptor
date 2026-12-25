@@ -163,8 +163,9 @@ function installBrowserMock({ metamaskCompatibilityMode, manifestVersion = 3, re
 					manifestV2Registrations.add(options)
 					return {
 						async unregister() {
+							// Like Firefox, it drops the registration before it can fail, and works only once.
+							if (!manifestV2Registrations.delete(options)) throw new Error('Content script already unregistered')
 							recordManifestV2Operation('unregister')
-							manifestV2Registrations.delete(options)
 						},
 					}
 				},
@@ -839,32 +840,49 @@ describe('content script injection strategy', () => {
 		assert.deepEqual(getReloadedTabs(), [42])
 	})
 
-	test('a failed manifest v2 replacement keeps the previous registration and rolls back the website access change', async () => {
-		for (const failure of ['register', 'unregister'] as const) {
-			const { failNextManifestV2Operation, getManifestV2Registrations, getReloadedTabs, getStorageState } = installBrowserMock({ manifestVersion: 2, websiteAccess: disabledWebsiteAccess })
-			const { getLatestUnexpectedError, refreshContentScriptInjectionStrategy } = await loadModules()
-			const { tryUpdateWebsiteAccessAndContentScriptInjectionStrategy } = await import('../../app/ts/background/websiteAccessUpdating.js')
-			await refreshContentScriptInjectionStrategy()
-			const registrationsBeforeChange = getManifestV2Registrations()
-			const enableSite = async () => await tryUpdateWebsiteAccessAndContentScriptInjectionStrategy(new Map([[42, { connections: {} }]]), () => [])
+	test('a failed manifest v2 registration keeps the previous one and rolls back the website access change', async () => {
+		const { failNextManifestV2Operation, getManifestV2Registrations, getReloadedTabs, getStorageState } = installBrowserMock({ manifestVersion: 2, websiteAccess: disabledWebsiteAccess })
+		const { getLatestUnexpectedError, refreshContentScriptInjectionStrategy } = await loadModules()
+		const { tryUpdateWebsiteAccessAndContentScriptInjectionStrategy } = await import('../../app/ts/background/websiteAccessUpdating.js')
+		await refreshContentScriptInjectionStrategy()
+		const registrationsBeforeChange = getManifestV2Registrations()
+		const enableSite = async () => await tryUpdateWebsiteAccessAndContentScriptInjectionStrategy(new Map([[42, { connections: {} }]]), () => [])
 
-			failNextManifestV2Operation(failure)
-			await withSilencedConsole(enableSite)
+		failNextManifestV2Operation('register')
+		await withSilencedConsole(enableSite)
 
-			assert.deepEqual(getManifestV2Registrations(), registrationsBeforeChange)
-			assert.deepEqual(getStorageState().websiteAccess, disabledWebsiteAccess)
-			assert.deepEqual(getReloadedTabs(), [])
-			assert.equal((await getLatestUnexpectedError())?.data.message, `${ failure } failed`)
-			assert.equal((await getLatestUnexpectedError())?.data.code, 'website_access_content_script_refresh_failed')
+		assert.deepEqual(getManifestV2Registrations(), registrationsBeforeChange)
+		assert.deepEqual(getStorageState().websiteAccess, disabledWebsiteAccess)
+		assert.deepEqual(getReloadedTabs(), [])
+		assert.equal((await getLatestUnexpectedError())?.data.message, 'register failed')
+		assert.equal((await getLatestUnexpectedError())?.data.code, 'website_access_content_script_refresh_failed')
 
-			// The next change still knows the registration it has to replace.
-			await enableSite()
-			assert.equal(getManifestV2Registrations().length, 1)
-			assert.notDeepEqual(getManifestV2Registrations(), registrationsBeforeChange)
-		}
+		// The next change still knows the registration it has to replace.
+		await enableSite()
+		assert.equal(getManifestV2Registrations().length, 1)
+		assert.notDeepEqual(getManifestV2Registrations(), registrationsBeforeChange)
 	})
 
-	test('a refresh that fails while its setting stays stored is retried until the registration matches, without reloading tabs or reporting again', async () => {
+	test('a failure while removing the previous manifest v2 registration is reported and keeps the replacement', async () => {
+		const { failNextManifestV2Operation, getManifestV2Registrations, getStorageState } = installBrowserMock({ manifestVersion: 2, websiteAccess: disabledWebsiteAccess })
+		const { getInterceptorErrorDiagnostics, getManifestV2DisabledSiteCheckCode, refreshContentScriptInjectionStrategy } = await loadModules()
+		const { tryUpdateWebsiteAccessAndContentScriptInjectionStrategy } = await import('../../app/ts/background/websiteAccessUpdating.js')
+		const getCheckCodes = () => getManifestV2Registrations().map(({ js }) => js?.[0])
+		await refreshContentScriptInjectionStrategy()
+
+		failNextManifestV2Operation('unregister')
+		await withSilencedConsole(async () => await tryUpdateWebsiteAccessAndContentScriptInjectionStrategy(new Map(), () => []))
+
+		assert.deepEqual(getStorageState().websiteAccess, [])
+		assert.deepEqual(getCheckCodes(), [{ code: getManifestV2DisabledSiteCheckCode([]) }])
+		assert.deepEqual((await getInterceptorErrorDiagnostics()).map(({ code }) => code), ['content_script_unregistration_failed'])
+
+		await tryUpdateWebsiteAccessAndContentScriptInjectionStrategy(new Map(), () => disabledWebsiteAccess)
+		assert.deepEqual(getCheckCodes(), [{ code: getManifestV2DisabledSiteCheckCode(['disabled.test']) }])
+		assert.equal((await getInterceptorErrorDiagnostics()).length, 1)
+	})
+
+	test('a failed refresh is retried until the registration matches, without reloading tabs or reporting again', async () => {
 		const disableSiteWithFailedRollback = async () => {
 			const { tryUpdateContentScriptInjectionSitesAndReloadTabsIfChanged } = await import('../../app/ts/background/contentScriptInjectionStrategy.js')
 			const { updateWebsiteAccess } = await import('../../app/ts/background/settings.js')
@@ -921,16 +939,21 @@ describe('content script injection strategy', () => {
 		}
 	})
 
-	test('a website access change that rolls back leaves no retry behind', async () => {
-		const { failNextManifestV2Operation } = installBrowserMock({ manifestVersion: 2, websiteAccess: disabledWebsiteAccess })
-		const { refreshContentScriptInjectionStrategy } = await loadModules()
+	test('manifest v3 scripts that a failed website access change could neither update nor restore are registered again by the retry', async () => {
+		installBrowserMock()
+		await (await loadModules()).refreshContentScriptInjectionStrategy()
+		const { getRegisteredContentScripts, getStorageState } = installBrowserMock({ registeredContentScriptIds: ['inpage', 'obsolete-inpage'], registerErrors: [new Error('register failed'), new Error('restore failed')], websiteAccess: disabledWebsiteAccess })
 		const { tryUpdateWebsiteAccessAndContentScriptInjectionStrategy } = await import('../../app/ts/background/websiteAccessUpdating.js')
-		await refreshContentScriptInjectionStrategy()
 		const timers = installManualTimers({ onlyDelayMs: 1_000 })
 		try {
-			failNextManifestV2Operation('register')
 			await withSilencedConsole(async () => await tryUpdateWebsiteAccessAndContentScriptInjectionStrategy(new Map(), () => []))
-			assert.equal(timers.pendingCount(), 0)
+			assert.deepEqual(getStorageState().websiteAccess, disabledWebsiteAccess)
+			assert.deepEqual(getRegisteredContentScripts(), [])
+
+			assert.equal(timers.pendingCount(), 1)
+			timers.runPending()
+			await waitFor(() => getRegisteredContentScripts().length === 2)
+			assert.deepEqual(getRegisteredContentScripts().map(({ excludeMatches }) => excludeMatches), [['http://disabled.test:80/*', 'https://disabled.test:443/*'], ['http://disabled.test:80/*', 'https://disabled.test:443/*']])
 		} finally {
 			timers.restore()
 		}
