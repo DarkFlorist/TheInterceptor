@@ -5,25 +5,26 @@ import type { TabState, WebsiteTabConnections } from '../types/user-interface-ty
 import { EthereumAccountsReply, EthereumChainReply } from '../types/JsonRpc-types.js'
 import { activateAddressSelection, changeActiveAddressAndChain } from './activeSettings.js'
 import { getSocketFromPort, isTopFramePort, sendInternalWindowMessage, sendPopupMessageToOpenWindows } from './backgroundUtils.js'
-import { getRpcNetworkForChain, setDefaultSignerName, updatePendingTransactionOrMessage, updateTabState } from './storageVariables.js'
-import { getMetamaskCompatibilityMode, getSettings } from './settings.js'
+import { setDefaultSignerName, updatePendingRequestWaitingForSigner, updateTabState } from './storageVariables.js'
+import { getRpcNetworkForChain } from './rpcListStorage.js'
+import { getMetamaskCompatibilityMode, requireSettingsWithReadableNetwork } from './settings.js'
 import { applyWalletSwitchReply } from './walletSwitch.js'
-import { verifyAccess, withSuppressedUnscopedConnectionEventsForSocketAsync } from './accessManagement.js'
+import { withSuppressedUnscopedConnectionEventsForSocketAsync } from './websiteConnectionEvents.js'
+import { verifyAccess } from './accessManagement.js'
 import type { ProviderMessage } from '../utils/requests.js'
 import { METAMASK_ERROR_USER_REJECTED_REQUEST } from '../utils/constants.js'
 import { reportUnexpectedError } from '../utils/errors.js'
-import { refreshPendingSafeSignerSelectionErrors, resolvePendingTransactionOrMessage, updateConfirmTransactionView } from './windows/confirmTransaction.js'
+import { refreshPendingGnosisSafeSignerSelectionErrors, resolvePendingTransactionOrMessage, updateConfirmTransactionView } from './windows/confirmTransaction.js'
 import { resolveWatchAssetSignerReply } from './windows/watchAsset.js'
 import { modifyObject } from '../utils/typescript.js'
 import { sendSubscriptionReplyOrCallBackToPort } from './messageSending.js'
 import type { SimulationServicesOwner } from '../simulation/serviceLifecycle.js'
 import { isSignerMissing } from '../utils/signerMetadata.js'
 import { beginSignerStateConfirmation, clearSignerDerivedTabState, confirmSignerState, doesSignerStateTokenMatchIdentity, getConfirmedSignerStateToken, isCurrentWebsiteConnection, isSignerStateTokenCurrent, runSignerStateOperation, signerConnectionReplacedError, tabHasApprovedWebsiteConnection, type SignerStateToken } from './signerStateOwnership.js'
-import { getConfiguredSigningSafe, getSigningAddressSelectionTransition } from './signingAddressSelection.js'
+import { getConfiguredSigningGnosisSafe, getSigningAddressSelectionTransition } from './signingAddressSelection.js'
 import { getWalletSelectedAccount } from '../utils/activeAddressSelection.js'
 import { getActiveAddressEntryForChain } from './metadataUtils.js'
 import { notifyWebsiteLifecycle } from './websiteLifecycle.js'
-import { FORWARDED_METHODS_SETTLED_BY_BACKGROUND } from './forwardedRequestSettlement.js'
 import type { ApprovalState } from './websiteAccessPolicy.js'
 
 function getSignerCallbackToken(websiteTabConnections: WebsiteTabConnections, port: browser.runtime.Port, signerProviderGeneration: number) {
@@ -61,8 +62,7 @@ function hasSignerCallbackAccess(websiteTabConnections: WebsiteTabConnections, t
 	return approval === 'hasAccess' || tabHasApprovedWebsiteConnection(websiteTabConnections, tabId)
 }
 
-// Only the signer's accounts reply in `params` is read; the tab and signer identity come from the port.
-export async function ethAccountsReply(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, port: browser.runtime.Port, request: { readonly params?: readonly unknown[] | undefined }, approval: ApprovalState, _activeAddress: bigint | undefined) {
+export async function ethAccountsReply(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, port: browser.runtime.Port, request: ProviderMessage, approval: ApprovalState, _activeAddress: bigint | undefined) {
 	const returnValue = { type: 'result' as const, method: 'eth_accounts_reply' as const, result: '0x' as const }
 	if (!('params' in request)) return returnValue
 	if (port.sender?.tab?.id === undefined) return returnValue
@@ -109,9 +109,9 @@ export async function ethAccountsReply(simulationServicesOwner: SimulationServic
 		}))
 		if (!isSignerStateTokenCurrent(websiteTabConnections, signerStateToken)) return returnValue
 		const { ethereum, tokenPriceService } = simulationServicesOwner.getCurrent()
-		await refreshPendingSafeSignerSelectionErrors(ethereum, tokenPriceService, tabId)
+		await refreshPendingGnosisSafeSignerSelectionErrors(ethereum, tokenPriceService, tabId)
 		// Restore this wallet account's most recent EOA-or-Safe selection. This remains inside the signer-state operation so a reconnect cannot interleave with downstream address and chain mutations.
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 		const transition = await getSigningAddressSelectionTransition(settings, tabStateChange.previousState, tabStateChange.newState)
 		if (transition.shouldActivate) {
 			const changeActiveAddress = async () => {
@@ -128,8 +128,8 @@ export async function ethAccountsReply(simulationServicesOwner: SimulationServic
 			}
 			await sendPopupMessageToOpenWindows({ method: 'popup_accounts_update' })
 		}
-		const updatedSettings = transition.shouldActivate ? await getSettings() : settings
-		const displayedSigningSafe = await getConfiguredSigningSafe(updatedSettings, signerAccounts)
+		const updatedSettings = transition.shouldActivate ? await requireSettingsWithReadableNetwork() : settings
+		const displayedSigningSafe = await getConfiguredSigningGnosisSafe(updatedSettings, signerAccounts)
 		await sendPopupMessageToOpenWindows({ method: 'popup_activeSigningAddressChanged', data: {
 			tabId,
 			activeSigningAddress: displayedSigningSafe?.address ?? activeSigningAddress,
@@ -157,8 +157,8 @@ async function changeSignerChain(simulationServicesOwner: SimulationServicesOwne
 	if (!isSignerStateTokenCurrent(websiteTabConnections, signerStateToken)) return
 	const oldSignerChain = tabStateChange.previousState.signerChain
 	// update active address if we are using signers address
-	const settings = await getSettings()
-	const selectedSafe = await getConfiguredSigningSafe(settings, tabStateChange.newState.signerAccounts)
+	const settings = await requireSettingsWithReadableNetwork()
+	const selectedSafe = await getConfiguredSigningGnosisSafe(settings, tabStateChange.newState.signerAccounts)
 	if (selectedSafe !== undefined) {
 		// Safe signing is pinned to the Safe's configured Interceptor chain. A signer-wallet chain change only refreshes signer state; it must not move the dapp away from the active Safe.
 		if (oldSignerChain !== signerChain) {
@@ -249,18 +249,18 @@ export async function connectedToSigner(_simulationServicesOwner: SimulationServ
 		await setDefaultSignerName(signerName)
 		await sendPopupMessageToOpenWindows({ method: 'popup_signer_name_changed' })
 		if (hasSignerCallbackAccess(websiteTabConnections, socket.tabId, approval)) {
-			const settings = await getSettings()
+			const settings = await requireSettingsWithReadableNetwork()
 			if (!signerMissing && (!settings.simulationMode || settings.useSignersAddressAsActiveAddress)) {
 				sendSubscriptionReplyOrCallBackToPort(port, { type: 'result', method: 'request_signer_chainId', result: [] })
 			}
 		}
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 		// Restore cached address consent for ordinary EOAs as well as Safes, even without lifecycle observers.
 		if (isTopFrame && approval === 'hasAccess' && activeAddress !== undefined) {
 			const activeAddressEntry = await getActiveAddressEntryForChain(activeAddress, settings.activeRpcNetwork.chainId)
 			const connection = getWebsiteConnectionForPort(websiteTabConnections, port)
 			if (connection !== undefined) {
-				verifyAccess(websiteTabConnections, socket, false, connection.websiteOrigin, activeAddressEntry, settings)
+				await verifyAccess(websiteTabConnections, socket, false, connection.websiteOrigin, activeAddressEntry, settings)
 			}
 		}
 		// A reload clears signer accounts. Refresh approved sites independently of Safe consent; publication still checks address access.
@@ -286,8 +286,7 @@ export async function signerReply(simulationServicesOwner: SimulationServicesOwn
 	if (socket === undefined) return doNotReply
 	return await runSignerStateOperation(websiteTabConnections, socket.tabId, async () => {
 		const { ethereum, tokenPriceService } = simulationServicesOwner.getCurrent()
-		const backgroundSettlement = FORWARDED_METHODS_SETTLED_BY_BACKGROUND.get(params.forwardRequest.method)
-		if (backgroundSettlement === 'watchAssetQueue') {
+		if (params.forwardRequest.method === 'wallet_watchAsset') {
 			const context = WatchAssetSignerRequest.parse(params.forwardRequest.params)
 			if (context.uniqueRequestIdentifier.requestSocket.tabId !== socket.tabId || context.signerIdentity.tabId !== socket.tabId) return doNotReply
 			const currentSigner = getSignerCallbackToken(websiteTabConnections, port, params.signerProviderGeneration)
@@ -308,38 +307,44 @@ export async function signerReply(simulationServicesOwner: SimulationServicesOwn
 		if (!isCurrentWebsiteConnection(tabConnection, socket, port)
 			|| requestSocket.tabId !== socket.tabId
 			|| requestSocket.connectionName !== socket.connectionName) {
-			// A method the background does not settle still has the inpage signer_reply request waiting for this answer, so doNotReply would leave the page request pending forever.
-			if (backgroundSettlement === undefined) return { type: 'result' as const, method: 'signer_reply' as const, error: signerConnectionReplacedError }
-			await updatePendingTransactionOrMessage(uniqueRequestIdentifier, async (transaction) => modifyObject(transaction, { approvalStatus: { status: 'SignerError', ...signerConnectionReplacedError } }))
+			await updatePendingRequestWaitingForSigner(uniqueRequestIdentifier, async (transaction) => modifyObject(transaction, { approvalStatus: { status: 'SignerError', ...signerConnectionReplacedError } }))
 			await updateConfirmTransactionView(ethereum, tokenPriceService)
 			return doNotReply
 		}
-		if (backgroundSettlement === 'confirmationFlow') {
-			if (params.success) {
-				try {
-					await resolvePendingTransactionOrMessage(ethereum, tokenPriceService, websiteTabConnections, {
-						method: 'popup_confirmDialog',
-						data: {
-							uniqueRequestIdentifier,
-							action: 'signerIncluded',
-							signerReply: params.reply,
-						}
-					})
-				} catch(e) {
-					await reportUnexpectedError(e)
+		switch(params.forwardRequest.method) {
+			case 'personal_sign':
+			case 'eth_signTypedData':
+			case 'eth_signTypedData_v1':
+			case 'eth_signTypedData_v2':
+			case 'eth_signTypedData_v3':
+			case 'eth_signTypedData_v4':
+			case 'eth_sendRawTransaction':
+			case 'eth_sendTransaction': {
+				if (params.success) {
+					try {
+						await resolvePendingTransactionOrMessage(ethereum, tokenPriceService, websiteTabConnections, {
+							method: 'popup_confirmDialog',
+							data: {
+								uniqueRequestIdentifier,
+								action: 'signerIncluded',
+								signerReply: params.reply,
+							}
+						})
+					} catch(e) {
+						await reportUnexpectedError(e)
+					}
+					return doNotReply
 				}
-				return doNotReply
-			}
-			if (params.error.code === METAMASK_ERROR_USER_REJECTED_REQUEST) {
-				await updatePendingTransactionOrMessage(uniqueRequestIdentifier, async (transaction) => modifyObject(transaction, { approvalStatus: { status: 'WaitingForUser' } }))
+				if (params.error.code === METAMASK_ERROR_USER_REJECTED_REQUEST) {
+					await updatePendingRequestWaitingForSigner(uniqueRequestIdentifier, async (transaction) => modifyObject(transaction, { approvalStatus: { status: 'WaitingForUser' } }))
+					await updateConfirmTransactionView(ethereum, tokenPriceService)
+					return doNotReply
+				}
+				await updatePendingRequestWaitingForSigner(uniqueRequestIdentifier, async (transaction) => modifyObject(transaction, { approvalStatus: { status: 'SignerError', ...params.error } }))
 				await updateConfirmTransactionView(ethereum, tokenPriceService)
 				return doNotReply
 			}
-			await updatePendingTransactionOrMessage(uniqueRequestIdentifier, async (transaction) => modifyObject(transaction, { approvalStatus: { status: 'SignerError', ...params.error } }))
-			await updateConfirmTransactionView(ethereum, tokenPriceService)
-			return doNotReply
 		}
-		// Not settled by the background: the inpage provider waits for this answer on its signer_reply request.
 		if (params.success) return { type: 'result' as const, method: 'signer_reply' as const, result: params.reply }
 		return { type: 'result' as const, method: 'signer_reply' as const, error: params.error }
 	})

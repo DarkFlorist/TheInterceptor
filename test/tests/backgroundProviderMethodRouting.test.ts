@@ -1,16 +1,46 @@
 import * as assert from 'node:assert'
-import { describe, test } from 'bun:test'
+import { describe, spyOn, test } from 'bun:test'
+import type { WebsiteTabConnections } from '../../app/ts/types/user-interface-types.js'
 import type { SimulationStateInput } from '../../app/ts/types/visualizer-types.js'
-import { addressString, confirmedSignerOwnership, createEthereumWithGetBlockCounter, createPort, createRestoringBrowserMockInstaller, createTestSimulationServicesOwner, loadModules, noopPublishRpcConnectionStatus } from './backgroundEthAccountsTestHarness.js'
+import { addressString, confirmedSignerOwnership, createEthereumWithGetBlockCounter, createPort, createRestoringBrowserMockInstaller, createTestSimulationServicesOwner, EthereumJsonRpcRequest, loadModules, noopPublishRpcConnectionStatus } from './backgroundEthAccountsTestHarness.js'
 import { settleWithin } from '../harness/async.js'
+import { replaceGlobal, replaceProperty } from '../harness/globals.js'
+import { withSilencedConsole } from './consoleSilence.js'
 
 const installBackgroundBrowserMockForTest = createRestoringBrowserMockInstaller()
 
 type SimulationStateInputBlock = SimulationStateInput[number]
 type SignedMessageRequestParameters = SimulationStateInputBlock['signedMessages'][number]['originalRequestParameters']
 
-describe('background provider method routing', () => {
+async function captureConsoleWarnings(run: () => Promise<unknown>) {
+	const warnings: unknown[][] = []
+	const restoreWarn = replaceProperty(console, 'warn', (...args: unknown[]) => { warnings.push(args) })
+	try {
+		await run()
+	} finally {
+		restoreWarn()
+	}
+	return warnings
+}
 
+// Logged funtypes failures are nested string arrays; the logged request objects are skipped.
+const getLoggedValidationFailures = (warnings: readonly unknown[][]) => JSON.stringify(warnings.flat().filter((value) => Array.isArray(value)))
+
+function installEthSyncingRpcMock(syncingResults: readonly unknown[]) {
+	const requestedMethods: string[] = []
+	const remainingResults = [...syncingResults]
+	const restore = replaceGlobal('fetch', async (_input: RequestInfo | URL, init?: RequestInit) => {
+		if (typeof init?.body !== 'string') throw new Error('Expected a JSON-RPC request body')
+		const request: unknown = JSON.parse(init.body)
+		if (typeof request !== 'object' || request === null || !('id' in request) || !('method' in request) || typeof request.method !== 'string') throw new Error('Expected a JSON-RPC request')
+		requestedMethods.push(request.method)
+		if (request.method !== 'eth_syncing' || remainingResults.length === 0) throw new Error(`Unexpected RPC request: ${ request.method }`)
+		return Response.json({ jsonrpc: '2.0', id: request.id, result: remainingResults.shift() })
+	})
+	return { requestedMethods, restore }
+}
+
+describe('background provider method routing', () => {
 	test('uses installed services after waiting for website metadata', async () => {
 		installBackgroundBrowserMockForTest()
 		const { handleInterceptedRequest, websiteSocketToString, updateWebsiteAccess, changeSimulationMode, setUseSignersAddressAsActiveAddress } = await loadModules()
@@ -28,14 +58,14 @@ describe('background provider method routing', () => {
 		let originalReads = 0
 		let installedReads = 0
 		const original = createEthereumWithGetBlockCounter({ count: 0 }, { getChainId: () => { originalReads++; return 1n } })
-		const installed = createEthereumWithGetBlockCounter({ count: 0 }, { getChainId: () => { installedReads++; return 2n } })
+		const installed = createEthereumWithGetBlockCounter({ count: 0 }, { rpcNetwork: { ...original.ethereum.getRpcEntry(), httpsRpc: 'https://installed.example' }, getChainId: () => { installedReads++; return 2n } })
 		const owner = createTestSimulationServicesOwner(original, () => installed)
 		const metadata = Promise.withResolvers<typeof website>()
 		const pending = handleInterceptedRequest(port, websiteOrigin, metadata.promise, owner, socket, {
 			interceptorRequest: true, usingInterceptorWithoutSigner: true,
 			uniqueRequestIdentifier: { requestId: 991, requestSocket: socket }, method: 'eth_chainId', params: [],
 		}, connections, noopPublishRpcConnectionStatus)
-		owner.reset(installed.ethereum.getRpcEntry())
+		await owner.update(async ({ ensureNetwork }) => ensureNetwork(installed.ethereum.getRpcEntry()))
 		metadata.resolve(website)
 		await pending
 		assert.equal(originalReads, 0)
@@ -108,13 +138,12 @@ describe('background provider method routing', () => {
 			requestId: 3,
 			type: 'forwardToSigner',
 			replyWithSignersReply: true,
-			signerReplyMode: 'request',
 			method: 'wallet_getCapabilities',
 			params: [accountString, ['0x2105']],
 		})
 	})
 
-	test('answers Sealwort Safe code and storage inspection without forwarding storage to the signer', async () => {
+	test('answers Sealwort Gnosis Safe code and storage inspection without forwarding storage to the signer', async () => {
 		installBackgroundBrowserMockForTest()
 		const {
 			handleInterceptedRequest,
@@ -133,7 +162,7 @@ describe('background provider method routing', () => {
 		await setUseSignersAddressAsActiveAddress(false)
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Treasury Safe',
+			name: 'Treasury Gnosis Safe',
 			address: safeAddress,
 			chainId: 1n,
 			entrySource: 'User',
@@ -198,7 +227,11 @@ describe('background provider method routing', () => {
 		})
 	})
 
-	test('asks the inpage bridge to settle forwarded EOA storage reads from the signer reply', async () => {
+	const chainToAdd = { chainId: '0x89', chainName: 'Polygon', nativeCurrency: { name: 'POL', symbol: 'POL', decimals: 18 }, rpcUrls: ['https://polygon.example.test'] }
+	for (const { method, params, forwardedParams } of [
+		{ method: 'eth_getStorageAt', params: ['0xE592427A0AEce92De3Edee1F18E0157C05861564', '0x0', 'latest'], forwardedParams: ['0xe592427a0aece92de3edee1f18e0157c05861564', '0x0', 'latest'] },
+		{ method: 'wallet_addEthereumChain', params: [chainToAdd], forwardedParams: [chainToAdd] },
+	]) test(`asks the inpage bridge to settle a forwarded EOA ${ method } request from the signer reply`, async () => {
 		installBackgroundBrowserMockForTest()
 		const { handleInterceptedRequest, websiteSocketToString, updateWebsiteAccess, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateTabState } = await loadModules()
 		const websiteOrigin = 'https://example.test'
@@ -221,8 +254,8 @@ describe('background provider method routing', () => {
 			interceptorRequest: true,
 			usingInterceptorWithoutSigner: false,
 			uniqueRequestIdentifier: { requestId: 1, requestSocket: socket },
-			method: 'eth_getStorageAt',
-			params: ['0xE592427A0AEce92De3Edee1F18E0157C05861564', '0x0', 'latest'],
+			method,
+			params,
 		}, websiteTabConnections, noopPublishRpcConnectionStatus)
 
 		assert.deepEqual(messages.at(-1), {
@@ -230,45 +263,9 @@ describe('background provider method routing', () => {
 			requestId: 1,
 			type: 'forwardToSigner',
 			replyWithSignersReply: true,
-			signerReplyMode: 'request',
-			method: 'eth_getStorageAt',
-			params: ['0xe592427a0aece92de3edee1f18e0157c05861564', '0x0', 'latest'],
+			method,
+			params: forwardedParams,
 		})
-	})
-
-	test('answers a forwarded wallet_addEthereumChain signer reply from a replaced port with the replaced-connection error', async () => {
-		installBackgroundBrowserMockForTest()
-		const { signerConnectionReplacedError, websiteSocketToString } = await loadModules()
-		const { signerReply } = await import('../../app/ts/background/providerMessageHandlers.js')
-		const socket = { tabId: 1, connectionName: 0n }
-		const { port: currentPort } = createPort(socket.tabId)
-		const { port: replacedPort } = createPort(socket.tabId)
-		const websiteTabConnections = new Map([[socket.tabId, { ...confirmedSignerOwnership(socket), connections: {
-			[websiteSocketToString(socket)]: { port: currentPort, socket, websiteOrigin: 'https://example.test', approved: true, wantsToConnect: true },
-		} }]])
-		const { simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
-		const sendSignerReplyFrom = async (port: browser.runtime.Port) => await signerReply(simulationServicesOwner, websiteTabConnections, port, {
-			method: 'signer_reply',
-			params: [{
-				success: true,
-				signerProviderGeneration: 1,
-				forwardRequest: {
-					type: 'forwardToSigner',
-					method: 'wallet_addEthereumChain',
-					params: [{ chainId: '0x89', chainName: 'Polygon', nativeCurrency: { name: 'POL', symbol: 'POL', decimals: 18 }, rpcUrls: ['https://polygon.example.test'] }],
-					requestId: 4,
-				},
-				reply: null,
-			}],
-			interceptorRequest: true,
-			interceptorInternalRequest: true,
-			usingInterceptorWithoutSigner: false,
-			uniqueRequestIdentifier: { requestId: 5, requestSocket: socket },
-		}, 'hasAccess', undefined)
-
-		// The background does not settle wallet_addEthereumChain itself, so the inpage signer_reply request waits for this answer even when the reply arrives over a replaced port.
-		assert.deepEqual(await sendSignerReplyFrom(replacedPort), { type: 'result', method: 'signer_reply', error: signerConnectionReplacedError })
-		assert.deepEqual(await sendSignerReplyFrom(currentPort), { type: 'result', method: 'signer_reply', result: null })
 	})
 
 	test('preserves transaction-free overlays without running transaction preparation', async () => {
@@ -347,7 +344,7 @@ describe('background provider method routing', () => {
 		})
 	})
 
-	test('returns wallet_watchAsset parse errors before the Safe signing-mode fallback', async () => {
+	test('returns method-specific parse errors before the Gnosis Safe signing-mode fallback and the Gnosis Safe policy before invalid params errors', async () => {
 		installBackgroundBrowserMockForTest()
 		const {
 			handleInterceptedRequest,
@@ -366,7 +363,7 @@ describe('background provider method routing', () => {
 		await setUseSignersAddressAsActiveAddress(false)
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Treasury Safe',
+			name: 'Treasury Gnosis Safe',
 			address: safeAddress,
 			chainId: 1n,
 			entrySource: 'User',
@@ -404,6 +401,127 @@ describe('background provider method routing', () => {
 			type: 'result',
 			method: 'wallet_watchAsset',
 			error: { code: -32602, message: 'Invalid wallet_watchAsset parameters.' },
+		})
+
+		// Malformed supported methods, including Safe message signing and transaction methods, get the Safe signing-mode policy reply exactly like unsupported methods, so a page cannot tell them apart.
+		for (const [requestId, method, params] of [
+			[3, 'eth_getBalance', ['0x1111111111111111111111111111111111111111']],
+			[4, 'personal_sign', ['0xdeadbeef', '0x1234']],
+			[5, 'eth_sendTransaction', [{ from: '0x1111111111111111111111111111111111111111', to: '0x1234' }]],
+			[6, 'eth_unsupportedMethod', ['0x1']],
+		] as const) {
+			await withSilencedConsole(async () => await handleInterceptedRequest(port, websiteOrigin, website, simulationServicesOwner, socket, {
+				interceptorRequest: true,
+				usingInterceptorWithoutSigner: false,
+				uniqueRequestIdentifier: { requestId, requestSocket: socket },
+				method,
+				params: [...params],
+			}, websiteTabConnections, noopPublishRpcConnectionStatus))
+
+			const safePolicyReply = messages.at(-1)
+			assert.equal(safePolicyReply?.requestId, requestId, method)
+			assert.equal(safePolicyReply?.method, method)
+			assert.deepEqual(safePolicyReply?.error, { code: 4200, message: 'This RPC method is not supported while a Gnosis Safe is the active signing account.' }, method)
+		}
+		assert.equal(messages.some((message) => message.type === 'forwardToSigner'), false)
+	})
+
+	test('returns readable invalid params errors for malformed supported methods', async () => {
+		installBackgroundBrowserMockForTest()
+		const { defaultActiveAddresses, handleInterceptedRequest, websiteSocketToString, updateWebsiteAccess, changeSimulationMode, setUseSignersAddressAsActiveAddress } = await loadModules()
+		const websiteOrigin = 'https://example.test'
+		const website = { websiteOrigin, icon: undefined, title: undefined }
+		await changeSimulationMode({ simulationMode: true, activeSimulationAddress: defaultActiveAddresses[0]?.address, activeSigningAddress: undefined })
+		await setUseSignersAddressAsActiveAddress(false)
+		await updateWebsiteAccess(() => [{ website, access: true, addressAccess: undefined }])
+
+		const socket = { tabId: 1, connectionName: 0n }
+		const { port, messages } = createPort(socket.tabId)
+		const connectionKey = websiteSocketToString(socket)
+		const websiteTabConnections = new Map([[socket.tabId, { ...confirmedSignerOwnership(socket), connections: {
+			[connectionKey]: { port, socket, websiteOrigin, approved: true, wantsToConnect: true },
+		} }]])
+		const { simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
+		const address = '0x1111111111111111111111111111111111111111'
+
+		const requestUnionParse = spyOn(EthereumJsonRpcRequest, 'safeParse')
+		try {
+			for (const [requestId, method, params, message] of [
+				[1, 'eth_getBalance', [address, 'latest', '0x1'], 'Invalid eth_getBalance parameters.'],
+				[2, 'eth_sendTransaction', [{ from: address, to: '0x1234', value: '0x1' }], 'Invalid eth_sendTransaction parameters.'],
+				[3, 'eth_getBlockByNumber', ['newest', false], 'Invalid eth_getBlockByNumber parameters.'],
+				[4, 'eth_subscribe', ['newBlocks'], 'Invalid eth_subscribe parameters.'],
+			] as const) {
+				const warnings = await captureConsoleWarnings(async () => await handleInterceptedRequest(port, websiteOrigin, website, simulationServicesOwner, socket, {
+					interceptorRequest: true,
+					usingInterceptorWithoutSigner: false,
+					uniqueRequestIdentifier: { requestId, requestSocket: socket },
+					method,
+					params: [...params],
+				}, websiteTabConnections, noopPublishRpcConnectionStatus))
+
+				assert.deepEqual(messages.at(-1), {
+					interceptorApproved: true,
+					requestId,
+					bridgeRequestSettled: true,
+					type: 'result',
+					method,
+					error: { code: -32602, message },
+				})
+				// Only the failure of the requested method's codec is logged, never the failure of the whole request union.
+				const loggedFailures = getLoggedValidationFailures(warnings)
+				assert.ok(loggedFailures.includes(method), method)
+				assert.equal(loggedFailures.includes('eth_getTransactionReceipt'), false, method)
+			}
+			assert.equal(requestUnionParse.mock.calls.length, 0)
+		} finally {
+			requestUnionParse.mockRestore()
+		}
+	})
+
+	test('keeps unsupported method parse failures unchanged', async () => {
+		installBackgroundBrowserMockForTest()
+		const { handleInterceptedRequest, websiteSocketToString, updateWebsiteAccess, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateTabState } = await loadModules()
+		const websiteOrigin = 'https://example.test'
+		const website = { websiteOrigin, icon: undefined, title: undefined }
+		const account = 0x1111111111111111111111111111111111111111n
+		await changeSimulationMode({ simulationMode: true, activeSimulationAddress: account, activeSigningAddress: undefined })
+		await setUseSignersAddressAsActiveAddress(false)
+		await updateWebsiteAccess(() => [{ website, access: true, addressAccess: [{ address: account, access: true }] }])
+
+		const socket = { tabId: 1, connectionName: 0n }
+		const { port, messages } = createPort(socket.tabId)
+		const connectionKey = websiteSocketToString(socket)
+		const websiteTabConnections = new Map([[socket.tabId, { ...confirmedSignerOwnership(socket), connections: {
+			[connectionKey]: { port, socket, websiteOrigin, approved: true, wantsToConnect: true },
+		} }]])
+		const { simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
+		const unsupportedRequest = (requestId: number) => ({
+			interceptorRequest: true,
+			usingInterceptorWithoutSigner: false,
+			uniqueRequestIdentifier: { requestId, requestSocket: socket },
+			method: 'eth_unsupportedMethod',
+			params: ['0x1'],
+		})
+
+		const warnings = await captureConsoleWarnings(async () => await handleInterceptedRequest(port, websiteOrigin, website, simulationServicesOwner, socket, unsupportedRequest(1), websiteTabConnections, noopPublishRpcConnectionStatus))
+		assert.ok(getLoggedValidationFailures(warnings).includes('eth_getTransactionReceipt'))
+		const simulationModeReply = messages.at(-1)
+		assert.equal(simulationModeReply?.requestId, 1)
+		assert.equal(simulationModeReply?.error?.code, -32700)
+		assert.ok(simulationModeReply?.error?.message.startsWith('Failed to parse RPC request: '))
+
+		await changeSimulationMode({ simulationMode: false, activeSimulationAddress: account, activeSigningAddress: account })
+		await setUseSignersAddressAsActiveAddress(true)
+		await updateTabState(socket.tabId, (previousState) => ({ ...previousState, signerAccounts: [account], activeSigningAddress: account }))
+		await withSilencedConsole(async () => await handleInterceptedRequest(port, websiteOrigin, website, simulationServicesOwner, socket, unsupportedRequest(2), websiteTabConnections, noopPublishRpcConnectionStatus))
+		assert.deepEqual(messages.at(-1), {
+			interceptorApproved: true,
+			requestId: 2,
+			type: 'forwardToSigner',
+			replyWithSignersReply: true,
+			method: 'eth_unsupportedMethod',
+			params: ['0x1'],
 		})
 	})
 
@@ -472,7 +590,7 @@ describe('background provider method routing', () => {
 			usingInterceptorWithoutSigner: false,
 			uniqueRequestIdentifier: { requestId: 9, requestSocket: socket },
 			method: 'eth_accounts_reply',
-params: [{ signerProviderGeneration: 1, type: 'success', accounts: ['0x3333333333333333333333333333333333333333'], requestAccounts: false }],
+	params: [{ signerProviderGeneration: 1, type: 'success', accounts: ['0x3333333333333333333333333333333333333333'], requestAccounts: false }],
 		}, websiteTabConnections, noopPublishRpcConnectionStatus)
 
 		const reply = messages.at(-1)
@@ -596,7 +714,7 @@ params: [{ signerProviderGeneration: 1, type: 'success', accounts: ['0x333333333
 		await setUseSignersAddressAsActiveAddress(false)
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Treasury Safe',
+			name: 'Treasury Gnosis Safe',
 			address: safeAddress,
 			chainId: 1n,
 			entrySource: 'User',
@@ -715,4 +833,142 @@ params: [{ signerProviderGeneration: 1, type: 'success', accounts: ['0x333333333
 			invoker: websiteOrigin,
 		}])
 	})
+
+	test('answers eth_syncing from the Interceptor RPC node in simulation and signing modes', async () => {
+		installBackgroundBrowserMockForTest()
+		const { handleInterceptedRequest, websiteSocketToString, updateWebsiteAccess, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateTabState } = await loadModules()
+		const websiteOrigin = 'https://example.test'
+		const website = { websiteOrigin, icon: undefined, title: undefined }
+		const account = 0x1111111111111111111111111111111111111111n
+		await changeSimulationMode({ simulationMode: true, activeSimulationAddress: account, activeSigningAddress: undefined })
+		await setUseSignersAddressAsActiveAddress(false)
+		await updateWebsiteAccess(() => [{ website, access: true, addressAccess: [{ address: account, access: true }] }])
+
+		const socket = { tabId: 1, connectionName: 0n }
+		const { port, messages } = createPort(socket.tabId)
+		const connectionKey = websiteSocketToString(socket)
+		const websiteTabConnections = new Map([[socket.tabId, { ...confirmedSignerOwnership(socket), connections: {
+			[connectionKey]: { port, socket, websiteOrigin, approved: true, wantsToConnect: true },
+		} }]])
+		const { simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
+		const syncingProgress = { startingBlock: '0x0', currentBlock: '0x80d5a9', highestBlock: '0x80d5b0', knownStates: '0x2a', pulledStates: '0x29' }
+		const rpcMock = installEthSyncingRpcMock([false, syncingProgress, syncingProgress])
+		const requestEthSyncing = async (requestId: number) => await handleInterceptedRequest(port, websiteOrigin, website, simulationServicesOwner, socket, {
+			interceptorRequest: true,
+			usingInterceptorWithoutSigner: false,
+			uniqueRequestIdentifier: { requestId, requestSocket: socket },
+			method: 'eth_syncing',
+			params: [],
+		}, websiteTabConnections, noopPublishRpcConnectionStatus)
+
+		try {
+			await requestEthSyncing(1)
+			await requestEthSyncing(2)
+			await changeSimulationMode({ simulationMode: false, activeSimulationAddress: account, activeSigningAddress: account })
+			await setUseSignersAddressAsActiveAddress(true)
+			await updateTabState(socket.tabId, (previousState) => ({ ...previousState, signerAccounts: [account], activeSigningAddress: account }))
+			await requestEthSyncing(3)
+		} finally {
+			rpcMock.restore()
+		}
+
+		const ethSyncingReply = (requestId: number, result: unknown) => ({ interceptorApproved: true, requestId, bridgeRequestSettled: true, type: 'result', method: 'eth_syncing', result })
+		assert.deepEqual(messages.find((message) => message.requestId === 1), ethSyncingReply(1, false))
+		assert.deepEqual(messages.find((message) => message.requestId === 2), ethSyncingReply(2, syncingProgress))
+		assert.deepEqual(messages.find((message) => message.requestId === 3), ethSyncingReply(3, syncingProgress))
+		assert.deepEqual(rpcMock.requestedMethods, ['eth_syncing', 'eth_syncing', 'eth_syncing'])
+	})
+
+	test('forwards eth_syncing to the signer on networks without an Interceptor RPC', async () => {
+		installBackgroundBrowserMockForTest()
+		const { handleInterceptedRequest, websiteSocketToString, updateWebsiteAccess, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateTabState } = await loadModules()
+		const websiteOrigin = 'https://example.test'
+		const website = { websiteOrigin, icon: undefined, title: undefined }
+		const account = 0x1111111111111111111111111111111111111111n
+		await changeSimulationMode({
+			simulationMode: false,
+			rpcNetwork: {
+				name: 'Signer only',
+				chainId: 1n,
+				httpsRpc: undefined,
+				currencyName: 'Ether?',
+				currencyTicker: 'ETH?',
+				primary: false,
+				minimized: true,
+			},
+			activeSimulationAddress: account,
+			activeSigningAddress: account,
+		})
+		await setUseSignersAddressAsActiveAddress(true)
+		await updateWebsiteAccess(() => [{ website, access: true, addressAccess: [{ address: account, access: true }] }])
+
+		const socket = { tabId: 1, connectionName: 0n }
+		await updateTabState(socket.tabId, (previousState) => ({ ...previousState, signerAccounts: [account], activeSigningAddress: account }))
+		const { port, messages } = createPort(socket.tabId)
+		const connectionKey = websiteSocketToString(socket)
+		const websiteTabConnections = new Map([[socket.tabId, { ...confirmedSignerOwnership(socket), connections: {
+			[connectionKey]: { port, socket, websiteOrigin, approved: true, wantsToConnect: true },
+		} }]])
+		const { simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
+		const rpcMock = installEthSyncingRpcMock([])
+
+		try {
+			await handleInterceptedRequest(port, websiteOrigin, website, simulationServicesOwner, socket, {
+				interceptorRequest: true,
+				usingInterceptorWithoutSigner: false,
+				uniqueRequestIdentifier: { requestId: 1, requestSocket: socket },
+				method: 'eth_syncing',
+				params: [],
+			}, websiteTabConnections, noopPublishRpcConnectionStatus)
+		} finally {
+			rpcMock.restore()
+		}
+
+		assert.deepEqual(messages.at(-1), {
+			interceptorApproved: true,
+			requestId: 1,
+			type: 'forwardToSigner',
+			replyWithSignersReply: true,
+			method: 'eth_syncing',
+			params: [],
+		})
+		assert.deepEqual(rpcMock.requestedMethods, [])
+	})
+
+	test('settles a provider request during unreadable RPC settings and accepts later requests on the same port', async () => await withSilencedConsole(async () => {
+		installBackgroundBrowserMockForTest()
+		const { requireSettingsWithReadableNetwork, handleInterceptedRequest, websiteSocketToString } = await loadModules()
+		const { RPC_CONFIGURATION_UNAVAILABLE_MESSAGE } = await import('../../app/ts/utils/rpcConfigurationError.js')
+		const { METAMASK_ERROR_PROVIDER_DISCONNECTED } = await import('../../app/ts/utils/constants.js')
+		await requireSettingsWithReadableNetwork()
+		const stored = await browser.storage.local.get('activeRpcNetwork')
+		await browser.storage.local.set({ activeRpcNetwork: 'corrupt' })
+
+		const socket = { tabId: 1, connectionName: 0n }
+		const { port, messages } = createPort(socket.tabId)
+		const websiteOrigin = 'https://rpc-unavailable.test'
+		const website = { websiteOrigin, icon: undefined, title: undefined }
+		const connections: WebsiteTabConnections = new Map([[socket.tabId, { connections: {
+			[websiteSocketToString(socket)]: { port, socket, websiteOrigin, approved: false, wantsToConnect: false },
+		} }]])
+		const { simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
+		const requestChainId = async (requestId: number) => await handleInterceptedRequest(port, websiteOrigin, website, simulationServicesOwner, socket, {
+			interceptorRequest: true,
+			usingInterceptorWithoutSigner: false,
+			uniqueRequestIdentifier: { requestId, requestSocket: socket },
+			method: 'eth_chainId',
+			params: [],
+		}, connections, noopPublishRpcConnectionStatus)
+
+		await requestChainId(1)
+		assert.equal(messages[0]?.requestId, 1)
+		assert.equal(messages[0]?.bridgeRequestSettled, true)
+		assert.deepEqual(messages[0]?.error, { code: METAMASK_ERROR_PROVIDER_DISCONNECTED, message: RPC_CONFIGURATION_UNAVAILABLE_MESSAGE })
+
+		await browser.storage.local.set(stored)
+		await requestChainId(2)
+		assert.equal(messages[1]?.requestId, 2)
+		assert.equal(messages[1]?.bridgeRequestSettled, true)
+		assert.equal(messages[1]?.result, '0x1')
+	}))
 })

@@ -6,12 +6,12 @@ import { addressString, confirmedSignerOwnership, createEthereumWithGetBlockCoun
 const installBackgroundBrowserMockForTest = createRestoringBrowserMockInstaller()
 
 describe('background signer account replies and account exposure', () => {
-	test('falls back to the wallet account when a stored signing Safe is no longer owned', async () => {
+	test('falls back to the wallet account when a stored signing Gnosis Safe is no longer owned', async () => {
 		installBackgroundBrowserMockForTest()
 		const {
 			changeSimulationMode,
 			getActiveAddress,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			handleInterceptedRequest,
 			updateTabState,
 			updateUserAddressBookEntries,
@@ -27,7 +27,7 @@ describe('background signer account replies and account exposure', () => {
 		await changeSimulationMode({ simulationMode: false, activeSigningAddress: signerAddress, activeSigningSafeAddress: safeAddress })
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'No longer owned Safe',
+			name: 'No longer owned Gnosis Safe',
 			address: safeAddress,
 			chainId: 1n,
 			entrySource: 'User',
@@ -42,7 +42,7 @@ describe('background signer account replies and account exposure', () => {
 			signerChain: 1n,
 		}))
 
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 		const activeAddress = await getActiveAddress(settings, socket.tabId)
 		assert.equal(activeAddress?.address, signerAddress)
 		assert.notEqual(activeAddress?.type, 'safe')

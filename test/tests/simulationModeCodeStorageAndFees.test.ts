@@ -8,6 +8,7 @@ import { EthereumJsonRpcRequest } from '../../app/ts/types/JsonRpc-types.js'
 import { RPCReply } from '../../app/ts/types/interceptor-messages.js'
 import { toResolvedSimulationInput, toResolvedSimulationState } from '../../app/ts/types/visualizer-types.js'
 import { decodeFunctionDataStrict } from '../../app/ts/utils/abiRuntime.js'
+import { JsonRpcResponseError } from '../../app/ts/utils/errors.js'
 import { STORAGE_READER_ABI, STORAGE_READER_PRECOMPILE_RELOCATION_ADDRESS } from '../../app/ts/simulation/storageReader.js'
 import { getStorageReaderByteCode } from '../../app/ts/utils/ethereumByteCodes.js'
 import { createSimulationModeTestContext, blockNumber, createSimulationStateInput, createTwoBlockSimulationStateInput, SHA256_PRECOMPILE_ADDRESS, testBytes32 } from './simulationModeEthereumClientServiceTestHelpers.js'
@@ -17,7 +18,6 @@ beforeEach(reset)
 
 describe('SimulationModeEthereumClientService', () => {
 	test('getSimulatedCodeFromInput installs the helper override and omits gas', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
 		const simulatedCode = await getSimulatedCodeFromInput(ethereum, undefined, toResolvedSimulationInput(createSimulationStateInput()), 0x1234n)
 		assert.equal(simulatedCode.statusCode, 'success')
 		if (simulatedCode.statusCode !== 'success') throw new Error('simulated code unexpectedly failed')
@@ -26,30 +26,41 @@ describe('SimulationModeEthereumClientService', () => {
 		assert.equal(requestHandler.ethSimulateV1Calls.at(-1)?.hasGetCodeOverride, true)
 	})
 
+	test('both code views return failure for context RPC errors and propagate unexpected preparation errors', async () => {
+		const input = createSimulationStateInput()
+		const state = await createSimulationState(ethereum, undefined, input)
+		for (const read of [async () => await getSimulatedCode(ethereum, undefined, toResolvedSimulationState(state), 0x1234n), async () => await getSimulatedCodeFromInput(ethereum, undefined, toResolvedSimulationInput(input), 0x1234n)]) {
+			requestHandler.blockReadError = new JsonRpcResponseError({ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'Block fetch failed' } })
+			assert.deepEqual(await read(), { statusCode: 'failure' })
+			requestHandler.blockReadError = new Error('Unexpected preparation failure')
+			await assert.rejects(read, requestHandler.blockReadError)
+		}
+	})
+
+	test('code views do not query sender nonces recursively', async () => {
+		const input = createSimulationStateInput()
+		const state = await createSimulationState(ethereum, undefined, input)
+		if (!state.success) throw new Error('Simulation failed')
+		const reads = requestHandler.transactionCountReads
+		await getSimulatedCodeFromInput(ethereum, undefined, toResolvedSimulationInput(input), 0x1234n)
+		await getSimulatedCode(ethereum, undefined, toResolvedSimulationState(state), 0x1234n)
+		assert.equal(requestHandler.transactionCountReads, reads)
+	})
+
 	test('getSimulatedCodeFromInput propagates malformed code lookup output', async () => {
 		requestHandler.malformedGetCodeReturn = true
-		try {
-			await assert.rejects(async () => await getSimulatedCodeFromInput(ethereum, undefined, toResolvedSimulationInput(createSimulationStateInput()), 0x1234n), isAbiDataDecodeError)
-		} finally {
-			requestHandler.malformedGetCodeReturn = false
-		}
+		await assert.rejects(async () => await getSimulatedCodeFromInput(ethereum, undefined, toResolvedSimulationInput(createSimulationStateInput()), 0x1234n), isAbiDataDecodeError)
 	})
 
 	test('getSimulatedCode installs the helper override and propagates malformed output', async () => {
 		const simulationState = await createSimulationState(ethereum, undefined, createSimulationStateInput())
 		if (simulationState.success === false) throw new Error('simulation unexpectedly failed')
 		requestHandler.malformedGetCodeReturn = true
-		try {
-			await assert.rejects(async () => await getSimulatedCode(ethereum, undefined, toResolvedSimulationState(simulationState), 0x1234n), isAbiDataDecodeError)
-			assert.equal(requestHandler.ethSimulateV1Calls.at(-1)?.hasGetCodeOverride, true)
-		} finally {
-			requestHandler.malformedGetCodeReturn = false
-		}
+		await assert.rejects(async () => await getSimulatedCode(ethereum, undefined, toResolvedSimulationState(simulationState), 0x1234n), isAbiDataDecodeError)
+		assert.equal(requestHandler.ethSimulateV1Calls.at(-1)?.hasGetCodeOverride, true)
 	})
 
 	test('getSimulatedStorageAtFromInput reads storage after the simulated state overlay', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
-		requestHandler.ethSimulateV1Requests.length = 0
 		const address = 0x1234n
 		const slot = 0x42n
 		const expectedStorageValue = 0x1234n
@@ -90,7 +101,6 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 	test('getSimulatedStorageAtFromInput relocates a precompile before reading its simulated storage', async () => {
-		requestHandler.ethSimulateV1Requests.length = 0
 		const slot = 0x42n
 		const expectedStorageValue = 0x5678n
 		const [simulationBlock] = createSimulationStateInput()
@@ -120,7 +130,6 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 	test('getSimulatedStorageAtFromInput selects the requested simulated block prefix', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
 		const address = 0x1234n
 		const slot = 0x42n
 		const firstBlockStorageValue = 0x1111n
@@ -149,8 +158,6 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 	test('getSimulatedStorageAtFromInput queries the node for a pre-simulation block', async () => {
-		requestHandler.ethGetStorageAtCalls.length = 0
-		requestHandler.ethSimulateV1Calls.length = 0
 		const address = 0x1234n
 		const slot = 0x42n
 		const storage = await getSimulatedStorageAtFromInput(
@@ -172,16 +179,12 @@ describe('SimulationModeEthereumClientService', () => {
 
 	test('Ethereum client storage replies round-trip the accepted empty 0x response', async () => {
 		requestHandler.storageResponse = '0x'
-		try {
-			const storage = await ethereum.getStorageAt(0x1234n, 0x42n, 'latest', undefined)
-			assert.equal(storage, 0n)
-			const reply: RPCReply = { type: 'result', method: 'eth_getStorageAt', result: storage }
-			const serializedReply = serialize<RPCReply, typeof RPCReply>(RPCReply, reply)
-			assert.deepEqual(serializedReply, { type: 'result', method: 'eth_getStorageAt', result: testBytes32('0') })
-			assert.deepEqual(RPCReply.parse(serializedReply), reply)
-		} finally {
-			requestHandler.storageResponse = testBytes32('beef')
-		}
+		const storage = await ethereum.getStorageAt(0x1234n, 0x42n, 'latest', undefined)
+		assert.equal(storage, 0n)
+		const reply: RPCReply = { type: 'result', method: 'eth_getStorageAt', result: storage }
+		const serializedReply = serialize<RPCReply, typeof RPCReply>(RPCReply, reply)
+		assert.deepEqual(serializedReply, { type: 'result', method: 'eth_getStorageAt', result: testBytes32('0') })
+		assert.deepEqual(RPCReply.parse(serializedReply), reply)
 	})
 
 	test('Ethereum client validates eth_maxPriorityFeePerGas responses and rejects malformed quantities', async () => {
@@ -193,10 +196,37 @@ describe('SimulationModeEthereumClientService', () => {
 		assert.deepEqual(serializedReply, { type: 'result', method: 'eth_maxPriorityFeePerGas', result: '0x3b9aca00' })
 		assert.deepEqual(RPCReply.parse(serializedReply), reply)
 		requestHandler.maxPriorityFeePerGasResponse = '1'
-		try {
-			await assert.rejects(async () => await ethereum.getMaxPriorityFeePerGas(undefined))
-		} finally {
-			requestHandler.maxPriorityFeePerGasResponse = '0x3b9aca00'
+		await assert.rejects(async () => await ethereum.getMaxPriorityFeePerGas(undefined))
+	})
+
+	test('Ethereum client reads eth_syncing from the RPC node without the block cache and keeps client-specific progress fields', async () => {
+		assert.equal(EthereumJsonRpcRequest.parse({ method: 'eth_syncing', params: [] }).method, 'eth_syncing')
+		requestHandler.ethSyncingBypassCacheArguments.splice(0)
+		const syncingProgress = {
+			startingBlock: '0x0',
+			currentBlock: '0x80d5a9',
+			highestBlock: '0x80d5b0',
+			knownStates: '0x2a',
+			pulledStates: '0x29',
+			stages: [{ stage_name: 'Headers', block_number: '0x80d5b0' }],
+		}
+		const syncedStatus = await ethereum.getSyncingStatus(undefined)
+		assert.equal(syncedStatus, false)
+		const syncedReply: RPCReply = { type: 'result', method: 'eth_syncing', result: syncedStatus }
+		assert.deepEqual(serialize(RPCReply, syncedReply), { type: 'result', method: 'eth_syncing', result: false })
+
+		requestHandler.syncingResponse = syncingProgress
+		const syncingStatus = await ethereum.getSyncingStatus(undefined)
+		assert.deepEqual(syncingStatus, { ...syncingProgress, startingBlock: 0n, currentBlock: 0x80d5a9n, highestBlock: 0x80d5b0n })
+		const syncingReply: RPCReply = { type: 'result', method: 'eth_syncing', result: syncingStatus }
+		const serializedReply = serialize(RPCReply, syncingReply)
+		assert.deepEqual(serializedReply, { type: 'result', method: 'eth_syncing', result: syncingProgress })
+		assert.deepEqual(RPCReply.parse(serializedReply), syncingReply)
+		assert.deepEqual(requestHandler.ethSyncingBypassCacheArguments, [true, true])
+
+		for (const malformedResponse of [true, null, { ...syncingProgress, currentBlock: '80d5a9' }, { startingBlock: '0x0', currentBlock: '0x80d5a9' }]) {
+			requestHandler.syncingResponse = malformedResponse
+			await assert.rejects(async () => await ethereum.getSyncingStatus(undefined))
 		}
 	})
 
@@ -210,7 +240,6 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 	test('getSimulatedFeeHistory returns the requested block range from the node', async () => {
-		requestHandler.ethFeeHistoryCalls.length = 0
 		const feeHistory = await getSimulatedFeeHistory(ethereum, undefined, {
 			method: 'eth_feeHistory',
 			params: [5n, 'latest', [25, 75]],

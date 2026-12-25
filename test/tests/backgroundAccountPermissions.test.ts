@@ -1,4 +1,4 @@
-// These tests guard current access-control behaviour and all stay; they call the website-access reconciliation API that the background access rework replaces, so that change moves each of them unchanged into background*.test.ts before deleting this file.
+// These tests guard current access-control behaviour and all stay; they call the website-access reconciliation and access-dialog APIs that the background access rework replaces, so that change moves each of them unchanged into background*.test.ts before deleting this file.
 import { notifyWebsiteLifecycle } from '../../app/ts/background/websiteLifecycle.js'
 import type { WebsiteTabConnections } from '../../app/ts/types/user-interface-types.js'
 import * as assert from 'assert'
@@ -7,31 +7,30 @@ import { addressString, confirmedSignerOwnership, createDeferredValue, createEth
 
 const lifecycle = (connections: WebsiteTabConnections) => connections.lifecycle
 
-async function refreshSafeAppsPorts(connections: WebsiteTabConnections) {
+async function refreshGnosisSafeAppsPorts(connections: WebsiteTabConnections) {
 	notifyWebsiteLifecycle(lifecycle(connections)?.accessReconciled)
 	await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
 describe('background eth_accounts', () => {
-
 	test('optional lifecycle observers do not block or fail strict access reconciliation', async () => {
 		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
-		const { updateWebsiteApprovalAccesses, getSettings } = await loadModules()
+		const { updateWebsiteApprovalAccesses, requireSettingsWithReadableNetwork } = await loadModules()
 		const connections = Object.assign(new Map(), { lifecycle: { accessReconciled: () => { throw new Error('Observer failed') } } })
-		assert.equal(typeof await updateWebsiteApprovalAccesses(undefined, connections, await getSettings(), false, true), 'number')
+		assert.equal(typeof await updateWebsiteApprovalAccesses(undefined, connections, await requireSettingsWithReadableNetwork(), false), 'number')
 		await new Promise((resolve) => setTimeout(resolve, 0))
 		assert.equal(runtimeMessages.some((message) => typeof message === 'object' && message !== null && 'method' in message && message.method === 'popup_UnexpectedErrorOccured'), true)
 	})
 
 	test('async lifecycle callback rejection is reported without delaying access reconciliation', async () => {
 		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
-		const { updateWebsiteApprovalAccesses, getSettings } = await loadModules()
+		const { updateWebsiteApprovalAccesses, requireSettingsWithReadableNetwork } = await loadModules()
 		const releaseCallback = createDeferredValue<undefined>()
 		const connections = Object.assign(new Map(), { lifecycle: { accessReconciled: async () => {
 			await releaseCallback.promise
 			throw new Error('Async observer failed')
 		} } })
-		assert.equal(typeof await updateWebsiteApprovalAccesses(undefined, connections, await getSettings(), false, true), 'number')
+		assert.equal(typeof await updateWebsiteApprovalAccesses(undefined, connections, await requireSettingsWithReadableNetwork(), false), 'number')
 		releaseCallback.resolve(undefined)
 		await new Promise((resolve) => setTimeout(resolve, 0))
 		assert.equal(runtimeMessages.some((message) => typeof message === 'object' && message !== null && 'method' in message && message.method === 'popup_UnexpectedErrorOccured'), true)
@@ -39,39 +38,39 @@ describe('background eth_accounts', () => {
 
 	test('access reconciliation invokes only the explicitly supplied connection callbacks', async () => {
 		installLegacyBackgroundBrowserMock()
-		const { updateWebsiteApprovalAccesses, getSettings } = await loadModules()
+		const { updateWebsiteApprovalAccesses, requireSettingsWithReadableNetwork } = await loadModules()
 		const calls: string[] = []
 		const first = Object.assign(new Map(), { lifecycle: { accessReconciled: () => { calls.push('first') } } })
 		const second = Object.assign(new Map(), { lifecycle: { accessReconciled: () => { calls.push('second') } } })
-		const settings = await getSettings()
-		await updateWebsiteApprovalAccesses(undefined, first, settings, false, true)
+		const settings = await requireSettingsWithReadableNetwork()
+		await updateWebsiteApprovalAccesses(undefined, first, settings, false)
 		assert.deepEqual(calls, ['first'])
-		await updateWebsiteApprovalAccesses(undefined, new Map(), settings, false, true)
+		await updateWebsiteApprovalAccesses(undefined, new Map(), settings, false)
 		assert.deepEqual(calls, ['first'])
-		await updateWebsiteApprovalAccesses(undefined, second, settings, false, true)
+		await updateWebsiteApprovalAccesses(undefined, second, settings, false)
 		assert.deepEqual(calls, ['first', 'second'])
 	})
 
-	test('does not advertise an approved EOA as a Safe on top-frame reload or child-frame approval', async () => {
+	test('does not advertise an approved EOA as a Gnosis Safe on top-frame reload or child-frame approval', async () => {
 		installLegacyBackgroundBrowserMock()
 		const {
 			handleInterceptedRequest,
 			websiteSocketToString,
 			changeSimulationMode,
 			setUseSignersAddressAsActiveAddress,
-			setSafeAppsCompatibilityMode,
-			initializeSafeAppsCompatibility,
+			setGnosisSafeAppsCompatibilityMode,
+			initializeGnosisSafeAppsCompatibility,
 			updateWebsiteAccess,
 			updateWebsiteApprovalAccesses,
 			updateTabState,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
 		const account = 0x5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5bn
 		await changeSimulationMode({ simulationMode: false, activeSimulationAddress: undefined, activeSigningAddress: account })
 		await setUseSignersAddressAsActiveAddress(false)
-		await setSafeAppsCompatibilityMode(true)
+		await setGnosisSafeAppsCompatibilityMode(true)
 		await updateWebsiteAccess(() => [{ website, access: true, addressAccess: [{ address: account, access: true }] }])
 
 		const socket = { tabId: 1, connectionName: 0n }
@@ -80,7 +79,7 @@ describe('background eth_accounts', () => {
 		const connectionKey = websiteSocketToString(socket)
 		const connection = { port, socket, websiteOrigin, approved: false, wantsToConnect: false }
 		const websiteTabConnections = new Map([[socket.tabId, { ...confirmedSignerOwnership(socket), connections: { [connectionKey]: connection } }]])
-		await initializeSafeAppsCompatibility(websiteTabConnections)
+		await initializeGnosisSafeAppsCompatibility(websiteTabConnections)
 		const { ethereum, tokenPriceService, simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
 		const request = {
 			interceptorRequest: true,
@@ -105,7 +104,7 @@ describe('background eth_accounts', () => {
 		const { port: childPort, messages: childMessages } = createPort(childSocket.tabId, undefined, 2, childSocket.connectionName)
 		const childConnection = { port: childPort, socket: childSocket, websiteOrigin, approved: false, wantsToConnect: false }
 		const childConnections = new Map([[childSocket.tabId, { ...confirmedSignerOwnership(childSocket), connections: { [websiteSocketToString(childSocket)]: childConnection } }]])
-		await initializeSafeAppsCompatibility(childConnections)
+		await initializeGnosisSafeAppsCompatibility(childConnections)
 		await updateTabState(childSocket.tabId, (previousState) => ({ ...previousState, signerAccounts: [account], activeSigningAddress: account }))
 		await handleInterceptedRequest(childPort, websiteOrigin, website, simulationServicesOwner, childSocket, {
 			...request,
@@ -115,34 +114,34 @@ describe('background eth_accounts', () => {
 		assert.equal(childConnection.approved, false)
 		assert.equal(childResult?.metamaskCompatibilityMode, false)
 
-		await updateWebsiteApprovalAccesses(simulationServicesOwner, childConnections, await getSettings(), false)
+		await updateWebsiteApprovalAccesses(simulationServicesOwner, childConnections, await requireSettingsWithReadableNetwork(), false)
 		await waitForPortMessageCount(childMessages, 'safe_apps_compatibility', 1)
 		assert.equal(childConnection.approved, true)
 		assert.equal(childMessages.filter((message) => message.method === 'safe_apps_compatibility').every((message) => message.result?.enabled === false), true)
-		await refreshSafeAppsPorts(childConnections)
+		await refreshGnosisSafeAppsPorts(childConnections)
 		assert.equal(childMessages.filter((message) => message.method === 'safe_apps_compatibility').every((message) => message.result?.enabled === false), true)
 	})
 
-	test('keeps Safe compatibility disabled when address consent is granted only to an EOA', async () => {
+	test('keeps Gnosis Safe compatibility disabled when address consent is granted only to an EOA', async () => {
 		installLegacyBackgroundBrowserMock()
 		const {
 			handleInterceptedRequest,
 			websiteSocketToString,
 			changeSimulationMode,
 			setUseSignersAddressAsActiveAddress,
-			setSafeAppsCompatibilityMode,
-			initializeSafeAppsCompatibility,
+			setGnosisSafeAppsCompatibilityMode,
+			initializeGnosisSafeAppsCompatibility,
 			updateWebsiteAccess,
 			updateWebsiteApprovalAccesses,
 			updateTabState,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
 		const account = 0x6666666666666666666666666666666666666666n
 		await changeSimulationMode({ simulationMode: false, activeSimulationAddress: undefined, activeSigningAddress: account })
 		await setUseSignersAddressAsActiveAddress(false)
-		await setSafeAppsCompatibilityMode(true)
+		await setGnosisSafeAppsCompatibilityMode(true)
 		await updateWebsiteAccess(() => [{ website, access: true, addressAccess: [] }])
 
 		const socket = { tabId: 1, connectionName: 0n }
@@ -151,7 +150,7 @@ describe('background eth_accounts', () => {
 		const websiteTabConnections = new Map([[socket.tabId, { ...confirmedSignerOwnership(socket), connections: {
 			[websiteSocketToString(socket)]: { port, socket, websiteOrigin, approved: true, wantsToConnect: true },
 		} }]])
-		await initializeSafeAppsCompatibility(websiteTabConnections)
+		await initializeGnosisSafeAppsCompatibility(websiteTabConnections)
 		const { ethereum, tokenPriceService, simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
 		const connectedRequest = {
 			interceptorRequest: true,
@@ -168,7 +167,7 @@ describe('background eth_accounts', () => {
 		assert.equal(messages.filter((message) => message.method === 'safe_apps_compatibility').every((message) => message.result?.enabled === false), true)
 
 		await updateWebsiteAccess(() => [{ website, access: true, addressAccess: [{ address: account, access: true }] }])
-		await updateWebsiteApprovalAccesses(simulationServicesOwner, websiteTabConnections, await getSettings(), false)
+		await updateWebsiteApprovalAccesses(simulationServicesOwner, websiteTabConnections, await requireSettingsWithReadableNetwork(), false)
 		assert.equal(messages.filter((message) => message.method === 'safe_apps_compatibility').every((message) => message.result?.enabled === false), true)
 		await handleInterceptedRequest(port, websiteOrigin, website, simulationServicesOwner, socket, {
 			...connectedRequest,
@@ -188,7 +187,7 @@ describe('background eth_accounts', () => {
 			setUseSignersAddressAsActiveAddress,
 			updateWebsiteAccess,
 			getPendingAccessRequests,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 		} = await loadModules()
 		const { getActiveAddressEntryForChain } = await import('../../app/ts/background/metadataUtils.js')
 		const firstWorkerAccess = await import('../../app/ts/background/windows/interceptorAccess.js?access-dialog-worker-before-restart')
@@ -215,7 +214,7 @@ describe('background eth_accounts', () => {
 			method: 'eth_requestAccounts',
 		} as const
 		const requestAccessToAddress = await getActiveAddressEntryForChain(account, 1n)
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 
 		await firstWorkerAccess.requestAccessFromUser(
 			simulationServicesOwner,
@@ -269,7 +268,7 @@ describe('background eth_accounts', () => {
 			setUseSignersAddressAsActiveAddress,
 			updateWebsiteAccess,
 			getPendingAccessRequests,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			resolveInterceptorAccess,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
@@ -315,7 +314,7 @@ describe('background eth_accounts', () => {
 				website,
 				request,
 				undefined,
-				await getSettings(),
+				await requireSettingsWithReadableNetwork(),
 				undefined,
 				noopPublishRpcConnectionStatus,
 			),
@@ -345,12 +344,12 @@ describe('background eth_accounts', () => {
 			}],
 			invoker: websiteOrigin,
 		}])
-		assert.deepEqual((await getSettings()).websiteAccess[0]?.addressAccess, [{ address: account, access: true }])
+		assert.deepEqual((await requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, [{ address: account, access: true }])
 	})
 
 	test('wallet_revokePermissions causes later account requests to prompt again instead of auto-denying', async () => {
 		installLegacyBackgroundBrowserMock()
-		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess, getPendingAccessRequests, updateWebsiteApprovalAccesses, getSettings } = await loadModules()
+		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess, getPendingAccessRequests, updateWebsiteApprovalAccesses, requireSettingsWithReadableNetwork } = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
 		const account = 0x1111111111111111111111111111111111111111n
@@ -376,7 +375,7 @@ describe('background eth_accounts', () => {
 
 		assert.equal(websiteTabConnections.get(socket.tabId)?.connections[connectionKey]?.approved, false)
 		assert.equal(websiteTabConnections.get(socket.tabId)?.connections[connectionKey]?.wantsToConnect, false)
-		await updateWebsiteApprovalAccesses(simulationServicesOwner, websiteTabConnections, await getSettings(), true)
+		await updateWebsiteApprovalAccesses(simulationServicesOwner, websiteTabConnections, await requireSettingsWithReadableNetwork(), true)
 		assert.equal((await getPendingAccessRequests()).length, 0)
 
 		await handleInterceptedRequest(port, websiteOrigin, website, simulationServicesOwner, socket, {

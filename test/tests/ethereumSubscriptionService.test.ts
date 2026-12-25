@@ -1,52 +1,29 @@
 import * as assert from 'node:assert'
-import { describe, test } from 'bun:test'
-import { EthereumClientService } from '../../app/ts/simulation/services/EthereumClientService.js'
-import type { IEthereumJSONRpcRequestHandler } from '../../app/ts/simulation/services/EthereumJSONRpcRequestHandler.js'
+import { describe, spyOn, test } from 'bun:test'
 import { createExecutionSimulationState, mockSignTransaction } from '../../app/ts/simulation/services/SimulationModeEthereumClientService.js'
 import { DEFAULT_BLOCK_MANIPULATION } from '../../app/ts/config/defaults.js'
 import { InterceptorMessageToInpage } from '../../app/ts/types/interceptor-messages.js'
-import { EthSimulateV1Result } from '../../app/ts/types/ethSimulate-types.js'
-import { PASSTHROUGH_STATE, toResolvedExecutionSimulationState } from '../../app/ts/types/visualizer-types.js'
-import { serialize } from '../../app/ts/types/wire-types.js'
+import { EthereumSubscriptionsAndFilters, PASSTHROUGH_STATE, toResolvedExecutionSimulationState } from '../../app/ts/types/visualizer-types.js'
 import { METAMASK_ERROR_METHOD_NOT_SUPPORTED_BY_PROVIDER } from '../../app/ts/utils/constants.js'
 import { JsonRpcResponseError } from '../../app/ts/utils/errors.js'
 import { createMockPort } from '../harness/browserMock.js'
-import { eth_getBlockByNumber_goerli_8443561_false, eth_getBlockByNumber_goerli_8443561_true } from '../RPCResponses.js'
-import { createMockEthSimulateV1Result, getAggregate3BalanceQueryCount } from './ethSimulateV1MockResults.js'
 import { createPerTestBrowserMockInstaller } from '../harness/perTest.js'
-import { readJsonRpcResult } from './rpcResponseParsing.js'
-import { blockNumber, exampleTransaction, rpcNetwork } from './simulationModeEthereumClientServiceTestHelpers.js'
+import { blockNumber, createSimulationModeTestContext, exampleTransaction } from './simulationModeEthereumClientServiceTestHelpers.js'
 
 const installBrowserMock = createPerTestBrowserMockInstaller()
-
-// A mock Goerli node at block 8443561 that answers the requests subscription and filter handling make, with wire JSON that EthereumClientService parses.
-const createSubscriptionTestRequestHandler = (): IEthereumJSONRpcRequestHandler => ({
-	rpcUrl: rpcNetwork.httpsRpc,
-	clearCache: () => undefined,
-	getChainId: async () => 5n,
-	jsonRpcRequest: async (rpcRequest) => {
-		switch (rpcRequest.method) {
-			case 'eth_blockNumber': return `0x${ blockNumber.toString(16) }`
-			case 'eth_getBlockByNumber': {
-				if (rpcRequest.params[0] !== blockNumber && rpcRequest.params[0] !== 'latest') throw new Error('Unsupported block number')
-				if (rpcRequest.params[1] === true) return readJsonRpcResult(eth_getBlockByNumber_goerli_8443561_true)
-				return readJsonRpcResult(eth_getBlockByNumber_goerli_8443561_false)
-			}
-			case 'eth_getLogs': return []
-			case 'eth_simulateV1': {
-				const blockStateCalls = rpcRequest.params[0]?.blockStateCalls
-				const aggregate3BalanceQueryCount = getAggregate3BalanceQueryCount(blockStateCalls?.at(-1)?.calls[0]?.input)
-				return serialize(EthSimulateV1Result, createMockEthSimulateV1Result(blockStateCalls?.length ?? 0, aggregate3BalanceQueryCount))
-			}
-			default: throw new Error(`unsupported method ${ rpcRequest.method }`)
-		}
-	},
-})
 
 // A website port whose posted messages are parsed and collected like the inpage script would receive them.
 const createCollectingWebsitePort = (postedMessages: InterceptorMessageToInpage[]) => createMockPort({
 	onPostMessage: (message) => { postedMessages.push(InterceptorMessageToInpage.parse(message)) },
 }).port
+
+const createConnectionsForSocket = (socket: { readonly tabId: number, readonly connectionName: bigint }, port: browser.runtime.Port) => new Map([
+	[socket.tabId, {
+		connections: {
+			[`${ socket.tabId }-0x${ socket.connectionName.toString(16) }`]: { port, socket, websiteOrigin: 'test', approved: true, wantsToConnect: false },
+		},
+	}],
+])
 
 async function loadModules() {
 	return {
@@ -55,7 +32,7 @@ async function loadModules() {
 	}
 }
 
-const createEthereum = () => new EthereumClientService(createSubscriptionTestRequestHandler(), async () => undefined, async () => undefined, rpcNetwork)
+const createEthereum = () => createSimulationModeTestContext().ethereum
 const createSimulationInput = (gas: bigint, nonce: bigint, transactionIdentifier: bigint) => [{
 	stateOverrides: {},
 	transactions: [{
@@ -75,12 +52,13 @@ const createSimulationInput = (gas: bigint, nonce: bigint, transactionIdentifier
 }] as const
 
 describe('EthereumSubscriptionService', () => {
-	test('unsupported subscription types reject with a provider JSON-RPC error', async () => {
+	test('unsupported subscription types reject with a provider JSON-RPC error without storing anything', async () => {
 		installBrowserMock()
-		const { createEthereumSubscription } = await loadModules()
+		const { createEthereumSubscription, getEthereumSubscriptionsAndFilters, updateEthereumSubscriptionsAndFilters } = await loadModules()
 		const socket = { tabId: 1, connectionName: 1n }
 
-		for (const subscriptionType of ['logs', 'newPendingTransactions', 'syncing'] as const) {
+		await updateEthereumSubscriptionsAndFilters(() => [])
+		for (const subscriptionType of ['logs', 'newPendingTransactions'] as const) {
 			await assert.rejects(
 				createEthereumSubscription({ method: 'eth_subscribe', params: [subscriptionType] }, socket),
 				(error: unknown) => error instanceof JsonRpcResponseError
@@ -88,6 +66,61 @@ describe('EthereumSubscriptionService', () => {
 					&& error.message.includes(subscriptionType),
 			)
 		}
+		assert.deepEqual(await getEthereumSubscriptionsAndFilters(), [])
+	})
+
+	test('syncing subscriptions send one false notification as their initial message, nothing on new blocks and can be unsubscribed', async () => {
+		installBrowserMock()
+		const { createEthereumSubscription, getEthereumSubscriptionsAndFilters, removeEthereumSubscription, sendSubscriptionMessagesForNewBlock, updateEthereumSubscriptionsAndFilters } = await loadModules()
+		const ethereum = createEthereum()
+		const socket = { tabId: 3, connectionName: 1n } as const
+		const postedMessages: InterceptorMessageToInpage[] = []
+		const websiteTabConnections = createConnectionsForSocket(socket, createCollectingWebsitePort(postedMessages))
+
+		await updateEthereumSubscriptionsAndFilters(() => [])
+		const { subscriptionId, sendInitialMessages } = await createEthereumSubscription({ method: 'eth_subscribe', params: ['syncing'] }, socket)
+		assert.deepEqual((await getEthereumSubscriptionsAndFilters()).map((subscription) => [subscription.type, subscription.subscriptionOrFilterId]), [['syncing', subscriptionId]])
+		// Creating the subscription sends nothing; the caller sends the initial messages once its reply was delivered.
+		assert.deepEqual(postedMessages, [])
+
+		sendInitialMessages(websiteTabConnections)
+		const expectedSyncingNotification = {
+			interceptorApproved: true,
+			type: 'result',
+			method: 'syncing',
+			subscription: subscriptionId,
+			result: { subscription: subscriptionId, result: false },
+		}
+		assert.deepEqual(postedMessages, [expectedSyncingNotification])
+
+		await sendSubscriptionMessagesForNewBlock(blockNumber, ethereum, false, websiteTabConnections, async () => PASSTHROUGH_STATE)
+		await sendSubscriptionMessagesForNewBlock(blockNumber + 1n, ethereum, true, websiteTabConnections, async () => PASSTHROUGH_STATE)
+		assert.deepEqual(postedMessages, [expectedSyncingNotification])
+		assert.deepEqual((await getEthereumSubscriptionsAndFilters()).map((subscription) => subscription.subscriptionOrFilterId), [subscriptionId])
+
+		assert.equal(await removeEthereumSubscription(socket, subscriptionId), true)
+		assert.deepEqual(await getEthereumSubscriptionsAndFilters(), [])
+	})
+
+	test('previously stored newHeads records still parse alongside syncing records', () => {
+		const storedSubscriptions = EthereumSubscriptionsAndFilters.parse([
+			{ type: 'newHeads', subscriptionOrFilterId: '0x01', params: { method: 'eth_subscribe', params: ['newHeads'] }, subscriptionCreatorSocket: { tabId: 1, connectionName: '0x1' } },
+			{ type: 'syncing', subscriptionOrFilterId: '0x02', params: { method: 'eth_subscribe', params: ['syncing'] }, subscriptionCreatorSocket: { tabId: 1, connectionName: '0x1' } },
+		])
+		assert.deepEqual(storedSubscriptions.map((subscription) => [subscription.type, subscription.subscriptionOrFilterId, subscription.subscriptionCreatorSocket.connectionName]), [['newHeads', '0x01', 1n], ['syncing', '0x02', 1n]])
+	})
+
+	test('newHeads subscriptions have no initial messages', async () => {
+		installBrowserMock()
+		const { createEthereumSubscription, updateEthereumSubscriptionsAndFilters } = await loadModules()
+		const socket = { tabId: 4, connectionName: 1n } as const
+		const postedMessages: InterceptorMessageToInpage[] = []
+		const websiteTabConnections = createConnectionsForSocket(socket, createCollectingWebsitePort(postedMessages))
+
+		await updateEthereumSubscriptionsAndFilters(() => [])
+		const { sendInitialMessages } = await createEthereumSubscription({ method: 'eth_subscribe', params: ['newHeads'] }, socket)
+		sendInitialMessages(websiteTabConnections)
+		assert.deepEqual(postedMessages, [])
 	})
 
 	test('removeEthereumSubscription only removes the matching socket subscription', async () => {
@@ -199,6 +232,28 @@ describe('EthereumSubscriptionService', () => {
 		assert.equal(storedFilter.calledInlastBlock, blockNumber + 1n)
 	})
 
+	test('eth_getFilterChanges with an empty stack does not skip a block that arrives after its state was built', async () => {
+		installBrowserMock()
+		const { createNewFilter, getEthFilterChanges } = await loadModules()
+		const ethereum = createEthereum()
+		const socket = { tabId: 1, connectionName: 1n } as const
+		const filterId = await createNewFilter({ method: 'eth_newFilter', params: [{}] }, socket, ethereum, undefined, PASSTHROUGH_STATE)
+		const emptyState = await createExecutionSimulationState(ethereum, undefined, [])
+		const newBlockNumber = emptyState.blockNumber + 1n
+		const getBlockNumber = spyOn(ethereum, 'getBlockNumber').mockImplementation(async () => newBlockNumber)
+		const getLogs = spyOn(ethereum, 'getLogs').mockImplementation(async () => [])
+		try {
+			await getEthFilterChanges(socket, filterId, ethereum, undefined, toResolvedExecutionSimulationState(emptyState))
+			assert.equal(getLogs.mock.calls.length, 0)
+			await getEthFilterChanges(socket, filterId, ethereum, undefined, toResolvedExecutionSimulationState({ ...emptyState, blockNumber: newBlockNumber }))
+			const [firstLogRead] = getLogs.mock.calls
+			assert.deepEqual([firstLogRead?.[0].fromBlock, firstLogRead?.[0].toBlock], [newBlockNumber, newBlockNumber])
+		} finally {
+			getLogs.mockRestore()
+			getBlockNumber.mockRestore()
+		}
+	})
+
 	test('concurrent eth_getFilterChanges calls do not return the same logs twice', async () => {
 		installBrowserMock()
 		const { createNewFilter, getEthFilterChanges } = await loadModules()
@@ -256,21 +311,8 @@ describe('EthereumSubscriptionService', () => {
 		const ethereum = createEthereum()
 		const socket = { tabId: 1, connectionName: 1n } as const
 		const postedMessages: InterceptorMessageToInpage[] = []
-		const port = createCollectingWebsitePort(postedMessages)
-		const websiteTabConnections = new Map([
-			[1, {
-				connections: {
-					'1-0x1': {
-						port,
-						socket,
-						websiteOrigin: 'test',
-						approved: true,
-						wantsToConnect: false,
-					},
-				},
-			}],
-		])
-		const subscriptionId = await createEthereumSubscription({ method: 'eth_subscribe', params: ['newHeads'] }, socket)
+		const websiteTabConnections = createConnectionsForSocket(socket, createCollectingWebsitePort(postedMessages))
+		const { subscriptionId } = await createEthereumSubscription({ method: 'eth_subscribe', params: ['newHeads'] }, socket)
 		const splitSimulationInput = [{
 			stateOverrides: {},
 			transactions: [
@@ -318,33 +360,32 @@ describe('EthereumSubscriptionService', () => {
 		assert.deepEqual(emittedBlockNumbers, [blockNumber, blockNumber + 1n, blockNumber + 2n])
 	})
 
-	test('newHeads removes a stale socket while another socket in the same tab remains live', async () => {
+	test('newHeads prunes many stale subscriptions in one write while another socket in the same tab remains live', async () => {
 		installBrowserMock()
 		const { createEthereumSubscription, getEthereumSubscriptionsAndFilters, sendSubscriptionMessagesForNewBlock, updateEthereumSubscriptionsAndFilters } = await loadModules()
 		const ethereum = createEthereum()
 		const staleSocket = { tabId: 2, connectionName: 1n } as const
 		const liveSocket = { tabId: 2, connectionName: 2n } as const
 		const postedMessages: InterceptorMessageToInpage[] = []
-		const port = createCollectingWebsitePort(postedMessages)
-		const websiteTabConnections = new Map([
-			[2, {
-				connections: {
-					'2-0x2': {
-						port,
-						socket: liveSocket,
-						websiteOrigin: 'test',
-						approved: true,
-						wantsToConnect: false,
-					},
-				},
-			}],
-		])
+		const websiteTabConnections = createConnectionsForSocket(liveSocket, createCollectingWebsitePort(postedMessages))
 
 		await updateEthereumSubscriptionsAndFilters(() => [])
-		const staleSubscriptionId = await createEthereumSubscription({ method: 'eth_subscribe', params: ['newHeads'] }, staleSocket)
-		const liveSubscriptionId = await createEthereumSubscription({ method: 'eth_subscribe', params: ['newHeads'] }, liveSocket)
+		const { subscriptionId: staleSubscriptionId } = await createEthereumSubscription({ method: 'eth_subscribe', params: ['newHeads'] }, staleSocket)
+		const { subscriptionId: liveSubscriptionId } = await createEthereumSubscription({ method: 'eth_subscribe', params: ['newHeads'] }, liveSocket)
+		await updateEthereumSubscriptionsAndFilters((subscriptions) => subscriptions.concat(Array.from({ length: 128 }, (_, index) => ({
+			type: 'newHeads',
+			subscriptionOrFilterId: `stale-${index}`,
+			params: { method: 'eth_subscribe', params: ['newHeads'] },
+			subscriptionCreatorSocket: staleSocket,
+		}))))
 
-		await sendSubscriptionMessagesForNewBlock(blockNumber, ethereum, false, websiteTabConnections, async () => PASSTHROUGH_STATE)
+		const writes = spyOn(browser.storage.local, 'set')
+		try {
+			await sendSubscriptionMessagesForNewBlock(blockNumber, ethereum, false, websiteTabConnections, async () => PASSTHROUGH_STATE)
+			assert.equal(writes.mock.calls.length, 1)
+		} finally {
+			writes.mockRestore()
+		}
 
 		const emittedBlockNumbers = postedMessages.flatMap((message) => {
 			if (message.type !== 'result' || !('method' in message) || message.method !== 'newHeads') return []
@@ -358,6 +399,66 @@ describe('EthereumSubscriptionService', () => {
 		assert.notEqual(staleSubscriptionId, liveSubscriptionId)
 	})
 
+	test('bulk pruning preserves a concurrent subscription without notifying it before its reply', async () => {
+		installBrowserMock()
+		const { createEthereumSubscription, getEthereumSubscriptionsAndFilters, sendSubscriptionMessagesForNewBlock, updateEthereumSubscriptionsAndFilters } = await loadModules()
+		await updateEthereumSubscriptionsAndFilters(() => [])
+		await createEthereumSubscription({ method: 'eth_subscribe', params: ['newHeads'] }, { tabId: 3, connectionName: 1n })
+		const liveSocket = { tabId: 2, connectionName: 2n }
+		const postedMessages: InterceptorMessageToInpage[] = []
+		const connections = createConnectionsForSocket(liveSocket, createCollectingWebsitePort(postedMessages))
+		const read = browser.storage.local.get.bind(browser.storage.local)
+		let appendDuringRead = true
+		let appended: Awaited<ReturnType<typeof createEthereumSubscription>> | undefined
+		const reads = spyOn(browser.storage.local, 'get').mockImplementation(async (keys) => {
+			const snapshot = await read(keys)
+			if (appendDuringRead && (keys === 'ethereumSubscriptionsAndFilters' || (Array.isArray(keys) && keys.includes('ethereumSubscriptionsAndFilters')))) {
+				appendDuringRead = false
+				appended = await createEthereumSubscription({ method: 'eth_subscribe', params: ['newHeads'] }, liveSocket)
+			}
+			return snapshot
+		})
+		try {
+			await sendSubscriptionMessagesForNewBlock(blockNumber, createEthereum(), false, connections, async () => PASSTHROUGH_STATE)
+		} finally {
+			reads.mockRestore()
+		}
+		if (appended === undefined) throw new Error('Expected a subscription during the block snapshot read')
+		assert.deepEqual((await getEthereumSubscriptionsAndFilters()).map(({ subscriptionOrFilterId }) => subscriptionOrFilterId), [appended.subscriptionId])
+		assert.deepEqual(postedMessages, [])
+	})
+
+	test('stale syncing subscriptions are pruned in the same single write while a live syncing subscription stays silent on new blocks', async () => {
+		installBrowserMock()
+		const { createEthereumSubscription, getEthereumSubscriptionsAndFilters, sendSubscriptionMessagesForNewBlock, updateEthereumSubscriptionsAndFilters } = await loadModules()
+		const ethereum = createEthereum()
+		const staleSocket = { tabId: 2, connectionName: 1n } as const
+		const liveSocket = { tabId: 2, connectionName: 2n } as const
+		const postedMessages: InterceptorMessageToInpage[] = []
+		const websiteTabConnections = createConnectionsForSocket(liveSocket, createCollectingWebsitePort(postedMessages))
+
+		await updateEthereumSubscriptionsAndFilters(() => [])
+		await createEthereumSubscription({ method: 'eth_subscribe', params: ['syncing'] }, staleSocket)
+		const { subscriptionId: liveSubscriptionId } = await createEthereumSubscription({ method: 'eth_subscribe', params: ['syncing'] }, liveSocket)
+		await updateEthereumSubscriptionsAndFilters((subscriptions) => subscriptions.concat(Array.from({ length: 128 }, (_, index) => ({
+			type: 'syncing',
+			subscriptionOrFilterId: `stale-syncing-${index}`,
+			params: { method: 'eth_subscribe', params: ['syncing'] },
+			subscriptionCreatorSocket: staleSocket,
+		}))))
+
+		const writes = spyOn(browser.storage.local, 'set')
+		try {
+			await sendSubscriptionMessagesForNewBlock(blockNumber, ethereum, false, websiteTabConnections, async () => PASSTHROUGH_STATE)
+			assert.equal(writes.mock.calls.length, 1)
+		} finally {
+			writes.mockRestore()
+		}
+
+		assert.deepEqual(postedMessages, [])
+		assert.deepEqual((await getEthereumSubscriptionsAndFilters()).map((subscription) => [subscription.type, subscription.subscriptionOrFilterId]), [['syncing', liveSubscriptionId]])
+	})
+
 	test('newHeads reuses one simulated state computation across multiple live subscribers', async () => {
 		installBrowserMock()
 		const { createEthereumSubscription, sendSubscriptionMessagesForNewBlock } = await loadModules()
@@ -367,17 +468,7 @@ describe('EthereumSubscriptionService', () => {
 			{ tabId: 2, connectionName: 2n } as const,
 		]
 		const postedMessages: InterceptorMessageToInpage[] = []
-		const websiteTabConnections = new Map(sockets.map((socket) => [socket.tabId, {
-			connections: {
-				[`${ socket.tabId }-0x${ socket.connectionName.toString(16) }`]: {
-					port: createCollectingWebsitePort(postedMessages),
-					socket,
-					websiteOrigin: 'test',
-					approved: true,
-					wantsToConnect: false,
-				},
-			},
-		}]))
+		const websiteTabConnections = new Map(sockets.flatMap((socket) => [...createConnectionsForSocket(socket, createCollectingWebsitePort(postedMessages))]))
 		for (const socket of sockets) {
 			await createEthereumSubscription({ method: 'eth_subscribe', params: ['newHeads'] }, socket)
 		}
