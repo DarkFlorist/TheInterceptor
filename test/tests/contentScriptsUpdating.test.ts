@@ -862,6 +862,32 @@ describe('content script injection strategy', () => {
 		}
 	})
 
+	test('the next settings update repairs a manifest v2 registration that an earlier failure left behind, even when it changes nothing', async () => {
+		const compatibilityScript = { file: '/inpage/js/document_start-metamask-compatibility.js' }
+		const { failNextManifestV2Operation, getManifestV2Registrations, getManifestV2RegistrationOperations, getReloadedTabs } = installBrowserMock({ manifestVersion: 2, metamaskCompatibilityMode: false })
+		const { refreshContentScriptInjectionStrategy } = await loadModules()
+		const { setMetamaskCompatibilityMode } = await import('../../app/ts/background/metamaskCompatibilityMode.js')
+		const connections = new Map([[42, { connections: {} }]])
+
+		failNextManifestV2Operation('register')
+		await withSilencedConsole(refreshContentScriptInjectionStrategy)
+		assert.equal(getManifestV2Registrations().length, 0)
+		await setMetamaskCompatibilityMode(connections, false)
+		assert.equal(getManifestV2Registrations().length, 1)
+		assert.deepEqual(getReloadedTabs(), [42])
+
+		// This update keeps its setting although the registration fails, so saving the same value again has to apply it.
+		failNextManifestV2Operation('register')
+		await withSilencedConsole(async () => await setMetamaskCompatibilityMode(connections, true))
+		assert.notDeepEqual(getManifestV2Registrations()[0]?.js?.at(-1), compatibilityScript)
+		await setMetamaskCompatibilityMode(connections, true)
+		assert.deepEqual(getManifestV2Registrations().map(({ js }) => js?.at(-1)), [compatibilityScript])
+
+		const operationsAfterRepair = getManifestV2RegistrationOperations()
+		await setMetamaskCompatibilityMode(connections, true)
+		assert.deepEqual(getManifestV2RegistrationOperations(), operationsAfterRepair)
+	})
+
 	test('startup refresh records manifest v3 registration failures as unexpected errors', async () => {
 		const { sentMessages } = installBrowserMock({ registerError: new Error('registration failed') })
 		const { refreshContentScriptInjectionStrategy, getLatestUnexpectedError } = await loadModules()

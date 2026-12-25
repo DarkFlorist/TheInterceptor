@@ -11,6 +11,9 @@ import { getMetamaskCompatibilityMode } from './settings.js'
 
 const contentScriptInjectionConfigurationSemaphore = new Semaphore(1)
 
+// True after a refresh failed without its settings being rolled back, so the browser's registration is behind storage, or missing on MV2, where registrations do not survive a restart. The next update then refreshes even if it changes nothing itself.
+let registrationIsBehindStorage = false
+
 type WebsiteAccessUpdateTransaction<Transaction extends StorageTransactionOutcome> = (update: (previousWebsiteAccess: WebsiteAccessArray) => WebsiteAccessArray, afterUpdate: (websiteAccess: WebsiteAccessArray) => Promise<void>) => Promise<Transaction>
 
 type ContentScriptInjectionStrategyRefresh =
@@ -20,11 +23,9 @@ type ContentScriptInjectionStrategyRefresh =
 // Callers must hold contentScriptInjectionConfigurationSemaphore, which serializes every registration update.
 async function applyContentScriptInjectionStrategy(refresh: ContentScriptInjectionStrategyRefresh) {
 	const configuration = refresh.configurationSource === 'storage' ? await getContentScriptInjectionConfiguration() : refresh.configuration
-	if (browser.runtime.getManifest().manifest_version === 2) {
-		await updateContentScriptInjectionStrategyManifestV2(configuration)
-		return
-	}
-	await updateContentScriptInjectionStrategyManifestV3(configuration)
+	if (browser.runtime.getManifest().manifest_version === 2) await updateContentScriptInjectionStrategyManifestV2(configuration)
+	else await updateContentScriptInjectionStrategyManifestV3(configuration)
+	registrationIsBehindStorage = false
 }
 
 // Each exported entry point below is the one place that reports a refresh failure, once and with the code of its context; the scripting layer only throws.
@@ -33,6 +34,7 @@ export async function refreshContentScriptInjectionStrategy() {
 		try {
 			await applyContentScriptInjectionStrategy({ configurationSource: 'storage' })
 		} catch (error: unknown) {
+			registrationIsBehindStorage = true
 			await reportUnexpectedError(error, { code: 'content_script_registration_failed' })
 		}
 	})
@@ -75,12 +77,13 @@ async function updateContentScriptConfigurationAndReloadTabsIfChanged<Snapshot, 
 			const refreshIfChanged = async () => {
 				try {
 					const configurationAfterUpdate = await getContentScriptInjectionConfiguration()
-					if (hasSameConfiguration(configurationBeforeUpdate, configurationAfterUpdate)) return
-					// This layer owns the reload for a changed configuration, including failed attempts and rollback.
+					if (!registrationIsBehindStorage && hasSameConfiguration(configurationBeforeUpdate, configurationAfterUpdate)) return
+					// This layer owns the reload for a refreshed registration, including failed attempts and rollback.
 					reload = 'handled'
 					await applyConfigurationAndReloadConnectedTabs(websiteTabConnections, configurationAfterUpdate, update.onRefreshFailure)
 				} catch (error: unknown) {
 					refreshErrors.add(error)
+					if (update.onRefreshFailure === 'reportAndKeepUpdate') registrationIsBehindStorage = true
 					throw error
 				}
 			}

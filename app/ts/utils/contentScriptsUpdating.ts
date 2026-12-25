@@ -137,7 +137,7 @@ export const updateContentScriptInjectionStrategyManifestV2 = async ({ injection
 	try {
 		await previousRegistration?.unregister()
 	} catch (error: unknown) {
-		// The previous registration stays in force, so the replacement is withdrawn to keep the registered scripts in line with the settings that the caller rolls back.
+		// The previous registration stays in force, so the replacement is withdrawn and a failed update always leaves the registration as it was.
 		try {
 			await replacementRegistration.unregister()
 		} catch (rollbackError: unknown) {
