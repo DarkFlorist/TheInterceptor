@@ -98,7 +98,8 @@ export const ConfirmTransactionTransactionSingleVisualization = funtypes.Union(C
 
 type PendingTransactionApprovalStatus = funtypes.Static<typeof PendingTransactionApprovalStatus>
 const PendingTransactionApprovalStatus = funtypes.Union(
-	funtypes.ReadonlyObject({ status: funtypes.Union(funtypes.Literal('WaitingForUser'), funtypes.Literal('WaitingForSigner')) }),
+	funtypes.ReadonlyObject({ status: funtypes.Literal('WaitingForUser') }),
+	funtypes.ReadonlyObject({ status: funtypes.Literal('WaitingForSigner') }).And(funtypes.ReadonlyPartial({ interrupted: funtypes.Boolean })),
 	funtypes.ReadonlyObject({
 		status: funtypes.Union(funtypes.Literal('SignerError')),
 		code: funtypes.Number,

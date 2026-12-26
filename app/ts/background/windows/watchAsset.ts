@@ -6,7 +6,7 @@ import type { InterceptedRequest, UniqueRequestIdentifier } from '../../utils/re
 import { doesUniqueRequestIdentifiersMatch } from '../../utils/requests.js'
 import type { EthereumClientService } from '../../simulation/services/EthereumClientService.js'
 import { itentifyAddressViaOnChainInformation } from '../../utils/tokenIdentification.js'
-import { getPendingWatchAssetRequests, getTabState, getUserAddressBookEntriesForChainIdMorePreciseFirst, updatePendingWatchAssetRequests, updateUserAddressBookEntries } from '../storageVariables.js'
+import { commitWatchedAsset, getPendingWatchAssetRequests, getTabState, getUserAddressBookEntriesForChainIdMorePreciseFirst, updatePendingWatchAssetRequests } from '../storageVariables.js'
 import { getHtmlFile, sendPopupMessageToOpenWindows } from '../backgroundUtils.js'
 import { addWindowTabListeners, closePopupOrTabById, getPopupOrTabById, openPopupOrTab } from '../../utils/popupOrTab.js'
 import type { AddressBookEntries, Erc1155Entry, Erc20TokenEntry, Erc721Entry } from '../../types/addressBookTypes.js'
@@ -199,6 +199,15 @@ export async function updateWatchAssetViewWithPendingRequest(
 	})
 }
 
+export async function recoverWatchAssetQueue() {
+	if ((await getPendingWatchAssetRequests()).some((request) => request.forwardingStatus?.status === 'pending')) {
+		await updatePendingWatchAssetRequests((requests) => requests.map((request) => request.forwardingStatus?.status !== 'pending' ? request : {
+			...request, forwardToSigner: undefined, forwardingStatus: { status: 'error', code: -32603, message: 'Wallet connection interrupted. Check the wallet before trying again.' },
+		}))
+	}
+	await processWatchAssetQueue(undefined)
+}
+
 export async function processWatchAssetQueue(websiteTabConnections: WebsiteTabConnections | undefined, dependencies: QueueProcessingDependencies = defaultQueueProcessingDependencies) {
 	await queueProcessingSemaphore.execute(async () => {
 		while (true) {
@@ -222,9 +231,7 @@ export async function processWatchAssetQueue(websiteTabConnections: WebsiteTabCo
 				continue
 			}
 			const popupOrTabId = await dependencies.openDialog()
-			if (popupOrTabId === undefined) {
-				return
-			}
+			if (popupOrTabId === undefined) throw new Error('Watch asset queue stalled because the browser could not open a dialog.')
 			const forwardToSigner = websiteTabConnections === undefined ? undefined : await getForwardSignerTarget(websiteTabConnections, first)
 			const [active] = await dependencies.updateRequests((requests) => requests.map((stored) => requestsMatch(stored, first.request.uniqueRequestIdentifier) ? { ...stored, popupOrTabId, forwardToSigner } : stored))
 			if (active === undefined || !requestsMatch(active, first.request.uniqueRequestIdentifier)) {
@@ -238,9 +245,9 @@ export async function processWatchAssetQueue(websiteTabConnections: WebsiteTabCo
 }
 
 type ResolutionDependencies = {
+	commitAsset: typeof commitWatchedAsset
 	getRequests: typeof getPendingWatchAssetRequests
 	updateRequests: typeof updatePendingWatchAssetRequests
-	updateAddressBook: typeof updateUserAddressBookEntries
 	scheduleAddressBookChanged: () => void
 	publish: typeof publishWatchAssetRequest
 	closeDialog: typeof closePopupOrTabById
@@ -252,7 +259,7 @@ export function createWatchAssetResolutionDependencies(websiteTabConnections: We
 	return {
 		getRequests: getPendingWatchAssetRequests,
 		updateRequests: updatePendingWatchAssetRequests,
-		updateAddressBook: updateUserAddressBookEntries,
+		commitAsset: commitWatchedAsset,
 		scheduleAddressBookChanged,
 		publish: publishWatchAssetRequest,
 		closeDialog: closePopupOrTabById,
@@ -342,9 +349,8 @@ export async function resolveWatchAsset(websiteTabConnections: WebsiteTabConnect
 			return
 		}
 		if (confirmation.data.action === 'add') {
-			let updatedAddressBook: AddressBookEntries | undefined
 			const proposedToken = request.token
-			await dependencies.updateAddressBook((entries) => {
+			const add = (entries: AddressBookEntries) => {
 				const latest = entries.find((entry): entry is WatchAssetAddressBookEntry => (entry.type === 'ERC20' || entry.type === 'ERC721' || entry.type === 'ERC1155') && isSameAddressBookAsset(entry, proposedToken))
 				const mergedToken = proposedToken.type === 'ERC20'
 					? proposedToken
@@ -355,13 +361,12 @@ export async function resolveWatchAsset(websiteTabConnections: WebsiteTabConnect
 				const token = request.selectedImageUri === undefined
 					? removeAssetLogo(mergedToken)
 					: { ...mergedToken, logoUri: request.selectedImageUri }
-				updatedAddressBook = replaceAddressBookEntryWithAsset(entries, token)
-				return updatedAddressBook
-			})
-			if (updatedAddressBook !== undefined) await dependencies.updateRequests((storedRequests) => refreshQueuedNftRequests(storedRequests, updatedAddressBook ?? []))
+				return replaceAddressBookEntryWithAsset(entries, token)
+			}
+			if (!await dependencies.commitAsset(confirmation.data.uniqueRequestIdentifier, add, refreshQueuedNftRequests)) return
 			dependencies.scheduleAddressBookChanged()
 		}
-		await dependencies.updateRequests((storedRequests) => storedRequests.filter((stored) => !requestsMatch(stored, confirmation.data.uniqueRequestIdentifier)))
+		if (confirmation.data.action !== 'add') await dependencies.updateRequests((storedRequests) => storedRequests.filter((stored) => !requestsMatch(stored, confirmation.data.uniqueRequestIdentifier)))
 		await dependencies.closeDialog(request.popupOrTabId)
 		await dependencies.processQueue(websiteTabConnections)
 	} finally {

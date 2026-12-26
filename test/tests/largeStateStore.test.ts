@@ -216,6 +216,27 @@ describe('large state store helpers', () => {
 		assert.equal(formatEstimatedBytes(2 * 1024 * 1024), '2.00 MiB')
 	})
 
+	test('interruption at the migration marker leaves both stacks at the previous commit', async () => {
+		const { storageState, indexedDbState } = installLargeStateEnvironment({}, async (items) => {
+			if (items[transactionStackMigratedMarkerKey] === true) throw new Error('interrupted handoff')
+		})
+		storageState.interceptorTransactionStack = serializedStack(staleStack)
+		await assert.rejects(setLargeStateValues([
+			prepareLargeStateWrite('interceptorTransactionStack', InterceptorTransactionStack, stack),
+			prepareLargeStateWrite('safeTransactionStacks', GnosisSafeTransactionStacks, []),
+		]), /interrupted handoff/)
+		assert.deepEqual(indexedDbState.get('interceptorTransactionStack'), serializedStack(staleStack))
+		assert.equal(indexedDbState.has('safeTransactionStacks'), false)
+	})
+
+	test('preserves unreadable future stack data during rollback', async () => {
+		const { indexedDbState } = installLargeStateEnvironment()
+		const future = { operations: [{ type: 'future' }] }
+		indexedDbState.set('interceptorTransactionStack', future)
+		await assert.rejects(getLargeStateValue('interceptorTransactionStack', InterceptorTransactionStack), /preserved/)
+		assert.deepEqual(indexedDbState.get('interceptorTransactionStack'), future)
+	})
+
 	test('stores and reads large state from IndexedDB', async () => {
 		const { indexedDbState, storageState } = installLargeStateEnvironment()
 

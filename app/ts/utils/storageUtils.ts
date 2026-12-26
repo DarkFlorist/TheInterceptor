@@ -130,6 +130,8 @@ const LocalStorageItemsRuntype = funtypes.Intersect(funtypes.ReadonlyPartial({
 	userAddressBookEntries: funtypes.ReadonlyArray(funtypes.Union(AddressBookEntry, OldActiveAddressEntry)),
 	userAddressBookEntriesV2: AddressBookEntries,
 	userAddressBookEntriesV3: AddressBookEntries,
+	addressBookRevision: funtypes.String,
+	publishedAddressBookRevision: funtypes.String,
 	idsOfOpenedTabs: IdsOfOpenedTabs,
 	interceptorDisabled: funtypes.Boolean,
 	interceptorStartSleepingTimestamp: funtypes.Number,
@@ -173,6 +175,8 @@ const LocalStorageKey = funtypes.Union(
 	funtypes.Literal('userAddressBookEntries'),
 	funtypes.Literal('userAddressBookEntriesV2'),
 	funtypes.Literal('userAddressBookEntriesV3'),
+	funtypes.Literal('addressBookRevision'),
+	funtypes.Literal('publishedAddressBookRevision'),
 	funtypes.Literal('idsOfOpenedTabs'),
 	funtypes.Literal('interceptorStartSleepingTimestamp'),
 	funtypes.Literal('latestUnexpectedError'),
@@ -213,12 +217,23 @@ export async function browserStorageLocalGet2Result(keys: LocalStorageKey2 | Loc
 		return { success: true as const, value: LocalStorageItems2.parse(storedItems) }
 	} catch (error) {
 		if (!(error instanceof funtypes.ValidationError)) throw error
-		return { success: false as const, error }
+		return { success: false as const, error, storedItems }
 	}
 }
 
-export async function browserStorageLocalSet2(items: LocalStorageItems2) {
-	return await writeLocalStorage(serialize(LocalStorageItems2, items))
+// Replace the active queue and preserve unreadable entries in a single write so a restart cannot repeatedly copy the same corrupt records.
+export async function quarantineQueueEntries(queue: { pendingTransactionsAndMessages: NonNullable<LocalStorageItems2['pendingTransactionsAndMessages']> } | { pendingTerminalReplies: readonly InterceptedRequestForward[] }, unsupported: readonly unknown[]) {
+	if ('pendingTransactionsAndMessages' in queue) {
+		await writeLocalStorage({ ...serialize<LocalStorageItems2, typeof LocalStorageItems2>(LocalStorageItems2, queue), [`unsupportedPendingRequests:${ crypto.randomUUID() }`]: unsupported })
+	} else {
+		await writeLocalStorage({ ...serialize<LocalStorageItems, typeof LocalStorageItems>(LocalStorageItems, queue), [`unsupportedTerminalReplies:${ crypto.randomUUID() }`]: unsupported })
+	}
+}
+
+export async function browserStorageLocalSet2(items: LocalStorageItems2, replies?: readonly InterceptedRequestForward[]) {
+	const serialized = serialize(LocalStorageItems2, items)
+	if (replies === undefined) return await writeLocalStorage(serialized)
+	await writeLocalStorage({ ...serialized, pendingTerminalReplies: serialize(funtypes.ReadonlyArray(InterceptedRequestForward), replies) })
 }
 
 export async function browserStorageLocalGet(keys: LocalStorageKey | LocalStorageKey[]): Promise<LocalStorageItems> {

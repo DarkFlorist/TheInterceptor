@@ -231,7 +231,7 @@ async function verifyRequestQueuedDuringReconnect(source: ContentScriptSource) {
 		}), { reconnected: true })
 		assert.equal(getConnectionCount(), 2)
 		assert.equal(postedMessages.length, 1)
-		assert.deepEqual(postedMessages[0], { data: {
+		assert.deepEqual(postedMessages[0], { supportsReceipts: true, data: {
 			interceptorRequest: true,
 			method: 'eth_sendTransaction',
 			params: [],
@@ -263,7 +263,7 @@ async function verifyAcknowledgedReplayableRequestReplayedUntilMarkedSettled(sou
 	await withContentScriptMock(source, async ({ backgroundMessageListeners, disconnectListeners, eventListeners, postedMessages, getConnectionCount }) => {
 		const inpageBridge = await dispatchBridgeRequest(eventListeners, 'example_replayableMethod', true, true)
 		assert.equal(postedMessages.length, 1)
-		assert.deepEqual(postedMessages[0], { data: {
+		assert.deepEqual(postedMessages[0], { supportsReceipts: true, data: {
 			interceptorRequest: true,
 			method: 'example_replayableMethod',
 			params: [],
@@ -398,7 +398,7 @@ async function verifyAcknowledgementAdvancesQueuedRequests(source: ContentScript
 		await new Promise((resolve) => setTimeout(resolve, 0))
 
 		assert.equal(postedMessages.length, 1)
-		assert.deepEqual(postedMessages[0], { data: {
+		assert.deepEqual(postedMessages[0], { supportsReceipts: true, data: {
 			interceptorRequest: true,
 			method: 'eth_sendTransaction',
 			params: [],
@@ -409,7 +409,7 @@ async function verifyAcknowledgementAdvancesQueuedRequests(source: ContentScript
 		assert.equal(postedMessages.length, 1)
 		backgroundMessageListeners[0]?.({ type: INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE, requestId: 1 })
 		assert.equal(postedMessages.length, 2)
-		assert.deepEqual(postedMessages[1], { data: {
+		assert.deepEqual(postedMessages[1], { supportsReceipts: true, data: {
 			interceptorRequest: true,
 			method: 'eth_sendTransaction',
 			params: [],
@@ -532,6 +532,15 @@ if (process.env.INTERCEPTOR_CONTENT_SCRIPT_RECONNECT_TEST_CHILD === 'true') {
 
 	test('manifest v2 document-start ignores acknowledgements from a stale port without diagnostics', async () => {
 		await verifyStalePortAcknowledgementIsIgnored('manifest-v2-document-start')
+	})
+
+	test('reconnect probes an acknowledged operation without repeating its parameters', async () => {
+		await withContentScriptMock('standalone-listener', async ({ eventListeners, disconnectListeners, backgroundMessageListeners, postedMessages }) => {
+			await dispatchBridgeRequest(eventListeners, 'eth_sendTransaction')
+			backgroundMessageListeners[0]?.({ type: INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE, worker: 'previous', requestId: 1 })
+			disconnectListeners[0]?.()
+			assert.deepEqual(postedMessages[1], { type: 'interceptor_bridge_recover', worker: 'previous', method: 'eth_sendTransaction', requestId: 1 })
+		})
 	})
 
 	test('does not redefine a non-configurable legacy content script listener', async () => {

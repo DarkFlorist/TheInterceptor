@@ -1,29 +1,53 @@
-import type { InterceptedRequestForward } from '../types/interceptor-messages.js'
+import type { EthereumSubscriptionsAndFilters } from '../types/visualizer-types.js'
+import { InterceptedRequestForward } from '../types/interceptor-messages.js'
 import { reportLocalRecovery } from '../utils/errors.js'
 import { doesTabExist, doesUniqueRequestIdentifiersMatch, type UniqueRequestIdentifier } from '../utils/requests.js'
 import { Semaphore } from '../utils/semaphore.js'
-import { browserStorageLocalSafeParseGet, browserStorageLocalSet } from '../utils/storageUtils.js'
+import { quarantineQueueEntries, browserStorageLocalSafeParseGet, browserStorageLocalSet } from '../utils/storageUtils.js'
 
 const pendingTerminalRepliesSemaphore = new Semaphore(1)
 
-export async function getPendingTerminalReplies(): Promise<readonly InterceptedRequestForward[]> {
+export async function getPendingTerminalReplies() {
+	return await pendingTerminalRepliesSemaphore.execute(readPendingTerminalReplies)
+}
+
+async function readPendingTerminalReplies(): Promise<readonly InterceptedRequestForward[]> {
 	const parsedStorage = await browserStorageLocalSafeParseGet('pendingTerminalReplies')
 	if (parsedStorage !== undefined) return parsedStorage.pendingTerminalReplies ?? []
 	const validationError = new Error('Stored pending terminal replies failed runtime validation.')
-	await browserStorageLocalSet({ pendingTerminalReplies: [] })
+	const { pendingTerminalReplies: raw } = await browser.storage.local.get('pendingTerminalReplies')
+	const recovered: InterceptedRequestForward[] = []
+	const unsupported: unknown[] = []
+	for (const item of Array.isArray(raw) ? raw : [raw]) {
+		const parsed = InterceptedRequestForward.safeParse(item)
+		if (parsed.success) recovered.push(parsed.value)
+		else unsupported.push(item)
+	}
+	await quarantineQueueEntries({ pendingTerminalReplies: recovered }, unsupported)
 	await reportLocalRecovery(validationError, {
 		source: 'pending_terminal_replies',
 		code: 'pending_terminal_replies_corrupt',
-		message: 'Discarded corrupt pending terminal replies so wallet requests can continue.',
+		message: 'Quarantined unreadable terminal replies and preserved valid replies.',
 	})
-	return []
+	return recovered
 }
 
 async function updatePendingTerminalReplies(update: (pendingReplies: readonly InterceptedRequestForward[]) => readonly InterceptedRequestForward[]) {
 	return await pendingTerminalRepliesSemaphore.execute(async () => {
-		const pendingTerminalReplies = update(await getPendingTerminalReplies())
+		const pendingTerminalReplies = update(await readPendingTerminalReplies())
 		await browserStorageLocalSet({ pendingTerminalReplies })
 		return pendingTerminalReplies
+	})
+}
+
+export async function withPendingTerminalReplies<T>(commit: (replies: readonly InterceptedRequestForward[]) => Promise<T>) {
+	return await pendingTerminalRepliesSemaphore.execute(async () => await commit(await readPendingTerminalReplies()))
+}
+
+export async function commitSubscriptionReply(ethereumSubscriptionsAndFilters: EthereumSubscriptionsAndFilters, reply: InterceptedRequestForward) {
+	await withPendingTerminalReplies(async (replies) => {
+		const otherReplies = replies.filter((item) => !doesUniqueRequestIdentifiersMatch(item.uniqueRequestIdentifier, reply.uniqueRequestIdentifier))
+		await browserStorageLocalSet({ ethereumSubscriptionsAndFilters, pendingTerminalReplies: [...otherReplies, reply] })
 	})
 }
 

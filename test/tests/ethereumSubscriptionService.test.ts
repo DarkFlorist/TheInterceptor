@@ -220,7 +220,11 @@ describe('EthereumSubscriptionService', () => {
 		const simulationState = await createExecutionSimulationState(ethereum, undefined, createSimulationInput(21_000n, 0n, 1n))
 		if (simulationState.success === false) throw new Error('simulation unexpectedly failed')
 
-		const firstChanges = await getEthFilterChanges(socket, filterId, ethereum, undefined, toResolvedExecutionSimulationState(simulationState))
+		const firstChanges = await getEthFilterChanges(socket, filterId, ethereum, undefined, toResolvedExecutionSimulationState(simulationState), { requestSocket: socket, requestId: 17 })
+		const { getPendingTerminalReplies } = await import('../../app/ts/background/pendingTerminalReplies.js')
+		const [undelivered] = await getPendingTerminalReplies()
+		assert.equal(undelivered?.uniqueRequestIdentifier.requestId, 17)
+		assert.deepEqual(undelivered?.result, firstChanges)
 		const secondChanges = await getEthFilterChanges(socket, filterId, ethereum, undefined, toResolvedExecutionSimulationState(simulationState))
 		const storedFilters = await getEthereumSubscriptionsAndFilters()
 		const storedFilter = storedFilters.find((filter) => filter.type === 'eth_newFilter' && filter.subscriptionOrFilterId === filterId)
@@ -463,4 +467,19 @@ describe('EthereumSubscriptionService', () => {
 		const emittedMessages = postedMessages.filter((message) => message.type === 'result' && 'method' in message && message.method === 'newHeads')
 		assert.equal(emittedMessages.length, 4)
 	})
+})
+
+test('subscription pruning waits for a reconnect and resets the deadline when the socket returns', async () => {
+	const { createSubscriptionReconnectGrace } = await import('../../app/ts/simulation/services/EthereumSubscriptionService.js')
+	let now = 0
+	const expired = createSubscriptionReconnectGrace(() => now)
+	const socket = { tabId: 1, connectionName: 1n }
+	assert.equal(expired(socket, false), false)
+	now = 29_999
+	assert.equal(expired(socket, false), false)
+	assert.equal(expired(socket, true), false)
+	now = 30_001
+	assert.equal(expired(socket, false), false)
+	now += 30_000
+	assert.equal(expired(socket, false), true)
 })

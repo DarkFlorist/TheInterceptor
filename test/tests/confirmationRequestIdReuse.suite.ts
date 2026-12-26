@@ -489,25 +489,25 @@ test('a metadata refresh does not store its visualisation over a re-simulation o
 	}
 })
 
-test.each(['reject', 'noResponse'] as const)('a %s awaiting its terminal-reply write cannot remove a replacement request instance', async (action) => {
+test.each(['reject', 'noResponse'] as const)('a %s preparing its atomic terminal reply cannot remove a replacement request instance', async (action) => {
 	const connections = await startPageConnection()
 	await sendPersonalSignFromPage(connections, FIRST_MESSAGE)
 	const original = await getOnlyPendingRequest()
 	const replacement = { ...original, instanceId: crypto.randomUUID() }
-	let replacedDuringReplyWrite = false
-	browserMock.setStorageSetHandler(async (items, writeStoredItems) => {
-		if (!replacedDuringReplyWrite && 'pendingTerminalReplies' in items) {
-			replacedDuringReplyWrite = true
+	let replacedDuringReplyRead = false
+	browserMock.setStorageGetHandler(async (keys, readStoredItems) => {
+		if (!replacedDuringReplyRead && Array.isArray(keys) && keys.includes('pendingTerminalReplies')) {
+			replacedDuringReplyRead = true
 			await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [replacement] })
 		}
-		writeStoredItems()
+		return readStoredItems()
 	})
 	try {
 		await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, connections, { method: 'popup_confirmDialog', data: { action, uniqueRequestIdentifier: pageRequestIdentifier } })
-		assert.equal(replacedDuringReplyWrite, true)
+		assert.equal(replacedDuringReplyRead, true)
 		assert.equal((await getOnlyPendingRequest()).instanceId, replacement.instanceId)
 	} finally {
-		browserMock.setStorageSetHandler(undefined)
+		browserMock.setStorageGetHandler(undefined)
 	}
 })
 

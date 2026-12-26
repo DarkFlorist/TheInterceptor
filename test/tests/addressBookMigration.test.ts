@@ -184,3 +184,22 @@ describe('address book migration', () => {
 		assert.equal(migratedEntries.some((entry) => typeof entry === 'object' && entry !== null && 'name' in entry && 'type' in entry && entry.name === 'Invalid token' && entry.type === 'contract'), true)
 	})
 })
+
+test('a restart before legacy key cleanup cannot replay the previous address name', async () => {
+	const storage = installBrowserMock()
+	const { migrateAddressBook } = await import('../../app/ts/background/addressBookMigration.js')
+	const contact = { type: 'contact', name: 'Previous', entrySource: 'User', address: '0x0000000000000000000000000000000000001234', chainId: '0x1', useAsActiveAddress: false }
+	storage.userAddressBookEntriesV2 = [contact]
+	const remove = browser.storage.local.remove
+	browser.storage.local.remove = async () => { throw new Error('interrupted cleanup') }
+	try {
+		await assert.rejects(migrateAddressBook(), /interrupted cleanup/)
+	} finally {
+		browser.storage.local.remove = remove
+	}
+	assert.deepEqual(storage.userAddressBookEntriesV2, [])
+	const edited = [{ ...contact, name: 'Edited' }]
+	storage.userAddressBookEntriesV3 = edited
+	await migrateAddressBook()
+	assert.deepEqual(storage.userAddressBookEntriesV3, edited)
+})

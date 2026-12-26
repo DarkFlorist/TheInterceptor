@@ -7,7 +7,7 @@ import { getChainChangeConfirmationPromise, setChainChangeConfirmationPromise } 
 import { getRpcNetworkForChain } from '../rpcListStorage.js'
 import type { RpcNetwork } from '../../types/rpc.js'
 import { type InterceptedRequest, type UniqueRequestIdentifier, doesUniqueRequestIdentifiersMatch } from '../../utils/requests.js'
-import { replyToInterceptedRequest } from '../messageSending.js'
+import { queueTerminalReplyAndAttemptDelivery } from '../terminalReplyDelivery.js'
 import type { SwitchEthereumChainParams } from '../../types/JsonRpc-types.js'
 import type { PopupOrTabId, Website } from '../../types/websiteAccessTypes.js'
 import type { SimulationServicesOwner } from '../../simulation/serviceLifecycle.js'
@@ -38,9 +38,9 @@ export async function resolveChainChange(simulationServicesOwner: SimulationServ
 		if (data === undefined || !doesUniqueRequestIdentifiersMatch(confirmation.data.uniqueRequestIdentifier, data.request.uniqueRequestIdentifier)) throw new Error('Unique request identifier mismatch in change chain')
 		const resolved = await resolve(simulationServicesOwner, websiteTabConnections, confirmation, data.simulationMode)
 		if (resolved.error !== undefined) {
-			replyToInterceptedRequest(websiteTabConnections, { type: 'result', method: 'wallet_switchEthereumChain' as const, error: resolved.error, uniqueRequestIdentifier: data.request.uniqueRequestIdentifier })
+			await queueTerminalReplyAndAttemptDelivery(websiteTabConnections, { type: 'result', method: 'wallet_switchEthereumChain' as const, error: resolved.error, uniqueRequestIdentifier: data.request.uniqueRequestIdentifier })
 		} else {
-			replyToInterceptedRequest(websiteTabConnections, { type: 'result', method: 'wallet_switchEthereumChain' as const, result: resolved.result, uniqueRequestIdentifier: data.request.uniqueRequestIdentifier })
+			await queueTerminalReplyAndAttemptDelivery(websiteTabConnections, { type: 'result', method: 'wallet_switchEthereumChain' as const, result: resolved.result, uniqueRequestIdentifier: data.request.uniqueRequestIdentifier })
 		}
 		if (openedDialog) await closePopupOrTabById(openedDialog)
 		openedDialog = undefined

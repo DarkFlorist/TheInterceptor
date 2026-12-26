@@ -1,0 +1,114 @@
+import * as assert from 'node:assert'
+import { test } from 'bun:test'
+import { createMockPort } from '../harness/browserMock.js'
+import { createPerTestBrowserMockInstaller } from '../harness/perTest.js'
+import { installManualTimers } from '../harness/timers.js'
+import { waitFor } from '../harness/async.js'
+import { requireDefined, readProperty } from '../harness/assertions.js'
+import { INTERCEPTOR_BRIDGE_RECEIPT } from '../../app/shared/ts/bridgeWireProtocol.js'
+import { TransactionConfirmation } from '../../app/ts/types/interceptor-messages.js'
+import { PendingRequestInstanceId } from '../../app/ts/types/accessRequest.js'
+import { getPendingTerminalReplies } from '../../app/ts/background/pendingTerminalReplies.js'
+import { enableDeliveryReceipts } from '../../app/ts/background/messageSending.js'
+import { attemptQueuedTerminalReplyDelivery, flushPendingTerminalRepliesForSocket, queueTerminalReplyAndAttemptDelivery } from '../../app/ts/background/terminalReplyDelivery.js'
+import { websiteSocketToString } from '../../app/ts/background/backgroundUtils.js'
+import { runActiveBridgeRequest, recoverAcknowledgedRequest } from '../../app/ts/background/dialogRecovery.js'
+import { withSilencedConsole } from './consoleSilence.js'
+
+const installBrowserMock = createPerTestBrowserMockInstaller()
+const socket = { tabId: 7, connectionName: 2n }
+const uniqueRequestIdentifier = { requestId: 12, requestSocket: socket }
+const connections = (port: browser.runtime.Port) => new Map([[socket.tabId, { connections: {
+	[websiteSocketToString(socket)]: { port, socket, websiteOrigin: 'test', approved: true, wantsToConnect: false },
+} }]])
+
+test('a disconnected filter reply survives until a replacement listener acknowledges the exact handoff', async () => {
+	installBrowserMock()
+	const first = createMockPort()
+	enableDeliveryReceipts(first.port)
+	const reply = { type: 'result' as const, method: 'eth_getFilterChanges' as const, result: [], uniqueRequestIdentifier }
+	const delivery = queueTerminalReplyAndAttemptDelivery(connections(first.port), reply)
+	await waitFor(() => first.postedMessages.length === 1)
+	first.disconnectFromOtherEnd()
+	assert.equal(await delivery, false)
+	assert.equal((await getPendingTerminalReplies()).length, 1)
+	const second = createMockPort()
+	enableDeliveryReceipts(second.port)
+	const flush = flushPendingTerminalRepliesForSocket(connections(second.port), socket)
+	await waitFor(() => second.postedMessages.length === 1)
+	const deliveryId = requireDefined(readProperty(second.postedMessages[0], 'deliveryId'), 'delivery id')
+	second.receiveMessage({ type: INTERCEPTOR_BRIDGE_RECEIPT, deliveryId: 'stale' })
+	assert.equal((await getPendingTerminalReplies()).length, 1)
+	second.receiveMessage({ type: INTERCEPTOR_BRIDGE_RECEIPT, deliveryId })
+	assert.equal(await flush, 1)
+	assert.deepEqual(await getPendingTerminalReplies(), [])
+})
+
+test('an acknowledged request without a durable owner gets an explicit interruption instead of a replay', async () => {
+	installBrowserMock()
+	const page = createMockPort()
+	await withSilencedConsole(async () => await recoverAcknowledgedRequest(connections(page.port), uniqueRequestIdentifier, 'eth_sendTransaction'))
+	assert.equal(page.postedMessages.length, 1)
+	assert.equal(readProperty(page.postedMessages[0], 'requestId'), 12)
+	assert.equal(readProperty(readProperty(page.postedMessages[0], 'error'), 'code'), -32603)
+})
+
+// Frozen wire examples from before f817bd770 (instance ids) and 98db50ca7 (reviewed confirmation). Do not regenerate them from the current serializer.
+test('legacy pending ids remain readable, while an old popup cannot accept an unreviewed result', () => {
+	assert.equal(PendingRequestInstanceId.parse(undefined), 'legacy')
+	const legacy = { method: 'popup_confirmDialog', data: {
+		action: 'accept', uniqueRequestIdentifier: { requestId: 12, requestSocket: { tabId: 7, connectionName: '0x2' } },
+	} }
+	assert.equal(TransactionConfirmation.safeParse(legacy).success, false)
+	assert.equal(TransactionConfirmation.safeParse({ ...legacy, data: { ...legacy.data, action: 'reject' } }).success, true)
+	assert.equal(TransactionConfirmation.safeParse({ ...legacy, data: { ...legacy.data, forceSend: false, reviewedResultId: 'review' } }).success, true)
+})
+
+test('same-worker recovery waits for an active handler but reports a lost reply once it has finished', async () => {
+	installBrowserMock()
+	const page = createMockPort()
+	const probe = async () => await recoverAcknowledgedRequest(connections(page.port), uniqueRequestIdentifier, 'eth_blockNumber')
+	await runActiveBridgeRequest(uniqueRequestIdentifier, probe)
+	assert.equal(page.postedMessages.length, 0)
+	await withSilencedConsole(probe)
+	assert.equal(page.postedMessages.length, 1)
+})
+
+test('a missed receipt retries on the same live port and stops after acknowledgement', async () => {
+	installBrowserMock()
+	const page = createMockPort()
+	enableDeliveryReceipts(page.port)
+	const timers = installManualTimers()
+	try {
+		await withSilencedConsole(async () => {
+			const delivery = queueTerminalReplyAndAttemptDelivery(connections(page.port), { type: 'result', method: 'eth_getFilterChanges', result: [], uniqueRequestIdentifier })
+			await waitFor(() => page.postedMessages.length === 1)
+			timers.runPending()
+			await delivery
+			assert.equal((await getPendingTerminalReplies()).length, 1)
+			timers.runPending()
+			await waitFor(() => page.postedMessages.length === 2)
+			page.receiveMessage({ type: INTERCEPTOR_BRIDGE_RECEIPT, deliveryId: readProperty(page.postedMessages[1], 'deliveryId') })
+			await waitFor(async () => (await getPendingTerminalReplies()).length === 0)
+			assert.equal(timers.pendingCount(), 0)
+		})
+	} finally {
+		timers.restore()
+	}
+})
+
+test('a reconnect flush winning the MV2 delivery race owns the initial syncing notification', async () => {
+	const mock = installBrowserMock({ manifestVersion: 2 })
+	const { createEthereumSubscription } = await import('../../app/ts/simulation/services/EthereumSubscriptionService.js')
+	const subscription = await createEthereumSubscription({ method: 'eth_subscribe', params: ['syncing'] }, socket, uniqueRequestIdentifier)
+	const page = createMockPort()
+	const live = connections(page.port)
+	const disconnected: typeof live = new Map()
+	mock.handlers.tabMessage = async () => {
+		for (const [tabId, connection] of live) disconnected.set(tabId, connection)
+		await flushPendingTerminalRepliesForSocket(disconnected, socket)
+	}
+	const delivered = await attemptQueuedTerminalReplyDelivery(disconnected, { type: 'result', method: 'eth_subscribe', result: subscription.subscriptionId, uniqueRequestIdentifier })
+	if (delivered === true) subscription.sendInitialMessages(disconnected)
+	assert.deepEqual(page.postedMessages.map((item) => readProperty(item, 'method')), ['eth_subscribe', 'syncing'])
+})

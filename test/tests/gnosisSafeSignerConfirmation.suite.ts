@@ -1175,9 +1175,11 @@ test('adds an unsigned Gnosis Safe proposal and merges a later owner signature i
 	assert.equal(dappReply.result, modules.EthereumBytes32.serialize(safeTxHash))
 
 	const signature = await gnosisSafeTestOwnerAccount.signTypedData(EIP712Message.parse(gnosisSafeTxToTypedDataJson(safeTx)))
+	const signingRequest = { ...safePending, instanceId: crypto.randomUUID(), approvalStatus: { status: 'WaitingForSigner' as const } }
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [signingRequest] })
 	const signedResolution = await modules.resolveGnosisSafeSignerReply(
 		simulator.ethereum,
-		{ ...safePending, approvalStatus: { status: 'WaitingForSigner' } },
+		signingRequest,
 		signature,
 	)
 	assert.equal(signedResolution.status, 'success')

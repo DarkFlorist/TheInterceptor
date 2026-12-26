@@ -1,14 +1,16 @@
 // Initialize browser globals at the extension entry point so reusable modules can load without an extension runtime.
 import 'webextension-polyfill'
 import { refreshAfterSimulationServicesUpdate } from './simulationServiceRefresh.js'
-import { INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE } from '../../shared/ts/bridgeWireProtocol.js'
+import { runActiveBridgeRequest, recoverAcknowledgedRequest, recoverDialogWindows } from './dialogRecovery.js'
+import { INTERCEPTOR_BRIDGE_RECOVER, INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE } from '../../shared/ts/bridgeWireProtocol.js'
 import { serializeInpageReply } from '../types/interceptor-messages.js'
 import { createGnosisSafeAppsCompatibilityFeature, initializeGnosisSafeAppsCompatibility } from './gnosisSafeAppsCompatibilityCoordinator.js'
 import { requireSettingsWithReadableNetwork, getSettingsSnapshot, updateKnownWebsiteMetadata } from './settings.js'
 import { settingsIfRpcConfigurationReady } from './rpcReadySettings.js'
 import { DEFAULT_RPCS } from '../config/defaults.js'
 import { handleInterceptedRequest } from './background.js'
-import { initializeWatchAssetWindowListeners, processWatchAssetQueue } from './windows/watchAsset.js'
+import { resumeAddressBookPublication } from './addressBookChangePublication.js'
+import { initializeWatchAssetWindowListeners, recoverWatchAssetQueue } from './windows/watchAsset.js'
 import { buildCurrentSimulationInput, getUpdatedSimulationState } from './simulationUpdating.js'
 import { popupMessageHandler } from './popupMessageRouting.js'
 import { retrieveWebsiteDetails, updateExtensionBadge, updateExtensionIcon } from './iconHandler.js'
@@ -20,7 +22,7 @@ import type { EthereumClientService } from '../simulation/services/EthereumClien
 import type { RpcRequestLifecycleCallbacks, SlowRpcRequest } from '../simulation/services/EthereumJSONRpcRequestHandler.js'
 import { createRpcConnectionStatusPublisher, slowRpcRequestKey, type DefinedRpcConnectionStatus, type RpcConnectionStatusChangeMethod } from './rpcSlowRequestTracking.js'
 import { getSocketFromPort, isTopFramePort, sendPopupMessageToOpenWindows, websiteSocketToString } from './backgroundUtils.js'
-import { sendSubscriptionMessagesForNewBlock } from '../simulation/services/EthereumSubscriptionService.js'
+import { createSubscriptionReconnectGrace, sendSubscriptionMessagesForNewBlock } from '../simulation/services/EthereumSubscriptionService.js'
 import { Semaphore } from '../utils/semaphore.js'
 import { RawInterceptedRequest, checkAndThrowRuntimeLastError, getFrameOrigins, getHostWithPort, isMissingBrowserTargetError, silenceChromeUnCaughtPromise } from '../utils/requests.js'
 import { DEFAULT_TAB_CONNECTION, ICON_NOT_ACTIVE, METAMASK_ERROR_FAILED_TO_PARSE_REQUEST } from '../utils/constants.js'
@@ -44,15 +46,17 @@ import { prunePendingTerminalRepliesForMissingTabs, removePendingTerminalReplies
 import { createRetriableTerminalStateRecovery } from './terminalStateRecovery.js'
 import { acknowledgeAndTrackBridgeRequest } from './bridgeRequestDelivery.js'
 import { registerWebsiteConnectionAndProvisionallyClaimSignerState } from './signerStateOwnership.js'
-import { sendSubscriptionReplyOrCallBackToPort } from './messageSending.js'
+import { enableDeliveryReceipts, sendSubscriptionReplyOrCallBackToPort } from './messageSending.js'
 import { initializeTabStateStorage } from './tabStateLifecycle.js'
 
+const canPruneSubscription = createSubscriptionReconnectGrace()
 const connections = new Map<number, TabConnection>()
 const safeAppsCompatibility = createGnosisSafeAppsCompatibilityFeature(connections)
 const websiteTabConnections: WebsiteTabConnections = Object.assign(connections, { lifecycle: safeAppsCompatibility.lifecycle })
 let simulationServicesOwner: SimulationServicesOwner | undefined
 const slowRpcRequests = new Map<string, SlowRpcRequest>()
 // Keep request watermarks across port reconnects so replayed messages are acknowledged without being handled twice. Tab removal clears them.
+const worker = crypto.randomUUID()
 const latestReceivedBridgeRequestIds = new Map<string, number>()
 
 function getSimulationServices() {
@@ -173,6 +177,13 @@ async function onContentScriptConnected(waitForStartup: () => Promise<{ simulati
 		},
 		(payload) => {
 			catchAllErrorsAndCall(async () => {
+				if (typeof payload === 'object' && payload !== null && 'type' in payload && payload.type === INTERCEPTOR_BRIDGE_RECOVER) {
+					enableDeliveryReceipts(port)
+					if (!('worker' in payload) || typeof payload.worker !== 'string' || !('requestId' in payload) || typeof payload.requestId !== 'number' || !('method' in payload) || typeof payload.method !== 'string') return
+					await getConnectionInitializationPromise()
+					await recoverAcknowledgedRequest(websiteTabConnections, { requestId: payload.requestId, requestSocket: socket }, payload.method)
+					return
+				}
 				if (!(
 					typeof payload === 'object'
 					&& payload !== null
@@ -182,9 +193,10 @@ async function onContentScriptConnected(waitForStartup: () => Promise<{ simulati
 					&& payload.data !== null
 					&& 'interceptorRequest' in payload.data
 				)) return
+				if ('supportsReceipts' in payload && payload.supportsReceipts === true) enableDeliveryReceipts(port)
 				const rawMessage = RawInterceptedRequest.parse(payload.data)
 				const delivery = acknowledgeAndTrackBridgeRequest(latestReceivedBridgeRequestIds, identifier, rawMessage, () => {
-					port.postMessage({ type: INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE, requestId: rawMessage.requestId })
+					port.postMessage({ type: INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE, worker, requestId: rawMessage.requestId })
 					checkAndThrowRuntimeLastError()
 				})
 				if (delivery === 'duplicate') return
@@ -193,18 +205,20 @@ async function onContentScriptConnected(waitForStartup: () => Promise<{ simulati
 					checkAndThrowRuntimeLastError()
 					return
 				}
-				const { simulationServicesOwner } = await getConnectionInitializationPromise()
-				await pendingRequestLimiter.execute(async () => {
-					const request = {
-						method: rawMessage.method,
-						...'params' in rawMessage ? { params: rawMessage.params } : {},
-						interceptorRequest: rawMessage.interceptorRequest,
-						usingInterceptorWithoutSigner: rawMessage.usingInterceptorWithoutSigner,
-						uniqueRequestIdentifier: { requestId: rawMessage.requestId, requestSocket: socket },
-						...(rawMessage.interceptorInternalRequest === true ? { interceptorInternalRequest: true as const } : {}),
-					}
-					// A connected port outlives RPC switches; each request stage selects services from the owner.
-					return await handleInterceptedRequest(port, websiteOrigin, websitePromise, simulationServicesOwner, socket, request, websiteTabConnections, rpcConnectionStatusPublisher.publishRpcConnectionStatus)
+				await runActiveBridgeRequest({ requestId: rawMessage.requestId, requestSocket: socket }, async () => {
+					const { simulationServicesOwner } = await getConnectionInitializationPromise()
+					await pendingRequestLimiter.execute(async () => {
+						const request = {
+							method: rawMessage.method,
+							...'params' in rawMessage ? { params: rawMessage.params } : {},
+							interceptorRequest: rawMessage.interceptorRequest,
+							usingInterceptorWithoutSigner: rawMessage.usingInterceptorWithoutSigner,
+							uniqueRequestIdentifier: { requestId: rawMessage.requestId, requestSocket: socket },
+							...(rawMessage.interceptorInternalRequest === true ? { interceptorInternalRequest: true as const } : {}),
+						}
+						// A connected port outlives RPC switches; each request stage selects services from the owner.
+						return await handleInterceptedRequest(port, websiteOrigin, websitePromise, simulationServicesOwner, socket, request, websiteTabConnections, rpcConnectionStatusPublisher.publishRpcConnectionStatus)
+					})
 				})
 			})
 		},
@@ -258,9 +272,9 @@ async function newBlockAttemptCallback(blockheader: EthereumBlockHeader, ethereu
 				const { ethereum, tokenPriceService } = getSimulationServices()
 				const updatePopupVisualisationPromise = updatePopupVisualisationIfNeeded(ethereum, tokenPriceService)
 				silenceChromeUnCaughtPromise(updatePopupVisualisationPromise)
-				return await sendSubscriptionMessagesForNewBlock(blockheader.number, ethereumClientService, settings.simulationMode, websiteTabConnections, simulateCurrentStack)
+				return await sendSubscriptionMessagesForNewBlock(blockheader.number, ethereumClientService, settings.simulationMode, websiteTabConnections, simulateCurrentStack, canPruneSubscription)
 			}
-			return await sendSubscriptionMessagesForNewBlock(blockheader.number, ethereumClientService, settings.simulationMode, websiteTabConnections, simulateCurrentStack)
+			return await sendSubscriptionMessagesForNewBlock(blockheader.number, ethereumClientService, settings.simulationMode, websiteTabConnections, simulateCurrentStack, canPruneSubscription)
 		}
 	} catch(error) {
 		if (isExpectedInfrastructureError(error)) return
@@ -300,6 +314,11 @@ async function startup() {
 	simulationServicesOwner = createSimulationServicesOwner(simulatorNetwork, newBlockAttemptCallback, onErrorBlockCallback, refreshAfterSimulationServicesUpdate, async (error) => { await reportUnexpectedError(error, { code: 'simulation_services_refresh_failed' }) }, rpcRequestLifecycleCallbacks)
 	// Missing confirmation windows must be resolved even while the RPC configuration is unavailable.
 	await recoverPendingTerminalState()
+	if (startupSettings !== undefined) {
+		void resumeAddressBookPublication(startupSettings.activeRpcNetwork).catch(async (error: unknown) => {
+			await reportUnexpectedError(error, { code: 'address_book_publication_recovery_failed' })
+		})
+	}
 	const recursiveCheckIfInterceptorShouldSleep = async () => {
 		await catchAllErrorsAndCall(async () => {
 			const ethereum = getSimulationServices().ethereum
@@ -324,6 +343,7 @@ const recoverPendingTerminalState = createRetriableTerminalStateRecovery({
 	recover: async () => {
 		const { ethereum, tokenPriceService } = getSimulationServices()
 		await resolvePendingRequestsForMissingConfirmationWindows(ethereum, tokenPriceService, websiteTabConnections)
+		await recoverDialogWindows(websiteTabConnections)
 		await prunePendingTerminalRepliesForMissingTabs()
 	},
 	onFailure: (error) => {
@@ -361,18 +381,20 @@ const onTabUpdated = async (tabId: number, changeInfo: browser.tabs._OnUpdatedCh
 const onCloseWindow = async (id: number) => await catchAllErrorsAndCall(async () => {
 	await waitForBackgroundStartup()
 	const simulationServices = getSimulationServices()
+	await recoverDialogWindows(websiteTabConnections, { type: 'popup', id })
 	return await onCloseWindowOrTab({ type: 'popup' as const, id }, simulationServices.ethereum, simulationServices.tokenPriceService, websiteTabConnections)
 })
 
 const onCloseTab = async (id: number) => await catchAllErrorsAndCall(async () => {
 	await waitForBackgroundStartup()
 	const simulationServices = getSimulationServices()
+	await recoverDialogWindows(websiteTabConnections, { type: 'tab', id })
 	return await onCloseWindowOrTab({ type: 'tab' as const, id }, simulationServices.ethereum, simulationServices.tokenPriceService, websiteTabConnections)
 })
 
 // MV3 service worker event listeners must be registered synchronously at module load.
 if (initializeWatchAssetWindowListeners()) {
-	void processWatchAssetQueue(undefined).catch(async (error: unknown) => {
+	void recoverWatchAssetQueue().catch(async (error: unknown) => {
 		await reportUnexpectedError(error, { code: 'watch_asset_startup_recovery_failed' })
 	})
 }

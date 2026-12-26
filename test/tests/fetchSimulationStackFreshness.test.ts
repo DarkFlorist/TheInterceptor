@@ -163,6 +163,10 @@ describe('fetch simulation stack freshness', () => {
 		})
 
 		const firstRequest = modules.openFetchSimulationStackDialogOrGetCachedResult(initialSnapshot, true, new Map(), params, website, createRequest(20), socket)
+		const otherSocket = { tabId: 9, connectionName: 14n }
+		const otherRequest = { ...createRequest(23), uniqueRequestIdentifier: { requestId: 23, requestSocket: otherSocket } }
+		const retry = async () => await modules.openFetchSimulationStackDialogOrGetCachedResult(initialSnapshot, true, new Map(), params, website, otherRequest, otherSocket)
+		assert.ok('error' in await retry())
 		await modules.resolveFetchSimulationStackRequest(confirmationSnapshot, new Map(), reject(20))
 		const firstResult = await firstRequest
 		assert.ok('error' in firstResult)
@@ -176,5 +180,10 @@ describe('fetch simulation stack freshness', () => {
 		await modules.resolveFetchSimulationStackRequest(initialSnapshot, new Map(), reject(22))
 		await initialSnapshotRequest
 		assert.equal(popupWindowCreationCount, 2)
+		const retried = retry()
+		const rejection = reject(23)
+		await modules.resolveFetchSimulationStackRequest(initialSnapshot, new Map(), { ...rejection, data: { ...rejection.data, uniqueRequestIdentifier: otherRequest.uniqueRequestIdentifier } })
+		await retried
+		assert.equal(popupWindowCreationCount, 3, 'a busy window must not cache a decision for a different website')
 	})
 })

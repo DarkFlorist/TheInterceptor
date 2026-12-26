@@ -384,3 +384,16 @@ describe('fetch simulation stack confirmation after a background restart', () =>
 		assert.equal((await getFetchSimulationStackRequestPromise())?.uniqueRequestIdentifier.requestId, newRequestIdentifier.requestId)
 	})
 })
+
+test('a restored dialog closed after worker restart leaves a durable interruption for the exact request', async () => {
+	await setUpStoredRequestWithoutPendingWaiter([])
+	const { recoverDialogWindows } = await import('../../app/ts/background/dialogRecovery.js')
+	const { getPendingTerminalReplies } = await import('../../app/ts/background/pendingTerminalReplies.js')
+	await recoverDialogWindows(new Map())
+	openWindowIds.delete(dialogWindowId)
+	await recoverDialogWindows(new Map(), { type: 'popup', id: dialogWindowId })
+	assert.equal(await (await storageVariablesPromise).getFetchSimulationStackRequestPromise(), undefined)
+	const replies = await getPendingTerminalReplies()
+	assert.equal(replies.length, 1)
+	assert.deepEqual(replies[0]?.uniqueRequestIdentifier, uniqueRequestIdentifier)
+})

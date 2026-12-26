@@ -4,7 +4,7 @@ import { serialize } from '../types/wire-types.js'
 import { Semaphore } from './semaphore.js'
 import { assertNever } from './typescript.js'
 
-export type LargeStateStorageKey = 'interceptorTransactionStack' | 'popupVisualisation' | 'safeTransactionStacks'
+export type LargeStateStorageKey = 'interceptorTransactionStack' | 'popupVisualisation' | 'safeTransactionStacks' | 'confirmationReceipts'
 
 const LARGE_STATE_DB_NAME = 'interceptorLargeState'
 const LARGE_STATE_STORE_NAME = 'largeState'
@@ -22,15 +22,9 @@ type LegacyLocalLookup =
 	| { kind: 'found', value: unknown }
 	| { kind: 'missing' }
 
-type LargeStateDeleteMarkerKey =
-	| 'interceptorLargeStateDeleted:interceptorTransactionStack'
-	| 'interceptorLargeStateDeleted:popupVisualisation'
-	| 'interceptorLargeStateDeleted:safeTransactionStacks'
+type LargeStateDeleteMarkerKey = `interceptorLargeStateDeleted:${ LargeStateStorageKey }`
 
-type LargeStateMigratedMarkerKey =
-	| 'interceptorLargeStateMigrated:interceptorTransactionStack'
-	| 'interceptorLargeStateMigrated:popupVisualisation'
-	| 'interceptorLargeStateMigrated:safeTransactionStacks'
+type LargeStateMigratedMarkerKey = `interceptorLargeStateMigrated:${ LargeStateStorageKey }`
 
 export type PreparedLargeStateWrite = {
 	readonly key: LargeStateStorageKey
@@ -160,6 +154,7 @@ function getLegacyDeleteMarkerKey(key: LargeStateStorageKey): LargeStateDeleteMa
 	switch (key) {
 		case 'interceptorTransactionStack': return `${ LARGE_STATE_DELETE_MARKER_PREFIX }interceptorTransactionStack`
 		case 'popupVisualisation': return `${ LARGE_STATE_DELETE_MARKER_PREFIX }popupVisualisation`
+		case 'confirmationReceipts': return `${ LARGE_STATE_DELETE_MARKER_PREFIX }confirmationReceipts`
 		case 'safeTransactionStacks': return `${ LARGE_STATE_DELETE_MARKER_PREFIX }safeTransactionStacks`
 		default: return assertNever(key)
 	}
@@ -169,6 +164,7 @@ function getLegacyMigratedMarkerKey(key: LargeStateStorageKey): LargeStateMigrat
 	switch (key) {
 		case 'interceptorTransactionStack': return `${ LARGE_STATE_MIGRATED_MARKER_PREFIX }interceptorTransactionStack`
 		case 'popupVisualisation': return `${ LARGE_STATE_MIGRATED_MARKER_PREFIX }popupVisualisation`
+		case 'confirmationReceipts': return `${ LARGE_STATE_MIGRATED_MARKER_PREFIX }confirmationReceipts`
 		case 'safeTransactionStacks': return `${ LARGE_STATE_MIGRATED_MARKER_PREFIX }safeTransactionStacks`
 		default: return assertNever(key)
 	}
@@ -178,9 +174,10 @@ async function getLegacyLocalLookup(key: LargeStateStorageKey): Promise<LegacyLo
 	const deleteMarkerKey = getLegacyDeleteMarkerKey(key)
 	const migratedMarkerKey = getLegacyMigratedMarkerKey(key)
 	const localValue = await browser.storage.local.get([key, deleteMarkerKey, migratedMarkerKey])
-	if (Object.prototype.hasOwnProperty.call(localValue, key) && localValue[migratedMarkerKey] === true && localValue[deleteMarkerKey] !== true) return { kind: 'backup', value: localValue[key] }
-	if (Object.prototype.hasOwnProperty.call(localValue, key)) return { kind: 'found', value: localValue[key] }
+	if (localValue[key] !== undefined && localValue[migratedMarkerKey] === true && localValue[deleteMarkerKey] !== true) return { kind: 'backup', value: localValue[key] }
+	if (localValue[key] !== undefined) return { kind: 'found', value: localValue[key] }
 	if (localValue[deleteMarkerKey] === true) return { kind: 'deleted' }
+	if (localValue[migratedMarkerKey] === true) return { kind: 'backup', value: undefined }
 	return { kind: 'missing' }
 }
 
@@ -212,15 +209,6 @@ async function setLegacyLocalValues(writes: readonly PreparedLargeStateWrite[]) 
 	await writeLocalStorage(values)
 }
 
-async function setLegacyLocalValuesMigrated(writes: readonly PreparedLargeStateWrite[]) {
-	const values: Record<string, unknown> = {}
-	for (const write of writes) {
-		values[getLegacyDeleteMarkerKey(write.key)] = false
-		values[getLegacyMigratedMarkerKey(write.key)] = true
-	}
-	await writeLocalStorage(values)
-}
-
 function parseSerializedValue<T>(codec: funtypes.Codec<T>, value: unknown) {
 	const parsed = codec.safeParse(value)
 	return parsed.success ? parsed.value : undefined
@@ -235,7 +223,7 @@ async function getLargeStateValueUnlocked<T>(key: LargeStateStorageKey, codec: f
 			if (wasMigrated) await setLegacyLocalMigrated(key)
 			return parsedLegacyValue
 		}
-		await removeLegacyLocalValue(key)
+		throw new Error(`Unsupported local ${ key } format. Stored data was preserved.`)
 	}
 	if (legacyLocalValue.kind === 'deleted') {
 		const wasRemoved = await removeIndexedDbValue(key)
@@ -247,15 +235,15 @@ async function getLargeStateValueUnlocked<T>(key: LargeStateStorageKey, codec: f
 		if (indexedDbValue.found) {
 			const parsedIndexedDbValue = parseSerializedValue(codec, indexedDbValue.value)
 			if (parsedIndexedDbValue !== undefined) return parsedIndexedDbValue
-			await removeIndexedDbValue(key)
+			throw new Error(`Unsupported IndexedDB ${ key } format. Stored data was preserved.`)
 		}
 	}
 	return undefined
 }
 
 /**
- * Reads authoritative state. Resolves undefined for missing or invalid data (or an absent IndexedDB API),
- * and rejects when storage errors prevent determining the authoritative value. A migrated local backup
+ * Reads authoritative state. Resolves undefined for missing data (or an absent IndexedDB API),
+ * and rejects unsupported formats and storage errors without deleting the data. A migrated local backup
  * cannot recover a failed IndexedDB read because it may be stale. Local-authoritative reads remain valid
  * even if their optional migration fails. Callers must propagate rejection through read/modify/write
  * operations; only a successful undefined result permits an empty default. Report failures at the owning
@@ -277,11 +265,20 @@ async function setLargeStateValuesUnlocked(writes: readonly PreparedLargeStateWr
 	if (writes.length === 0) return
 	if (new Set(writes.map(({ key }) => key)).size !== writes.length) throw new Error('Large state batch contains duplicate keys.')
 	if (canUseIndexedDb()) {
-		const wasStoredInIndexedDb = await setIndexedDbValues(writes)
-		if (wasStoredInIndexedDb) {
-			await setLegacyLocalValuesMigrated(writes)
-			return
+		// Transfer authority while both stores still describe the OLD state. After this barrier a crash following the batch cannot resurrect an authoritative fallback.
+		for (const { key } of writes) {
+			const local = await getLegacyLocalLookup(key)
+			if (local.kind === 'backup') continue
+			if (local.kind === 'missing') {
+				await setLegacyLocalMigrated(key)
+				continue
+			}
+			const transferred = local.kind === 'found' ? await setIndexedDbValue(key, local.value) : await removeIndexedDbValue(key)
+			if (!transferred) return await setLegacyLocalValues(writes)
+			await setLegacyLocalMigrated(key)
 		}
+		const wasStoredInIndexedDb = await setIndexedDbValues(writes)
+		if (wasStoredInIndexedDb) return
 	}
 	await setLegacyLocalValues(writes)
 }

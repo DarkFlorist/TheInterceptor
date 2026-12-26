@@ -1,4 +1,4 @@
-import { INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE, INTERCEPTOR_DIAGNOSTIC_REQUEST, INTERCEPTOR_BRIDGE_PORT_MESSAGE, INTERCEPTOR_BRIDGE_REQUEST_MESSAGE } from '../../shared/ts/bridgeWireProtocol.js'
+import { INTERCEPTOR_BRIDGE_RECEIPT, INTERCEPTOR_BRIDGE_RECOVER, INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE, INTERCEPTOR_DIAGNOSTIC_REQUEST, INTERCEPTOR_BRIDGE_PORT_MESSAGE, INTERCEPTOR_BRIDGE_REQUEST_MESSAGE } from '../../shared/ts/bridgeWireProtocol.js'
 const contentScriptListenerGlobalKey = Symbol.for('TheInterceptor.listenContentScript')
 
 function listenContentScript(connectionName: string | undefined, diagnosticsSource: 'content-script' | 'document-start') {
@@ -127,7 +127,8 @@ function listenContentScript(connectionName: string | undefined, diagnosticsSour
 	const isMissingContentScriptPortReceiverError = (error: Error) => error.message.includes('Could not establish connection. Receiving end does not exist')
 	const isTerminalContentScriptPortError = (error: Error) => error.message.includes('Extension context invalidated')
 	const pendingBridgeMessages: ForwardedBridgeMessage[] = []
-	// Replay and settlement are transport metadata supplied by the inpage and background layers; this proxy does not infer RPC semantics.
+	// Replay and settlement are transport metadata supplied by the inpage and background layers; this proxy does not infer RPC semantics. Probe acknowledged requests on reconnect without replaying wallet actions.
+	const acknowledged = new Map<number, { worker: string, method: string }>()
 	const unsettledReplayableRequests = new Map<number, ForwardedBridgeMessage>()
 	const getSettledBridgeRequestId = (message: unknown) => {
 		if (typeof message !== 'object' || message === null) return undefined
@@ -137,7 +138,9 @@ function listenContentScript(connectionName: string | undefined, diagnosticsSour
 	}
 	const withoutBridgeSettlementMarker = (message: unknown) => {
 		if (typeof message !== 'object' || message === null || !('bridgeRequestSettled' in message)) return message
-		const { bridgeRequestSettled: _bridgeRequestSettled, ...messageWithoutSettlementMarker } = message
+		const { bridgeRequestSettled: _bridgeRequestSettled, ...rest } = message
+		if (!('deliveryId' in rest)) return rest
+		const { deliveryId: _deliveryId, ...messageWithoutSettlementMarker } = rest
 		return messageWithoutSettlementMarker
 	}
 	let inFlightBridgeMessage: ForwardedBridgeMessage | undefined
@@ -211,7 +214,7 @@ function listenContentScript(connectionName: string | undefined, diagnosticsSour
 			if (message === undefined) return
 			inFlightBridgeMessage = message
 			try {
-				port.postMessage({ data: message.data })
+				port.postMessage({ supportsReceipts: true, data: message.data })
 				checkAndThrowRuntimeLastError()
 				return
 			} catch (error: unknown) {
@@ -315,6 +318,9 @@ function listenContentScript(connectionName: string | undefined, diagnosticsSour
 				if (extensionPort !== connectedExtensionPort) return
 				const acknowledgedMessage = pendingBridgeMessages[0]
 				if (acknowledgedMessage?.data.requestId !== messageEvent.requestId) return
+				if (!acknowledgedMessage.replayOnDisconnect && !acknowledgedMessage.data.interceptorInternalRequest && 'worker' in messageEvent && typeof messageEvent.worker === 'string') {
+					acknowledged.set(messageEvent.requestId, { worker: messageEvent.worker, method: acknowledgedMessage.data.method })
+				}
 				pendingBridgeMessages.shift()
 				inFlightBridgeMessage = undefined
 				flushPendingBridgeMessages(connectedExtensionPort)
@@ -331,10 +337,17 @@ function listenContentScript(connectionName: string | undefined, diagnosticsSour
 					reportInterceptorError(createForwardedDiagnosticsFromRaw(diagnosticsSource, 'forward background message', 'Inpage MessagePort is not connected', messageEvent, getForwardedDiagnosticsRequestContext(messageEvent)))
 					return
 				}
+				const deliveryId = 'deliveryId' in messageEvent && typeof messageEvent.deliveryId === 'string' ? messageEvent.deliveryId : undefined
 				inpagePort.postMessage(withoutBridgeSettlementMarker(messageEvent))
 				checkAndThrowRuntimeLastError()
 				const settledBridgeRequestId = getSettledBridgeRequestId(messageEvent)
-				if (settledBridgeRequestId !== undefined) settleReplayableRequest(settledBridgeRequestId)
+				if (settledBridgeRequestId !== undefined) {
+					if (deliveryId !== undefined) connectedExtensionPort.postMessage({ type: INTERCEPTOR_BRIDGE_RECEIPT, deliveryId })
+					acknowledged.delete(settledBridgeRequestId)
+					settleReplayableRequest(settledBridgeRequestId)
+				} else if ('type' in messageEvent && messageEvent.type === 'forwardToSigner' && 'requestId' in messageEvent && typeof messageEvent.requestId === 'number') {
+					acknowledged.delete(messageEvent.requestId)
+				}
 			} catch (error) {
 				console.error(error)
 			}
@@ -346,6 +359,7 @@ function listenContentScript(connectionName: string | undefined, diagnosticsSour
 			const disconnectError = lastError?.message === undefined ? undefined : new Error(lastError.message)
 			reconnectAfterPortFailure(connectedExtensionPort, disconnectError)
 		})
+		for (const [requestId, request] of acknowledged) connectedExtensionPort.postMessage({ type: INTERCEPTOR_BRIDGE_RECOVER, requestId, ...request })
 		flushPendingBridgeMessages(connectedExtensionPort)
 		return connectedExtensionPort
 	}

@@ -178,7 +178,7 @@ async function persistGnosisSafeTransaction(
 					preSimulationTransaction: { ...transaction, safeTransaction: persistedStackTransaction },
 				}] }
 			return { safeTransactionStacks, interceptorTransactionStack }
-		})
+		}, { instance: pendingTransaction, result: funtypes.String.parse(EthereumBytes32.serialize(safeSigningRequest.safeTxHash)) })
 	} catch (error) {
 		if (!isGnosisSafeContractValidationFailure(error)) throw error
 		return signerError(`Gnosis Safe proposal could not be persisted: ${ getErrorMessage(error) ?? 'The local Gnosis Safe proposal stack changed.' }`)
