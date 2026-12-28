@@ -9,7 +9,7 @@ import { authorizesExecutedCall, type SimulatedTransaction, type SimulationState
 import { stringToBytes, keccak256 } from '../../utils/ethereumPrimitives.js'
 import { type IUnsignedTransaction1559, type IUnsignedTransaction7702, rlpEncode } from '../../utils/ethereum.js'
 import type { EthGetLogsResponse, EthGetLogsRequest, EthGetStorageAtResponse, EthTransactionReceiptResponse, PartialEthereumTransaction, EthGetFeeHistoryResponse, FeeHistory } from '../../types/JsonRpc-types.js'
-import { assertNever, modifyObject } from '../../utils/typescript.js'
+import { assertNever, isBigint, modifyObject } from '../../utils/typescript.js'
 import type { EthSimulateV1BlockHeader, EthSimulateV1BlockTag, EthSimulateV1CallResult, EthSimulateV1Params, EthSimulateV1Result, StateOverrides } from '../../types/ethSimulate-types.js'
 import type { BlockCalls as SimulateBlockCalls } from '../../types/ethSimulate-types.js'
 import { stripLeadingZeros } from '../../utils/typed-arrays.js'
@@ -939,6 +939,9 @@ export const getSimulatedCode = async (ethereumClientService: EthereumClientServ
 	return await getSimulatedCodeWithInput(ethereumClientService, requestAbortController, toSimulationStateInputMinimalData(simulationState.value.simulationStateInput), address, blockTag)
 }
 
+// Nodes count one slot per simulated block, whatever its timestamp. A parent without a slot predates EIP-7843, or is the last block before the fork; the two look the same here, so the simulated block gets no slot either.
+const getSlotNumberFromParent = (parentBlock: NonNullable<EthereumBlockHeader>, blockNumber: bigint) => parentBlock.slotNumber === undefined ? undefined : parentBlock.slotNumber + blockNumber - parentBlock.number
+
 const getSimulatedMockBlockFromPreparedContext = async (
 	context: PreparedSimulationExecutionContext,
 	blockIndex: number,
@@ -946,6 +949,7 @@ const getSimulatedMockBlockFromPreparedContext = async (
 	const block = context.executionBlocks[blockIndex]
 	if (block === undefined) return null
 	const parentBlock = context.parentBlock
+	const slotNumber = getSlotNumberFromParent(parentBlock, block.blockNumber)
 	return {
 		author: parentBlock.miner,
 		difficulty: parentBlock.difficulty,
@@ -977,6 +981,8 @@ const getSimulatedMockBlockFromPreparedContext = async (
 		)),
 		withdrawals: [],
 		withdrawalsRoot: 0n, // TODO: this is wrong
+		// The node did not simulate this block, so its requestsHash and blockAccessListHash are unknown and left out: the parent's describe another block.
+		...(slotNumber !== undefined ? { slotNumber } : {}),
 	} as const
 }
 
@@ -1104,31 +1110,31 @@ export const ethSimulateV1FromInput = async (
 	request: EthSimulateV1Params,
 ): Promise<EthSimulateV1Result> => {
 	const resolvedSimulationInput = getResolvedSimulationInputValue(simulationStateInput)
-	if (resolvedSimulationInput === undefined || isEmptySimulationInput(resolvedSimulationInput)) return await ethereumClientService.ethSimulateV1Request(request, requestAbortController)
+	if (resolvedSimulationInput === undefined || isEmptySimulationInput(resolvedSimulationInput)) return await ethereumClientService.ethSimulateV1PassthroughForWebsite(request, requestAbortController)
 
 	const parentBlockTag = getEthSimulateV1ParentBlockTag(request)
 	let shouldPrepareSimulationContext: boolean
 	try {
 		shouldPrepareSimulationContext = await shouldPrepareEthSimulateV1SimulationContextForBlockTag(ethereumClientService, requestAbortController, parentBlockTag)
 	} catch (error) {
-		if (isEthSimulateV1BlockHashTag(parentBlockTag)) return await ethereumClientService.ethSimulateV1Request(request, requestAbortController)
+		if (isEthSimulateV1BlockHashTag(parentBlockTag)) return await ethereumClientService.ethSimulateV1PassthroughForWebsite(request, requestAbortController)
 		throw error
 	}
 	if (!shouldPrepareSimulationContext) {
-		return await ethereumClientService.ethSimulateV1Request(request, requestAbortController)
+		return await ethereumClientService.ethSimulateV1PassthroughForWebsite(request, requestAbortController)
 	}
 
 	let context: PreparedSimulationExecutionContext | undefined
 	try {
 		context = await createPreparedSimulationExecutionContext(ethereumClientService, requestAbortController, resolvedSimulationInput)
 	} catch (error) {
-		if (isEthSimulateV1BlockHashTag(parentBlockTag)) return await ethereumClientService.ethSimulateV1Request(request, requestAbortController)
+		if (isEthSimulateV1BlockHashTag(parentBlockTag)) return await ethereumClientService.ethSimulateV1PassthroughForWebsite(request, requestAbortController)
 		throw error
 	}
-	if (context === undefined) return await ethereumClientService.ethSimulateV1Request(request, requestAbortController)
+	if (context === undefined) return await ethereumClientService.ethSimulateV1PassthroughForWebsite(request, requestAbortController)
 
 	const simulationPrefixBlockCount = getEthSimulateV1SimulationPrefixBlockCount(context, parentBlockTag)
-	if (simulationPrefixBlockCount === undefined) return await ethereumClientService.ethSimulateV1Request(request, requestAbortController)
+	if (simulationPrefixBlockCount === undefined) return await ethereumClientService.ethSimulateV1PassthroughForWebsite(request, requestAbortController)
 	if (request.params[0].validation === true) throwEthSimulateV1ValidationWithSimulationStackError()
 
 	const simulationPrefixBlockStateCalls = context.prepared.request.params[0].blockStateCalls.slice(0, simulationPrefixBlockCount)
@@ -1143,7 +1149,7 @@ export const ethSimulateV1FromInput = async (
 		method: request.method,
 		params: [payload, context.parentBlock.number],
 	}
-	const result = await ethereumClientService.ethSimulateV1Request(prefixedRequest, requestAbortController)
+	const result = await ethereumClientService.ethSimulateV1PassthroughForWebsite(prefixedRequest, requestAbortController)
 	if (result.length < simulationPrefixBlockStateCalls.length) throw new Error('eth_simulateV1 returned fewer blocks than the prepared simulation prefix')
 	return withEthSimulateV1VisibleParentHash(
 		result.slice(simulationPrefixBlockStateCalls.length),
@@ -1447,6 +1453,7 @@ async function getSimulatedMockBlock(ethereumClientService: EthereumClientServic
 	const blockHash = getHashOfSimulatedBlock(simulationState, blockDelta)
 	const blockNumber = getSimulationBlockNumber(simulationState, blockDelta)
 	const baseFeePerGas = simulatedBlock?.blockBaseFeePerGas ?? getNextBaseFeePerGas(parentBlock.gasUsed, parentBlock.gasLimit, parentBlock.baseFeePerGas)
+	const slotNumber = blockHeaderTemplate?.slotNumber ?? getSlotNumberFromParent(parentBlock, blockNumber)
 	return {
 		author: blockHeaderTemplate?.miner ?? parentBlock.miner,
 		difficulty: blockHeaderTemplate?.difficulty ?? parentBlock.difficulty,
@@ -1481,6 +1488,9 @@ async function getSimulatedMockBlock(ethereumClientService: EthereumClientServic
 		...(blockHeaderTemplate?.excessBlobGas !== undefined ? { excessBlobGas: blockHeaderTemplate.excessBlobGas } : {}),
 		...(blockHeaderTemplate?.parentBeaconBlockRoot !== undefined ? { parentBeaconBlockRoot: blockHeaderTemplate.parentBeaconBlockRoot } : {}),
 		...(blockHeaderTemplate?.withdrawalsRoot !== undefined ? { withdrawalsRoot: blockHeaderTemplate.withdrawalsRoot } : {}),
+		...(blockHeaderTemplate?.requestsHash !== undefined ? { requestsHash: blockHeaderTemplate.requestsHash } : {}),
+		...(blockHeaderTemplate?.blockAccessListHash !== undefined ? { blockAccessListHash: blockHeaderTemplate.blockAccessListHash } : {}),
+		...(slotNumber !== undefined ? { slotNumber } : {}),
 	} as const
 }
 
@@ -1685,6 +1695,9 @@ const simulatedCallWithOptions = async (...[ethereumClientService, requestAbortC
 	}
 }
 
+// The queried contract chooses this reply: an address without code succeeds with nothing, and a contract can return any number of bytes. Only a single word is a balance. ERC20 and ERC1155 balanceOf and Multicall3's getEthBalance all return one uint256, so the ERC20 definition decodes each of them.
+const decodeBalance = (returnData: `0x${ string }` | Uint8Array) => decodeFunctionOutputSafely(Erc20ABI, 'balanceOf', returnData, isBigint)
+
 export const getSimulatedErc20Balance = async (
 	ethereumClientService: EthereumClientService,
 	requestAbortController: AbortController | undefined,
@@ -1701,7 +1714,7 @@ export const getSimulatedErc20Balance = async (
 		maxPriorityFeePerGas: 0n,
 	}, 'latest', { purpose: 'state-read' })
 	if ('error' in response) return undefined
-	return decodeFunctionOutputSafely(Erc20ABI, 'balanceOf', response.result, (value): value is bigint => typeof value === 'bigint')
+	return decodeBalance(response.result)
 }
 
 // prefer the node-provided simulated block hash when available, and fall back to a deterministic synthetic hash for grouped logical blocks
@@ -1772,7 +1785,7 @@ const getSimulatedTokenBalances = async (ethereumClientService: EthereumClientSe
 			token: balanceQuery.token,
 			tokenId: 'tokenId' in balanceQuery ? balanceQuery.tokenId : undefined,
 			owner: balanceQuery.owner,
-			balance: singleCallResult.success ? EthereumQuantity.parse(singleCallResult.returnData) : undefined
+			balance: singleCallResult.success ? decodeBalance(singleCallResult.returnData) : undefined
 		}
 	})
 }
