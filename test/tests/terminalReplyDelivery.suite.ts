@@ -673,7 +673,7 @@ test('socket flush during terminal reply queueing keeps the completion marker fo
 
 	await modules.queueTerminalReply(terminalReply)
 	assert.equal(await modules.flushPendingTerminalRepliesForSocket(websiteTabConnections, socket), 1)
-	assert.equal(await modules.attemptQueuedTerminalReplyDelivery(websiteTabConnections, terminalReply), true)
+	assert.equal(await modules.attemptQueuedTerminalReplyDelivery(websiteTabConnections, terminalReply.uniqueRequestIdentifier), true)
 	assert.equal(postedMessages.length, 1)
 	assert.deepEqual(await modules.getPendingTerminalReplies(), [])
 })

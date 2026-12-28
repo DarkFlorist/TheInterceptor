@@ -6,9 +6,10 @@ import { createSimulationCallParams, getSimulatedBalanceFromInput, getSimulatedB
 import { DEFAULT_CALL_ADDRESS, ERROR_INTERCEPTOR_GET_CODE_FAILED } from '../utils/constants.js'
 import type { WebsiteTabConnections } from '../types/user-interface-types.js'
 import type { ResolvedExecutionSimulationState, ResolvedSimulationInput } from '../types/visualizer-types.js'
+import { saveSubscriptionChangeWithReply } from './subscriptionReplies.js'
 import { openChangeChainDialog } from './windows/changeChain.js'
 import type { InterceptedRequest, WebsiteSocket } from '../utils/requests.js'
-import type { EstimateGasParams, EthBalanceParams, EthBlockByHashParams, EthBlockByNumberParams, EthCallParams, EthGetStorageAtParams, EthNewFilter, EthGetLogsParams, EthSubscribeParams, EthUnSubscribeParams, FeeHistory, GetCode, GetFilterChanges, GetSimulationStack, GetTransactionCount, SwitchEthereumChainParams, TransactionByHashParams, TransactionReceiptParams, UninstallFilter, GetFilterLogs, InterceptorError } from '../types/JsonRpc-types.js'
+import type { EstimateGasParams, EthBalanceParams, EthBlockByHashParams, EthBlockByNumberParams, EthCallParams, EthGetStorageAtParams, EthNewFilter, EthGetLogsParams, EthGetLogsResponse, EthSubscribeParams, EthUnSubscribeParams, FeeHistory, GetCode, GetFilterChanges, GetSimulationStack, GetTransactionCount, SwitchEthereumChainParams, TransactionByHashParams, TransactionReceiptParams, UninstallFilter, GetFilterLogs, InterceptorError } from '../types/JsonRpc-types.js'
 import type { EthSimulateV1Params } from '../types/ethSimulate-types.js'
 import type { Website } from '../types/websiteAccessTypes.js'
 import { METAMASK_ERROR_BLANKET_ERROR } from '../utils/constants.js'
@@ -77,13 +78,12 @@ export async function estimateGas(ethereumClientService: EthereumClientService, 
 	return { type: 'result' as const, method: request.method, result: estimatedGas.gas }
 }
 
-export async function subscribe(websiteTabConnections: WebsiteTabConnections, socket: WebsiteSocket, request: EthSubscribeParams, uniqueRequestIdentifier: UniqueRequestIdentifier) {
-	const { sendInitialMessages, ...committed } = await createEthereumSubscription(request, socket, uniqueRequestIdentifier)
-	return { ...committed, afterReplyDelivered: () => sendInitialMessages(websiteTabConnections) }
+export async function subscribe(socket: WebsiteSocket, request: EthSubscribeParams, uniqueRequestIdentifier: UniqueRequestIdentifier) {
+	return await createEthereumSubscription(request, socket, saveSubscriptionChangeWithReply((result: string) => ({ type: 'result' as const, method: request.method, result, uniqueRequestIdentifier })))
 }
 
 export async function unsubscribe(socket: WebsiteSocket, request: EthUnSubscribeParams, uniqueRequestIdentifier: UniqueRequestIdentifier) {
-	return await removeEthereumSubscription(socket, request.method, request.params[0], uniqueRequestIdentifier)
+	return await removeEthereumSubscription(socket, request.params[0], saveSubscriptionChangeWithReply((result: boolean) => ({ type: 'result' as const, method: request.method, result, uniqueRequestIdentifier })))
 }
 
 export async function getAccounts(activeAddress: bigint | undefined) {
@@ -193,15 +193,15 @@ export async function feeHistory(ethereumClientService: EthereumClientService, r
 }
 
 export async function installNewFilter(socket: WebsiteSocket, request: EthNewFilter, ethereumClientService: EthereumClientService, simulationInput: ResolvedSimulationInput, uniqueRequestIdentifier: UniqueRequestIdentifier) {
-	return await createNewFilter(request, socket, ethereumClientService, undefined, simulationInput, uniqueRequestIdentifier)
+	return await createNewFilter(request, socket, ethereumClientService, undefined, simulationInput, saveSubscriptionChangeWithReply((result: string) => ({ type: 'result' as const, method: request.method, result, uniqueRequestIdentifier })))
 }
 
 export async function uninstallNewFilter(socket: WebsiteSocket, request: UninstallFilter, uniqueRequestIdentifier: UniqueRequestIdentifier) {
-	return await removeEthereumSubscription(socket, request.method, request.params[0], uniqueRequestIdentifier)
+	return await removeEthereumSubscription(socket, request.params[0], saveSubscriptionChangeWithReply((result: boolean) => ({ type: 'result' as const, method: request.method, result, uniqueRequestIdentifier })))
 }
 
 export async function getFilterChanges(socket: WebsiteSocket, request: GetFilterChanges, ethereumClientService: EthereumClientService, simulationState: ResolvedExecutionSimulationState, uniqueRequestIdentifier: UniqueRequestIdentifier) {
-	return await getEthFilterChanges(socket, request.params[0], ethereumClientService, undefined, simulationState, uniqueRequestIdentifier)
+	return await getEthFilterChanges(socket, request.params[0], ethereumClientService, undefined, simulationState, saveSubscriptionChangeWithReply((result: EthGetLogsResponse) => ({ type: 'result' as const, method: request.method, result, uniqueRequestIdentifier })))
 		?? { kind: 'plain' as const, reply: { type: 'result' as const, method: request.method, error: { code: METAMASK_ERROR_BLANKET_ERROR, message: 'No filter found for identifier' } } }
 }
 

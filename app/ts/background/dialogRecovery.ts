@@ -100,7 +100,7 @@ export async function recoverDialogWindows(connections: WebsiteTabConnections, c
 				}
 				return queuedReplies
 			})
-			for (const reply of queuedReplies) await attemptQueuedTerminalReplyDelivery(connections, reply)
+			for (const reply of queuedReplies) await attemptQueuedTerminalReplyDelivery(connections, reply.uniqueRequestIdentifier)
 		}
 		if (closed !== undefined) restoredWindows.delete(getPopupOrTabKey(closed))
 	})

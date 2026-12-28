@@ -4,12 +4,11 @@ import { reportLocalRecovery, surfaceFailures } from '../utils/errors.js'
 import { getUniqueRequestIdentifierString, type UniqueRequestIdentifier, type WebsiteSocket } from '../utils/requests.js'
 import { createScopedKeyedSerialExecutor } from '../utils/semaphore.js'
 import { websiteSocketToString } from './backgroundUtils.js'
-import { sendInitialSubscriptionMessages } from '../simulation/services/EthereumSubscriptionService.js'
+import { runTerminalReplyFollowUp } from './terminalReplyFollowUps.js'
 import { deliverDurableReply } from './messageSending.js'
-import { attemptDeliveryAfterManifestV2Reconnect } from './manifestV2Reconnect.js'
+import { attemptSocketDeliveryAfterManifestV2Reconnect } from './manifestV2Reconnect.js'
 import type { PendingRequestInstance } from '../types/accessRequest.js'
 import { finishPendingConfirmation } from './confirmationReplies.js'
-import { getEthereumSubscriptionsAndFilters } from './storageVariables.js'
 import { appendPendingTerminalReply, getPendingTerminalReplies, getSavedTerminalReply, getTerminalReplyGeneration, removeDeliveredTerminalReply } from './pendingTerminalReplies.js'
 import { createBackoffRetryScheduler } from '../utils/retryScheduler.js'
 
@@ -31,11 +30,17 @@ async function finishPreviouslyDeliveredTerminalReply(id: UniqueRequestIdentifie
 	return true
 }
 
-async function recordSuccessfulTerminalReplyDelivery(id: UniqueRequestIdentifier, generation: number, keepCompletionMarker: boolean) {
+async function recordSuccessfulTerminalReplyDelivery(websiteTabConnections: WebsiteTabConnections, { reply, generation }: { readonly reply: InterceptedRequestForward, readonly generation: number }, keepCompletionMarker: boolean) {
+	const id = reply.uniqueRequestIdentifier
 	const identifier = getUniqueRequestIdentifierString(id)
 	completedTerminalReplies.set(identifier, generation)
-	await removeDeliveredTerminalReply(id, generation)
-	if (!keepCompletionMarker) completedTerminalReplies.delete(identifier)
+	try {
+		await removeDeliveredTerminalReply(id, generation)
+		if (!keepCompletionMarker) completedTerminalReplies.delete(identifier)
+	} finally {
+		// The page has the reply even when the outbox cleanup fails, and a later attempt only repeats the cleanup.
+		await runTerminalReplyFollowUp(websiteTabConnections, reply)
+	}
 }
 
 export async function queueTerminalReply(message: InterceptedRequestForward, instance?: PendingRequestInstance) {
@@ -56,29 +61,28 @@ export async function queueTerminalReply(message: InterceptedRequestForward, ins
 	}
 }
 
-export async function attemptQueuedTerminalReplyDelivery(websiteTabConnections: WebsiteTabConnections, message: InterceptedRequestForward) {
-	const identifier = getUniqueRequestIdentifierString(message.uniqueRequestIdentifier)
-	const generation = getTerminalReplyGeneration(message.uniqueRequestIdentifier)
+// Delivers the reply saved for the request. Returns undefined when nothing is saved, because a connecting port already flushed the reply, or when its receipt timed out and the delivery is retried.
+export async function attemptQueuedTerminalReplyDelivery(websiteTabConnections: WebsiteTabConnections, id: UniqueRequestIdentifier) {
+	const identifier = getUniqueRequestIdentifierString(id)
+	const generation = getTerminalReplyGeneration(id)
 	const existingProduction = terminalReplyProductions.get(identifier)
 	if (existingProduction?.generation === generation) return await existingProduction.delivery
 	const delivery = (async () => {
 		const deliver = async () => await runTerminalReplyDeliverySerially(terminalReplyDeliveryScope, identifier, async () => {
-			// A winning socket flush already sent the subscription's initial messages. Only a fresh delivery should run the producer's follow-up.
-			const saved = await getSavedTerminalReply(message.uniqueRequestIdentifier)
-			if (await finishPreviouslyDeliveredTerminalReply(message.uniqueRequestIdentifier, saved?.generation)) return message.type === 'result' && message.method === 'eth_subscribe' ? undefined : true
-			// A subscription commit goes straight to storage. A connecting port may already have flushed it and sent its initial notifications.
+			const saved = await getSavedTerminalReply(id)
+			if (await finishPreviouslyDeliveredTerminalReply(id, saved?.generation)) return true
 			if (saved === undefined) return undefined
 			const outcome = await deliverDurableReply(websiteTabConnections, saved.reply)
 			if (outcome === 'timeout') {
-				const socket = message.uniqueRequestIdentifier.requestSocket
+				const socket = id.requestSocket
 				const port = websiteTabConnections.get(socket.tabId)?.connections[websiteSocketToString(socket)]?.port
 				if (port !== undefined) await retrySocketFlush(websiteTabConnections, socket, port, new Error('Terminal reply receipt timed out.'))
 				return undefined
 			}
-			if (outcome === true) await recordSuccessfulTerminalReplyDelivery(message.uniqueRequestIdentifier, saved.generation, false)
+			if (outcome === true) await recordSuccessfulTerminalReplyDelivery(websiteTabConnections, saved, false)
 			return outcome
 		})
-		return await attemptDeliveryAfterManifestV2Reconnect(websiteTabConnections, message, deliver)
+		return await attemptSocketDeliveryAfterManifestV2Reconnect(websiteTabConnections, id.requestSocket, deliver)
 	})()
 	const production = { generation, delivery }
 	terminalReplyProductions.set(identifier, production)
@@ -95,32 +99,25 @@ export async function attemptQueuedTerminalReplyDelivery(websiteTabConnections: 
 
 export async function queueTerminalReplyAndAttemptDelivery(websiteTabConnections: WebsiteTabConnections, message: InterceptedRequestForward) {
 	await queueTerminalReply(message)
-	return await attemptQueuedTerminalReplyDelivery(websiteTabConnections, message)
+	return await attemptQueuedTerminalReplyDelivery(websiteTabConnections, message.uniqueRequestIdentifier)
 }
 
-async function flushPendingTerminalReply(websiteTabConnections: WebsiteTabConnections, socket: WebsiteSocket, id: UniqueRequestIdentifier): Promise<'delivered' | 'notDelivered' | 'timeout'> {
+async function flushPendingTerminalReply(websiteTabConnections: WebsiteTabConnections, id: UniqueRequestIdentifier): Promise<'delivered' | 'notDelivered' | 'timeout'> {
 	const identifier = getUniqueRequestIdentifierString(id)
 	return await runTerminalReplyDeliverySerially(terminalReplyDeliveryScope, identifier, async () => {
 		// Another delivery may have finished or a newer reply may have been saved while this one waited for its turn.
 		const saved = await getSavedTerminalReply(id)
 		if (saved === undefined) return 'notDelivered'
-		const { reply, generation } = saved
 		const hasProducer = () => terminalReplyProductions.has(identifier) || terminalReplyReservations.has(identifier)
-		if (completedTerminalReplies.get(identifier) === generation) {
-			await removeDeliveredTerminalReply(id, generation)
+		if (completedTerminalReplies.get(identifier) === saved.generation) {
+			await removeDeliveredTerminalReply(id, saved.generation)
 			if (!hasProducer()) completedTerminalReplies.delete(identifier)
 			return 'notDelivered'
 		}
-		const delivery = await deliverDurableReply(websiteTabConnections, reply)
+		const delivery = await deliverDurableReply(websiteTabConnections, saved.reply)
 		if (delivery === 'timeout') return 'timeout'
 		if (delivery !== true) return 'notDelivered'
-		await recordSuccessfulTerminalReplyDelivery(id, generation, hasProducer())
-		if (reply.type === 'result' && reply.method === 'eth_subscribe' && 'result' in reply && typeof reply.result === 'string') {
-			const subscriptionId = reply.result
-			const subscriptions = await getEthereumSubscriptionsAndFilters()
-			const subscription = subscriptions.find((item) => item.subscriptionOrFilterId === subscriptionId && websiteSocketToString(item.subscriptionCreatorSocket) === websiteSocketToString(socket))
-			if (subscription !== undefined && subscription.type !== 'eth_newFilter') sendInitialSubscriptionMessages(websiteTabConnections, subscription)
-		}
+		await recordSuccessfulTerminalReplyDelivery(websiteTabConnections, saved, hasProducer())
 		return 'delivered'
 	})
 }
@@ -128,7 +125,7 @@ async function flushPendingTerminalReply(websiteTabConnections: WebsiteTabConnec
 export async function flushPendingTerminalRepliesForSocket(websiteTabConnections: WebsiteTabConnections, socket: WebsiteSocket) {
 	const socketReplies = (await getPendingTerminalReplies()).filter(({ uniqueRequestIdentifier: { requestSocket } }) => requestSocket.tabId === socket.tabId && requestSocket.connectionName === socket.connectionName)
 	// Wait for all receipts at once, so an unresponsive page costs one receipt timeout however many replies it has. Every delivery settles before the first failure is thrown.
-	const deliveries = await Promise.allSettled(socketReplies.map(async (reply) => await flushPendingTerminalReply(websiteTabConnections, socket, reply.uniqueRequestIdentifier)))
+	const deliveries = await Promise.allSettled(socketReplies.map(async (reply) => await flushPendingTerminalReply(websiteTabConnections, reply.uniqueRequestIdentifier)))
 	const outcomes = deliveries.flatMap((delivery) => delivery.status === 'fulfilled' ? [delivery.value] : [])
 	const failures: unknown[] = deliveries.flatMap((delivery) => delivery.status === 'rejected' ? [delivery.reason] : [])
 	await surfaceFailures(failures, async (failure) => await reportLocalRecovery(failure, { source: 'pending_terminal_replies', code: 'pending_terminal_reply_flush_failed', message: 'A terminal reply could not be flushed and stays queued.' }))

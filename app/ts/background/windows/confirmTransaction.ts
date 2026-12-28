@@ -481,7 +481,7 @@ async function resolveReadPendingRequest(ethereum: EthereumClientService, tokenP
 		const queued = await queueTerminalReply(terminalReply, pendingTransactionOrMessage)
 		if (queued === undefined) return false
 		try {
-			return await attemptQueuedTerminalReplyDelivery(websiteTabConnections, queued)
+			return await attemptQueuedTerminalReplyDelivery(websiteTabConnections, queued.uniqueRequestIdentifier)
 		} finally {
 			// The request already left the confirmation queue, so its window is updated even when delivery throws. The delivery error still reaches the caller once the window is updated.
 			await updateViewAfterPendingRequestRemoved(simulationStack)
@@ -619,7 +619,7 @@ export async function resolvePendingRequestsForMissingConfirmationWindows(ethere
 		if (receipt.status === 'found') {
 			await reportLocalRecovery(new Error('Recovered a committed request'), { code: 'confirmation_completion_recovered', message: 'Restored a saved result after interrupted confirmation cleanup.' })
 			const queued = await queueTerminalReply(createReplyFromReceipt(transaction, receipt.result), transaction)
-			if (queued !== undefined) await attemptQueuedTerminalReplyDelivery(websiteTabConnections, queued)
+			if (queued !== undefined) await attemptQueuedTerminalReplyDelivery(websiteTabConnections, queued.uniqueRequestIdentifier)
 			continue
 		}
 		const windowIdentifier = `${ transaction.popupOrTabId.type }:${ transaction.popupOrTabId.id }`

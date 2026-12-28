@@ -1,14 +1,12 @@
-import type { EthNewFilter, EthSubscribeParams } from '../../types/JsonRpc-types.js'
+import type { EthGetLogsResponse, EthNewFilter, EthSubscribeParams } from '../../types/JsonRpc-types.js'
 import { hasOwnKey } from '../../utils/typescript.js'
 import type { EthereumClientService } from './EthereumClientService.js'
-import { commitWithTerminalReply } from '../../background/pendingTerminalReplies.js'
-import type { InterceptedRequestForward } from '../../types/interceptor-messages.js'
-import { changeEthereumSubscriptionsAndFiltersExclusively, getEthereumSubscriptionsAndFilters, updateEthereumSubscriptionsAndFilters } from '../../background/storageVariables.js'
+import { getEthereumSubscriptionsAndFilters, updateEthereumSubscriptionsAndFilters } from '../../background/storageVariables.js'
 import type { EthereumSubscriptionsAndFilters, ResolvedExecutionSimulationState, ResolvedSimulationInput } from '../../types/visualizer-types.js'
 import type { WebsiteTabConnections } from '../../types/user-interface-types.js'
 import { getSimulatedBlockFromInput, getSimulatedBlockNumber, getSimulatedBlockNumberFromInput, getSimulatedLogs } from './SimulationModeEthereumClientService.js'
 import { sendSubscriptionReplyOrCallBack } from '../../background/messageSending.js'
-import type { UniqueRequestIdentifier, WebsiteSocket } from '../../utils/requests.js'
+import type { WebsiteSocket } from '../../utils/requests.js'
 import { websiteSocketToString } from '../../background/backgroundUtils.js'
 import { createScopedKeyedSerialExecutor } from '../../utils/semaphore.js'
 import { JsonRpcResponseError } from '../../utils/errors.js'
@@ -23,20 +21,15 @@ function generateId(len: number) {
 	return `0x${ Array.from(arr, dec2hex).join('') }`
 }
 
-// If a worker stops after consuming a log range or allocating an id, the website's original request must still be answerable on reconnect, so the reply is saved with the change it reports. The result tells callers to deliver the saved reply instead of sending their own.
-async function changeSubscriptionsWithReply<Reply extends InterceptedRequestForward>(change: (previous: EthereumSubscriptionsAndFilters) => { readonly subscriptions: EthereumSubscriptionsAndFilters, readonly reply: Reply }) {
-	return await changeEthereumSubscriptionsAndFiltersExclusively(async (previous) => {
-		const { subscriptions, reply } = change(previous)
-		await commitWithTerminalReply(reply.uniqueRequestIdentifier, async (commit) => await commit(reply, { ethereumSubscriptionsAndFilters: subscriptions }))
-		return { kind: 'committed' as const, reply }
-	})
-}
+// A change to the stored subscriptions and filters, and what the website is told about it. The caller supplies how it is saved.
+export type SubscriptionChange<Result> = (previous: EthereumSubscriptionsAndFilters) => { readonly subscriptions: EthereumSubscriptionsAndFilters, readonly result: Result }
+type SaveSubscriptionChange<Result, Saved> = (change: SubscriptionChange<Result>) => Promise<Saved>
 
-export async function removeEthereumSubscription(socket: WebsiteSocket, method: 'eth_unsubscribe' | 'eth_uninstallFilter', subscriptionOrFilterId: string, uniqueRequestIdentifier: UniqueRequestIdentifier) {
-	return await changeSubscriptionsWithReply((previous) => {
+export async function removeEthereumSubscription<Saved>(socket: WebsiteSocket, subscriptionOrFilterId: string, save: SaveSubscriptionChange<boolean, Saved>) {
+	return await save((previous) => {
 		// Only the tab and connection that created the subscription can remove it.
 		const subscriptions = previous.filter((subscription) => subscription.subscriptionOrFilterId !== subscriptionOrFilterId || !isSameWebsiteSocket(subscription.subscriptionCreatorSocket, socket))
-		return { subscriptions, reply: { uniqueRequestIdentifier, type: 'result' as const, method, result: subscriptions.length !== previous.length } }
+		return { subscriptions, result: subscriptions.length !== previous.length }
 	})
 }
 
@@ -180,12 +173,13 @@ export async function sendSubscriptionMessagesForNewBlock(
 	if (failures.length > 0) throw failures[0]
 }
 
-// A fresh reply and a reply recovered from storage use the same initial notification behavior.
-export function sendInitialSubscriptionMessages(connections: WebsiteTabConnections, subscription: StoredEthSubscription) {
+export async function sendInitialSubscriptionMessages(connections: WebsiteTabConnections, socket: WebsiteSocket, subscriptionId: unknown) {
+	const subscription = (await getEthereumSubscriptionsAndFilters()).find((stored) => stored.subscriptionOrFilterId === subscriptionId && isSameWebsiteSocket(stored.subscriptionCreatorSocket, socket))
+	if (subscription === undefined || subscription.type === 'eth_newFilter') return
 	ethSubscriptionTypes[subscription.type].sendInitialMessages(connections, subscription)
 }
 
-export async function createEthereumSubscription(params: EthSubscribeParams, subscriptionCreatorSocket: WebsiteSocket, uniqueRequestIdentifier: UniqueRequestIdentifier) {
+export async function createEthereumSubscription<Saved>(params: EthSubscribeParams, subscriptionCreatorSocket: WebsiteSocket, save: SaveSubscriptionChange<string, Saved>) {
 	const type = params.params[0]
 	if (!hasOwnKey(ethSubscriptionTypes, type)) {
 		throw new JsonRpcResponseError({
@@ -199,26 +193,19 @@ export async function createEthereumSubscription(params: EthSubscribeParams, sub
 	}
 	// TypeScript checks an object whose discriminant is a union of literals against each member of the discriminated union, so `type` narrowed to 'newHeads' | 'syncing' is accepted here, and `bun run typecheck` verifies it.
 	const subscription: StoredEthSubscription = { type, subscriptionOrFilterId: generateId(40), params, subscriptionCreatorSocket }
-	const committed = await changeSubscriptionsWithReply((previous) => ({
-		subscriptions: previous.concat(subscription),
-		reply: { uniqueRequestIdentifier, type: 'result' as const, method: 'eth_subscribe' as const, result: subscription.subscriptionOrFilterId },
-	}))
-	return {
-		...committed,
-		sendInitialMessages: (websiteTabConnections: WebsiteTabConnections) => sendInitialSubscriptionMessages(websiteTabConnections, subscription),
-	}
+	return await save((previous) => ({ subscriptions: previous.concat(subscription), result: subscription.subscriptionOrFilterId }))
 }
 
-export async function createNewFilter(params: EthNewFilter, subscriptionCreatorSocket: WebsiteSocket, ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationInput: ResolvedSimulationInput, uniqueRequestIdentifier: UniqueRequestIdentifier) {
+export async function createNewFilter<Saved>(params: EthNewFilter, subscriptionCreatorSocket: WebsiteSocket, ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationInput: ResolvedSimulationInput, save: SaveSubscriptionChange<string, Saved>) {
 	const calledInlastBlock = await getSimulatedBlockNumberFromInput(ethereumClientService, requestAbortController, simulationInput)
 	const subscriptionOrFilterId = generateId(40)
-	return await changeSubscriptionsWithReply((previous) => ({
+	return await save((previous) => ({
 		subscriptions: previous.concat({ type: 'eth_newFilter', subscriptionOrFilterId, params, subscriptionCreatorSocket, calledInlastBlock }),
-		reply: { uniqueRequestIdentifier, type: 'result' as const, method: params.method, result: subscriptionOrFilterId },
+		result: subscriptionOrFilterId,
 	}))
 }
 
-export async function getEthFilterChanges(socket: WebsiteSocket, filterId: string, ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationState: ResolvedExecutionSimulationState, uniqueRequestIdentifier: UniqueRequestIdentifier) {
+export async function getEthFilterChanges<Saved>(socket: WebsiteSocket, filterId: string, ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationState: ResolvedExecutionSimulationState, save: SaveSubscriptionChange<EthGetLogsResponse, Saved>) {
 	return await runFilterChangeSerially(filterChangesScope, `${ websiteSocketToString(socket) }:${ filterId }`, async () => {
 		const filtersAndSubscriptions = await getEthereumSubscriptionsAndFilters()
 		const filter = filtersAndSubscriptions.find((subscriptionOrfilter) => subscriptionOrfilter.subscriptionOrFilterId === filterId && isSameWebsiteSocket(subscriptionOrfilter.subscriptionCreatorSocket, socket))
@@ -228,14 +215,14 @@ export async function getEthFilterChanges(socket: WebsiteSocket, filterId: strin
 		const logs = calledInlastBlock > filter.calledInlastBlock
 			? await getSimulatedLogs(ethereumClientService, requestAbortController, simulationState, { ...filter.params.params[0], fromBlock: filter.calledInlastBlock + 1n, toBlock: calledInlastBlock })
 			: []
-		return await changeSubscriptionsWithReply((previous) => ({
+		return await save((previous) => ({
 			subscriptions: previous.map((subscriptionOrfilter) => subscriptionOrfilter.subscriptionOrFilterId === filterId
 				&& isSameWebsiteSocket(subscriptionOrfilter.subscriptionCreatorSocket, socket)
 				&& subscriptionOrfilter.type === 'eth_newFilter'
 				&& calledInlastBlock > subscriptionOrfilter.calledInlastBlock
 				? { ...subscriptionOrfilter, calledInlastBlock }
 				: subscriptionOrfilter),
-			reply: { uniqueRequestIdentifier, type: 'result' as const, method: 'eth_getFilterChanges' as const, result: logs },
+			result: logs,
 		}))
 	})
 }

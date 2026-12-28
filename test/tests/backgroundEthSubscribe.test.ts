@@ -79,19 +79,22 @@ describe('background eth_subscribe', () => {
 		assert.equal(getBlockCalls.count, 0)
 	})
 
-	test('the eth_subscribe handler returns a plain-data reply with its follow-up beside it and sends nothing itself', async () => {
-		const { messages, socket, websiteTabConnections } = await createApprovedSubscriberHarness()
-		const { subscribe } = await import('../../app/ts/background/simulationModeHandlers.js')
+	test('the subscription handlers save their reply with the change and send nothing themselves', async () => {
+		const { messages, modules, socket } = await createApprovedSubscriberHarness()
+		const { subscribe, unsubscribe } = await import('../../app/ts/background/simulationModeHandlers.js')
+		const { getPendingTerminalReplies } = await import('../../app/ts/background/pendingTerminalReplies.js')
 
-		const { reply, afterReplyDelivered } = await subscribe(websiteTabConnections, socket, { method: 'eth_subscribe', params: ['syncing'] }, { requestId: 1, requestSocket: socket })
-		// structuredClone rejects functions the way postMessage does, so this fails if the reply ever carries a closure.
-		assert.deepEqual(structuredClone(reply), reply)
-		assert.deepEqual(messages, [])
+		const subscribed = await subscribe(socket, { method: 'eth_subscribe', params: ['syncing'] }, { requestId: 1, requestSocket: socket })
+		assert.equal(subscribed.kind, 'committed')
+		assert.deepEqual((await modules.getEthereumSubscriptionsAndFilters()).map(({ subscriptionOrFilterId }) => subscriptionOrFilterId), [subscribed.reply.result])
+		await unsubscribe(socket, { method: 'eth_unsubscribe', params: [subscribed.reply.result] }, { requestId: 2, requestSocket: socket })
+		assert.deepEqual(await modules.getEthereumSubscriptionsAndFilters(), [])
 
-		afterReplyDelivered()
-		assert.deepEqual(summarizePortMessages(messages), [
-			{ method: 'syncing', requestId: undefined, subscription: reply.result, result: { subscription: reply.result, result: false } },
+		assert.deepEqual((await getPendingTerminalReplies()).map((reply) => ({ requestId: reply.uniqueRequestIdentifier.requestId, method: reply.method, result: 'result' in reply && reply.result })), [
+			{ requestId: 1, method: 'eth_subscribe', result: subscribed.reply.result },
+			{ requestId: 2, method: 'eth_unsubscribe', result: true },
 		])
+		assert.deepEqual(messages, [])
 	})
 
 	test('syncing subscribers get no initial notification when the subscription id reply was not delivered', async () => {
@@ -119,23 +122,6 @@ describe('background eth_subscribe', () => {
 			{ method: 'syncing', requestId: undefined, subscription: subscriptionId, result: { subscription: subscriptionId, result: false } },
 		])
 		assert.equal((await modules.getLatestUnexpectedError())?.data.message, notificationFailure)
-	})
-
-	test('a rejecting async follow-up is reported without sending another reply', async () => {
-		const { modules, messages, socket, websiteTabConnections } = await createApprovedSubscriberHarness()
-		const { replyToInterceptedRequest } = await import('../../app/ts/background/messageSending.js')
-		const followUpFailure = 'Async follow-up failed'
-		assert.equal(await modules.getLatestUnexpectedError(), undefined)
-
-		assert.equal(replyToInterceptedRequest(websiteTabConnections, { type: 'result', method: 'eth_subscribe', result: '0x1', uniqueRequestIdentifier: { requestId: 1, requestSocket: socket } }), true)
-		await modules.runAfterReplyDelivered(async () => {
-			await Promise.resolve()
-			throw new Error(followUpFailure)
-		})
-		assert.deepEqual(summarizePortMessages(messages), [
-			{ method: 'eth_subscribe', requestId: 1, subscription: undefined, result: '0x1' },
-		])
-		assert.equal((await modules.getLatestUnexpectedError())?.data.message, followUpFailure)
 	})
 
 	test('unsupported subscription types get a single error reply', async () => {

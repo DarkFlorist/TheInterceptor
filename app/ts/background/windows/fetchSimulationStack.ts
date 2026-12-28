@@ -91,7 +91,7 @@ async function resolveStoredRequest(snapshot: SimulationStackSnapshot, websiteTa
 	const terminal = { ...reply, uniqueRequestIdentifier }
 	await queueTerminalReply(terminal)
 	await clearFetchSimulationStackRequestPromiseIfOwnedBy(uniqueRequestIdentifier)
-	await attemptQueuedTerminalReplyDelivery(websiteTabConnections, terminal)
+	await attemptQueuedTerminalReplyDelivery(websiteTabConnections, uniqueRequestIdentifier)
 	// Do not reset openedDialog here: it never refers to this restarted request's dialog, and a new request may have opened its own dialog while this one closes
 	await closePopupOrTabById(popupOrTabId)
 }

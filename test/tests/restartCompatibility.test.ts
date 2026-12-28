@@ -1,5 +1,6 @@
 import * as assert from 'node:assert'
 import { test } from 'bun:test'
+import { replaceProperty } from '../harness/globals.js'
 import { createMockPort } from '../harness/browserMock.js'
 import { createPerTestBrowserMockInstaller } from '../harness/perTest.js'
 import { installManualTimers } from '../harness/timers.js'
@@ -123,10 +124,11 @@ test('a missed receipt retries on the same live port and stops after acknowledge
 	}
 })
 
-test('a reconnect flush winning the MV2 delivery race owns the initial syncing notification', async () => {
+test('a reconnect flush winning the MV2 delivery race sends the initial syncing notification once', async () => {
 	const mock = installBrowserMock({ manifestVersion: 2 })
 	const { createEthereumSubscription } = await import('../../app/ts/simulation/services/EthereumSubscriptionService.js')
-	const subscription = await createEthereumSubscription({ method: 'eth_subscribe', params: ['syncing'] }, socket, uniqueRequestIdentifier)
+	const { saveSubscriptionChangeWithReply } = await import('../../app/ts/background/subscriptionReplies.js')
+	await createEthereumSubscription({ method: 'eth_subscribe', params: ['syncing'] }, socket, saveSubscriptionChangeWithReply((result: string) => ({ type: 'result' as const, method: 'eth_subscribe' as const, result, uniqueRequestIdentifier })))
 	const page = createMockPort()
 	const live = connections(page.port)
 	const disconnected: typeof live = new Map()
@@ -134,8 +136,29 @@ test('a reconnect flush winning the MV2 delivery race owns the initial syncing n
 		for (const [tabId, connection] of live) disconnected.set(tabId, connection)
 		await flushPendingTerminalRepliesForSocket(disconnected, socket)
 	}
-	const delivered = await attemptQueuedTerminalReplyDelivery(disconnected, { type: 'result', method: 'eth_subscribe', result: subscription.subscriptionId, uniqueRequestIdentifier })
-	if (delivered === true) subscription.sendInitialMessages(disconnected)
+	await attemptQueuedTerminalReplyDelivery(disconnected, uniqueRequestIdentifier)
+	assert.deepEqual(page.postedMessages.map((item) => readProperty(item, 'method')), ['eth_subscribe', 'syncing'])
+})
+
+test.each(['production', 'flush'] as const)('a %s whose outbox cleanup fails still sends the initial syncing notification once', async (path) => {
+	installBrowserMock()
+	const { createEthereumSubscription } = await import('../../app/ts/simulation/services/EthereumSubscriptionService.js')
+	const { saveSubscriptionChangeWithReply } = await import('../../app/ts/background/subscriptionReplies.js')
+	const identifier = { ...uniqueRequestIdentifier, requestId: path === 'production' ? 20 : 21 }
+	await createEthereumSubscription({ method: 'eth_subscribe', params: ['syncing'] }, socket, saveSubscriptionChangeWithReply((result: string) => ({ type: 'result' as const, method: 'eth_subscribe' as const, result, uniqueRequestIdentifier: identifier })))
+	const page = createMockPort()
+	const live = connections(page.port)
+	const deliver = async () => path === 'production' ? await attemptQueuedTerminalReplyDelivery(live, identifier) : await flushPendingTerminalRepliesForSocket(live, socket)
+	const restoreSet = replaceProperty(browser.storage.local, 'set', async () => { throw new Error('Outbox cleanup unavailable') })
+	try {
+		await withSilencedConsole(async () => await assert.rejects(deliver(), /Outbox cleanup unavailable/))
+	} finally {
+		restoreSet()
+	}
+	assert.equal((await getPendingTerminalReplies()).length, 1)
+
+	await deliver()
+	assert.deepEqual(await getPendingTerminalReplies(), [])
 	assert.deepEqual(page.postedMessages.map((item) => readProperty(item, 'method')), ['eth_subscribe', 'syncing'])
 })
 
