@@ -188,8 +188,8 @@ const EthSimulateV1Withdrawal = funtypes.ReadonlyObject({
 	amount: EthereumQuantity,
 })
 
-export type EthSimulateV1BlockHeader = funtypes.Static<typeof EthSimulateV1BlockHeader>
-export const EthSimulateV1BlockHeader = funtypes.Intersect(
+type EthSimulateV1BlockHeader = funtypes.Static<typeof EthSimulateV1BlockHeader>
+const EthSimulateV1BlockHeader = funtypes.Intersect(
 	funtypes.ReadonlyObject({
 		number: EthereumQuantity,
 		hash: EthereumBytes32,
@@ -218,6 +218,7 @@ export const EthSimulateV1BlockHeader = funtypes.Intersect(
 		blockAccessListHash: EthereumBytes32,
 		parentBeaconBlockRoot: EthereumBytes32,
 		requestsHash: EthereumBytes32,
+		slotNumber: EthereumQuantity,
 		withdrawalsRoot: EthereumBytes32,
 		withdrawals: funtypes.ReadonlyArray(EthSimulateV1Withdrawal),
 		totalDifficulty: EthereumQuantity,
