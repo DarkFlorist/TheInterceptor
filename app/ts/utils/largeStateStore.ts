@@ -214,7 +214,7 @@ function parseSerializedValue<T>(codec: funtypes.Codec<T>, value: unknown) {
 	return parsed.success ? parsed.value : undefined
 }
 
-// 'treatAsMissing' is only for state that can be rebuilt: the unsupported data stays stored until the next write replaces it.
+// 'treatAsMissing' is only for state that can be rebuilt, or whose loss is better than blocking every later write: the unsupported data stays stored until the next write replaces it.
 type UnsupportedFormatPolicy = 'reject' | 'treatAsMissing'
 
 async function getLargeStateValueUnlocked<T>(key: LargeStateStorageKey, codec: funtypes.Codec<T>, unsupportedFormatPolicy: UnsupportedFormatPolicy): Promise<T | undefined> {

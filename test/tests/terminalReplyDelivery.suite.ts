@@ -1194,6 +1194,16 @@ test('startup recovers the success committed with a simulation even when the con
 	assert.equal((await modules.getPendingTerminalReplies())[0]?.result, signedTransaction.hash)
 })
 
+test('a request can still be added to the simulation when the saved receipts are unreadable', async () => {
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [withSimulatedTransactionResult(pendingTransaction)] })
+	browserMock.storageState.confirmationReceipts = 'unsupported format'
+	browserMock.storageState['interceptorLargeStateMigrated:confirmationReceipts'] = false
+	await withSilencedConsole(async () => await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, new Map(), await createAcceptConfirmation()))
+	assert.equal((await modules.getInterceptorTransactionStack()).operations.length, 1)
+	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
+	assert.equal((await modules.getPendingTerminalReplies())[0]?.result, signedTransaction.hash)
+})
+
 for (const anotherIsQueued of [false, true]) test(`startup recovery of a committed request ${ anotherIsQueued ? 'shows the next request in' : 'closes' } the confirmation window that stayed open`, async () => {
 	const committed = withSimulatedTransactionResult(pendingTransaction)
 	const next = { ...committed, instanceId: crypto.randomUUID(), uniqueRequestIdentifier: { ...uniqueRequestIdentifier, requestId: 2 }, transactionIdentifier: 2n }
