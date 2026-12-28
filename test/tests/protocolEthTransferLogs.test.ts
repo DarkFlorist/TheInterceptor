@@ -126,6 +126,7 @@ describe('protocol ETH transfer logs', () => {
 
 	const unusableBalanceReplies = [
 		['an address without code', '0x'],
+		['a contract returning less than one word', '0x01'],
 		['a contract returning more than one word', `${ word(1n) }00`],
 	] as const
 	for (const [name, tokenBalanceReturnData] of unusableBalanceReplies) {
@@ -224,6 +225,19 @@ describe('protocol ETH transfer logs', () => {
 		test('keeps the logs around a transfer in order', async () => {
 			const logs = [createRpcLog(), createRpcLog({ address: CONTRACT }), createRpcLog()]
 			assert.deepEqual(await simulateLogAddresses(createStubNode(logs)), [ETHEREUM_LOGS_LOGGER_ADDRESS, CONTRACT, ETHEREUM_LOGS_LOGGER_ADDRESS])
+		})
+	})
+
+	describe('a node reporting each transfer from both the tracer and the protocol', () => {
+		const tracerLog = createRpcLog({ address: ETHEREUM_LOGS_LOGGER_ADDRESS })
+
+		test('counts each transfer once and keeps other logs in order', async () => {
+			const logs = [tracerLog, createRpcLog(), createRpcLog({ address: CONTRACT }), tracerLog, createRpcLog()]
+			assert.deepEqual(await simulateLogAddresses(createStubNode(logs)), [ETHEREUM_LOGS_LOGGER_ADDRESS, CONTRACT, ETHEREUM_LOGS_LOGGER_ADDRESS])
+		})
+
+		test('keeps the tracer log when a contract may have written the other one', async () => {
+			assert.deepEqual(await simulateLogAddresses(createStubNode([tracerLog, createRpcLog()], '0x60')), [ETHEREUM_LOGS_LOGGER_ADDRESS, SYSTEM_ADDRESS])
 		})
 	})
 

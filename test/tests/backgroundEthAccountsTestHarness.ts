@@ -366,6 +366,7 @@ export function createEthereumWithGetBlockCounter(
 		initialBlockPolling = true,
 		getCodeResult,
 		getStorageAtResult,
+		getChainId,
 		getBlockNumberResult,
 		rpcNetwork,
 	}: {
@@ -373,6 +374,8 @@ export function createEthereumWithGetBlockCounter(
 		readonly initialBlockPolling?: boolean
 		readonly getCodeResult?: Uint8Array
 		readonly getStorageAtResult?: bigint
+		// Replaces EthereumClientService.getChainId, for example to count which services instance answered.
+		readonly getChainId?: () => bigint
 		readonly getBlockNumberResult?: bigint
 	} = {},
 ) {
@@ -410,6 +413,7 @@ export function createEthereumWithGetBlockCounter(
 				}
 				if (property === 'getCode' && getCodeResult !== undefined) return async () => getCodeResult
 				if (property === 'getStorageAt' && getStorageAtResult !== undefined) return async () => getStorageAtResult
+				if (property === 'getChainId' && getChainId !== undefined) return getChainId
 				if (property === 'getBlockNumber' && getBlockNumberResult !== undefined) return async () => getBlockNumberResult
 				return Reflect.get(target, property, receiver)
 			},
