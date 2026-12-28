@@ -188,8 +188,8 @@ const EthSimulateV1Withdrawal = funtypes.ReadonlyObject({
 	amount: EthereumQuantity,
 })
 
-export type EthSimulateV1BlockHeader = funtypes.Static<typeof EthSimulateV1BlockHeader>
-export const EthSimulateV1BlockHeader = funtypes.Intersect(
+type EthSimulateV1BlockHeader = funtypes.Static<typeof EthSimulateV1BlockHeader>
+const EthSimulateV1BlockHeader = funtypes.Intersect(
 	funtypes.ReadonlyObject({
 		number: EthereumQuantity,
 		hash: EthereumBytes32,
