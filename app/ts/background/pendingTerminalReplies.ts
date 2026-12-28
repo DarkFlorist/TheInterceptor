@@ -39,7 +39,7 @@ async function updatePendingTerminalReplies(update: (pendingReplies: readonly In
 	})
 }
 
-// The only way to save a terminal reply together with the state it concludes, in one storage write. It owns the outbox lock, so callers have no lock to hold beforehand. `prepare` may take the lock of the companion state, which must therefore never be held while calling this function.
+// The only way to save a terminal reply together with the state it concludes, in one storage write. It owns the outbox lock, so callers have no lock to hold beforehand. Two lock orders are in use and must not be reversed: subscription updates hold their lock before calling this function, and confirmations take the pending request lock inside `prepare`, so that lock must never be held by the caller.
 export async function commitWithTerminalReply<T>(id: UniqueRequestIdentifier, prepare: (existingReply: InterceptedRequestForward | undefined, commit: (reply: InterceptedRequestForward, companionState: TerminalReplyCompanionState) => Promise<void>) => Promise<T>) {
 	return await pendingTerminalRepliesSemaphore.execute(async () => {
 		const replies = await readPendingTerminalReplies()
