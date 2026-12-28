@@ -5,6 +5,7 @@ import { spyOn, test } from 'bun:test'
 import { getLatestUnexpectedError } from '../../app/ts/background/storageVariables.js'
 import { addressString } from '../../app/ts/utils/bigint.js'
 import { METAMASK_ERROR_USER_REJECTED_REQUEST } from '../../app/ts/utils/constants.js'
+import { UpdateConfirmTransactionDialogPendingTransactions } from '../../app/ts/types/interceptor-messages.js'
 import { activeAddress, browserMock, bytes32String, createAcceptConfirmation, createDisconnectedPort, createRecordingPort, createGnosisSafeAddressBookEntry, createGnosisSafeTx, EIP712Message, fakeRpcNetwork, fakeGnosisSafeContract, getGnosisSafeTxHash, isRecord, modules, pendingTransaction, privateKeyToAccount, recipientAddress, gnosisSafeTestOwnerAccount, gnosisSafeTestOwnerAddress, gnosisSafeTxToTypedDataJson, signedTransaction, simulator, uniqueRequestIdentifier, waitForPendingTransactionsToClear, withSilencedConsole, withSimulatedTransactionResult } from './confirmTransactionTestHarness.js'
 import * as retrySchedulers from '../../app/ts/utils/retryScheduler.js'
 
@@ -1190,6 +1191,25 @@ test('startup recovers the success committed with a simulation even when the con
 	browserMock.setLiveWindowIds([])
 	await modules.resolvePendingRequestsForMissingConfirmationWindows(simulator.ethereum, simulator.tokenPriceService, new Map())
 	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
+	assert.equal((await modules.getPendingTerminalReplies())[0]?.result, signedTransaction.hash)
+})
+
+for (const anotherIsQueued of [false, true]) test(`startup recovery of a committed request ${ anotherIsQueued ? 'shows the next request in' : 'closes' } the confirmation window that stayed open`, async () => {
+	const committed = withSimulatedTransactionResult(pendingTransaction)
+	const next = { ...committed, instanceId: crypto.randomUUID(), uniqueRequestIdentifier: { ...uniqueRequestIdentifier, requestId: 2 }, transactionIdentifier: 2n }
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: anotherIsQueued ? [committed, next] : [committed] })
+	await modules.confirmRequestIntoInterceptorTransactionStack({ instance: committed, result: modules.EthereumBytes32.serialize(signedTransaction.hash) }, (stack) => stack)
+	const windowId = committed.popupOrTabId.id
+	browserMock.setLiveWindowIds([windowId])
+	const removedWindowIds: number[] = []
+	browserMock.setWindowRemoveHandler(async (removedWindowId) => { removedWindowIds.push(removedWindowId) })
+	browserMock.sentMessages.length = 0
+	await modules.resolvePendingRequestsForMissingConfirmationWindows(simulator.ethereum, simulator.tokenPriceService, new Map())
+	const shownQueues = browserMock.sentMessages.flatMap((message) => message.method === 'popup_update_confirm_transaction_dialog_pending_transactions'
+		? [UpdateConfirmTransactionDialogPendingTransactions.parse({ method: message.method, data: message.data }).data.pendingTransactionAndSignableMessages.map((request) => request.uniqueRequestIdentifier.requestId)]
+		: [])
+	assert.deepEqual(removedWindowIds, anotherIsQueued ? [] : [windowId])
+	assert.deepEqual(shownQueues.at(-1), anotherIsQueued ? [2] : undefined)
 	assert.equal((await modules.getPendingTerminalReplies())[0]?.result, signedTransaction.hash)
 })
 

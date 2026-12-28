@@ -126,6 +126,18 @@ async function updateViewAfterPendingRequestLeftQueue(
 	})
 }
 
+// The reply is queued and the request is removed from the confirmation queue, so after a restart at most the reply's delivery is left. The reply is delivered before the view work, which cannot hold it back. Returns false when the request is no longer pending.
+async function concludePendingRequest(ethereum: EthereumClientService, tokenPriceService: TokenPriceService, websiteTabConnections: WebsiteTabConnections, request: StoredConfirmation, terminalReply: InterceptedRequestForward, simulationStack: SimulationStackChange) {
+	const queued = await queueConfirmationReply(request, terminalReply)
+	if (queued === undefined) return false
+	try {
+		return await attemptQueuedTerminalReplyDelivery(websiteTabConnections, queued.uniqueRequestIdentifier)
+	} finally {
+		// The request already left the confirmation queue, so its window is updated even when delivery throws. The delivery error still reaches the caller once the window is updated.
+		await updateViewAfterPendingRequestLeftQueue(ethereum, tokenPriceService, request, simulationStack)
+	}
+}
+
 // Removes the stored confirmation of a request whose opening failed and that the website is told was rejected, and updates its window as for any request that left the queue. A failure to remove it is reported so that the website still gets its rejection.
 async function removeConfirmationOfRejectedRequest(ethereum: EthereumClientService, tokenPriceService: TokenPriceService, rejectedRequest: StoredConfirmation) {
 	try {
@@ -485,18 +497,7 @@ async function resolveReadPendingRequest(ethereum: EthereumClientService, tokenP
 	}
 	const signerFacingRequest: SendTransactionParams | SendRawTransactionParams | SignMessageParams = safeResolution.signerFacingRequest
 		?? pendingTransactionOrMessage.originalRequestParameters
-	const updateViewAfterPendingRequestRemoved = async (simulationStack: SimulationStackChange) => await updateViewAfterPendingRequestLeftQueue(ethereum, tokenPriceService, pendingTransactionOrMessage, simulationStack)
-	// The reply is queued and the request is removed from the confirmation queue, so after a restart at most the reply's delivery is left. The reply is delivered before the view work, which cannot hold it back.
-	const removePendingRequestAndDeliverTerminalReply = async (terminalReply: InterceptedRequestForward, simulationStack: SimulationStackChange) => {
-		const queued = await queueConfirmationReply(pendingTransactionOrMessage, terminalReply)
-		if (queued === undefined) return false
-		try {
-			return await attemptQueuedTerminalReplyDelivery(websiteTabConnections, queued.uniqueRequestIdentifier)
-		} finally {
-			// The request already left the confirmation queue, so its window is updated even when delivery throws. The delivery error still reaches the caller once the window is updated.
-			await updateViewAfterPendingRequestRemoved(simulationStack)
-		}
-	}
+	const removePendingRequestAndDeliverTerminalReply = async (terminalReply: InterceptedRequestForward, simulationStack: SimulationStackChange) => await concludePendingRequest(ethereum, tokenPriceService, websiteTabConnections, pendingTransactionOrMessage, terminalReply, simulationStack)
 	const reply = async (message: { type: 'result', error: { code: number, message: string } } | { type: 'result', result: unknown }, simulationStack: SimulationStackChange = 'unchanged') => {
 		if (!('error' in message)) {
 			if (pendingTransactionOrMessage.originalRequestParameters.method === 'eth_sendRawTransaction' || pendingTransactionOrMessage.originalRequestParameters.method === 'eth_sendTransaction') {
@@ -628,8 +629,8 @@ export async function resolvePendingRequestsForMissingConfirmationWindows(ethere
 		const receipt = await lookUpConfirmationReceipt(transaction)
 		if (receipt.status === 'found') {
 			await reportLocalRecovery(new Error('Recovered a committed request'), { code: 'confirmation_completion_recovered', message: 'Restored a saved result after interrupted confirmation cleanup.' })
-			const queued = await queueConfirmationReply(transaction, createReplyFromReceipt(transaction, receipt.result))
-			if (queued !== undefined) await attemptQueuedTerminalReplyDelivery(websiteTabConnections, queued.uniqueRequestIdentifier)
+			// Its window can still be open, and the earlier worker may have stopped before showing the changed simulation stack.
+			await concludePendingRequest(ethereum, tokenPriceService, websiteTabConnections, transaction, createReplyFromReceipt(transaction, receipt.result), 'changed')
 			continue
 		}
 		const windowIdentifier = `${ transaction.popupOrTabId.type }:${ transaction.popupOrTabId.id }`
