@@ -684,13 +684,9 @@ function schedulePendingNoResponseRetry(transaction: PendingTransactionOrSignabl
 	retry.schedule(() => {
 		void (async () => {
 			try {
-				const pending = await getPendingTransactionOrMessageByidentifier(transaction.uniqueRequestIdentifier)
-				if (pending !== undefined && isSamePendingRequestInstance(pending, transaction)) {
-					await resolveNoResponseForInstance(transaction, ethereum, tokenPriceService, websiteTabConnections)
-				} else {
-					// An earlier attempt already saved the reply and removed the request, so only the delivery is left, even when a replacement is pending under the same request id.
-					await flushPendingTerminalRepliesForSocket(websiteTabConnections, transaction.uniqueRequestIdentifier.requestSocket)
-				}
+				const delivered = await resolveNoResponseForInstance(transaction, ethereum, tokenPriceService, websiteTabConnections)
+				// An earlier attempt or another handler may have saved the reply and removed the request, even while this attempt ran. The saved reply still has to be delivered, also when a replacement is pending under the same request id. A receipt timeout returns undefined and already has a retry of its own.
+				if (delivered === false) await flushPendingTerminalRepliesForSocket(websiteTabConnections, transaction.uniqueRequestIdentifier.requestSocket)
 				clearPendingNoResponseRetry(transaction)
 			} catch (error) {
 				await reportLocalRecovery(error, { code: 'pending_request_no_response_retry_failed', message: 'Retrying a pending popup-close rejection after a transient failure.' })

@@ -638,3 +638,35 @@ test('a scheduled popup-close retry delivers the saved reply when a replacement 
 	assert.equal(rejections.length, 1)
 	assert.equal((await getOnlyPendingRequest()).instanceId, replacement.instanceId)
 })
+
+test('a scheduled popup-close retry delivers a reply that another handler saved while the retry was looking the request up', async () => {
+	const messagesPostedToPage: unknown[] = []
+	const connections = await startPageConnection(messagesPostedToPage)
+	await sendPersonalSignFromPage(connections, FIRST_MESSAGE)
+	const original = await getOnlyPendingRequest()
+	const replacement = { ...original, instanceId: crypto.randomUUID() }
+	browserMock.setStorageSetHandler(async (items, writeStoredItems) => {
+		if ('pendingTerminalReplies' in items) throw new Error('Terminal reply storage temporarily unavailable')
+		writeStoredItems()
+	})
+	await modules.onCloseWindowOrTab(original.popupOrTabId, simulator.ethereum, simulator.tokenPriceService, connections)
+	browserMock.setStorageSetHandler(undefined)
+	let finishedByAnotherHandler = false
+	browserMock.setStorageGetHandler(async (keys, readStoredItems) => {
+		const storedItems = readStoredItems()
+		if (!finishedByAnotherHandler && Array.isArray(keys) && keys.includes('pendingTransactionsAndMessages')) {
+			finishedByAnotherHandler = true
+			await modules.queueTerminalReply({ type: 'result', method: 'personal_sign', error: { code: 4001, message: 'Rejected by another handler' }, uniqueRequestIdentifier: pageRequestIdentifier })
+			await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [replacement] })
+		}
+		return storedItems
+	})
+	try {
+		await waitFor(async () => finishedByAnotherHandler && (await modules.getPendingTerminalReplies()).length === 0)
+	} finally {
+		browserMock.setStorageGetHandler(undefined)
+	}
+	const rejections = messagesPostedToPage.flatMap((message) => isRecord(message) && isRecord(message.error) ? [message.error.message] : [])
+	assert.deepEqual(rejections, ['Rejected by another handler'])
+	assert.equal((await getOnlyPendingRequest()).instanceId, replacement.instanceId)
+})
