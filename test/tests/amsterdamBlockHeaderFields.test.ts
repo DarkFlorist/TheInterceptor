@@ -88,11 +88,11 @@ describe('block header fields added by Prague and Amsterdam', () => {
 		})
 	}
 
-	test('blocks simulated from the stack input count one slot per block, as nodes do, even with a time delay', async () => {
+	test('blocks built from the stack input count one slot per block despite a time delay, and leave out the hashes only a node can compute', async () => {
 		const client = createClient({ parentHasFields: true, simulatedBlocksHaveFields: true })
 		const input = toResolvedSimulationInput(stackInput)
-		assert.deepEqual(readReplyFields(await getSimulatedBlockFromInput(client, undefined, input, PARENT_BLOCK_NUMBER + 1n)), { ...PARENT_FIELDS, slotNumber: quantity(PARENT_SLOT_NUMBER + 1n) })
-		assert.deepEqual(readReplyFields(await getSimulatedBlockFromInput(client, undefined, input, PARENT_BLOCK_NUMBER + 2n)), { ...PARENT_FIELDS, slotNumber: quantity(PARENT_SLOT_NUMBER + 2n) })
+		assert.deepEqual(readReplyFields(await getSimulatedBlockFromInput(client, undefined, input, PARENT_BLOCK_NUMBER + 1n)), { slotNumber: quantity(PARENT_SLOT_NUMBER + 1n) })
+		assert.deepEqual(readReplyFields(await getSimulatedBlockFromInput(client, undefined, input, PARENT_BLOCK_NUMBER + 2n)), { slotNumber: quantity(PARENT_SLOT_NUMBER + 2n) })
 	})
 
 	test('blocks of a simulation result use what the node simulated', async () => {

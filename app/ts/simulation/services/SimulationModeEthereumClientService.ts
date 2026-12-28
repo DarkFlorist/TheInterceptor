@@ -939,19 +939,8 @@ export const getSimulatedCode = async (ethereumClientService: EthereumClientServ
 	return await getSimulatedCodeWithInput(ethereumClientService, requestAbortController, toSimulationStateInputMinimalData(simulationState.value.simulationStateInput), address, blockTag)
 }
 
-type HeaderFieldsMissingFromOldBlocks = Pick<NonNullable<EthereumBlockHeader>, 'requestsHash' | 'blockAccessListHash' | 'slotNumber'>
-
-// The header fields that forks added. What the node simulated always wins, even when the parent lacks the field, because the first block after a fork has fields its parent does not. A field the node did not simulate is derived from the parent, and left out when the parent lacks it: nodes count one slot per simulated block, whatever its timestamp, while the hashes can only repeat the parent's.
-const getHeaderFieldsMissingFromOldBlocks = (parentBlock: NonNullable<EthereumBlockHeader>, blockNumber: bigint, simulatedHeader?: HeaderFieldsMissingFromOldBlocks): HeaderFieldsMissingFromOldBlocks => {
-	const requestsHash = simulatedHeader?.requestsHash ?? parentBlock.requestsHash // TODO: the parent's is wrong
-	const blockAccessListHash = simulatedHeader?.blockAccessListHash ?? parentBlock.blockAccessListHash // TODO: the parent's is wrong
-	const slotNumber = simulatedHeader?.slotNumber ?? (parentBlock.slotNumber === undefined ? undefined : parentBlock.slotNumber + blockNumber - parentBlock.number)
-	return {
-		...(requestsHash === undefined ? {} : { requestsHash }),
-		...(blockAccessListHash === undefined ? {} : { blockAccessListHash }),
-		...(slotNumber === undefined ? {} : { slotNumber }),
-	}
-}
+// Nodes count one slot per simulated block, whatever its timestamp. A parent without a slot predates EIP-7843, or is the last block before the fork; the two look the same here, so the simulated block gets no slot either.
+const getSlotNumberFromParent = (parentBlock: NonNullable<EthereumBlockHeader>, blockNumber: bigint) => parentBlock.slotNumber === undefined ? undefined : parentBlock.slotNumber + blockNumber - parentBlock.number
 
 const getSimulatedMockBlockFromPreparedContext = async (
 	context: PreparedSimulationExecutionContext,
@@ -960,6 +949,7 @@ const getSimulatedMockBlockFromPreparedContext = async (
 	const block = context.executionBlocks[blockIndex]
 	if (block === undefined) return null
 	const parentBlock = context.parentBlock
+	const slotNumber = getSlotNumberFromParent(parentBlock, block.blockNumber)
 	return {
 		author: parentBlock.miner,
 		difficulty: parentBlock.difficulty,
@@ -991,7 +981,8 @@ const getSimulatedMockBlockFromPreparedContext = async (
 		)),
 		withdrawals: [],
 		withdrawalsRoot: 0n, // TODO: this is wrong
-		...getHeaderFieldsMissingFromOldBlocks(parentBlock, block.blockNumber),
+		// The node did not simulate this block, so its requestsHash and blockAccessListHash are unknown and left out: the parent's describe another block.
+		...(slotNumber !== undefined ? { slotNumber } : {}),
 	} as const
 }
 
@@ -1462,6 +1453,7 @@ async function getSimulatedMockBlock(ethereumClientService: EthereumClientServic
 	const blockHash = getHashOfSimulatedBlock(simulationState, blockDelta)
 	const blockNumber = getSimulationBlockNumber(simulationState, blockDelta)
 	const baseFeePerGas = simulatedBlock?.blockBaseFeePerGas ?? getNextBaseFeePerGas(parentBlock.gasUsed, parentBlock.gasLimit, parentBlock.baseFeePerGas)
+	const slotNumber = blockHeaderTemplate?.slotNumber ?? getSlotNumberFromParent(parentBlock, blockNumber)
 	return {
 		author: blockHeaderTemplate?.miner ?? parentBlock.miner,
 		difficulty: blockHeaderTemplate?.difficulty ?? parentBlock.difficulty,
@@ -1496,7 +1488,9 @@ async function getSimulatedMockBlock(ethereumClientService: EthereumClientServic
 		...(blockHeaderTemplate?.excessBlobGas !== undefined ? { excessBlobGas: blockHeaderTemplate.excessBlobGas } : {}),
 		...(blockHeaderTemplate?.parentBeaconBlockRoot !== undefined ? { parentBeaconBlockRoot: blockHeaderTemplate.parentBeaconBlockRoot } : {}),
 		...(blockHeaderTemplate?.withdrawalsRoot !== undefined ? { withdrawalsRoot: blockHeaderTemplate.withdrawalsRoot } : {}),
-		...getHeaderFieldsMissingFromOldBlocks(parentBlock, blockNumber, blockHeaderTemplate),
+		...(blockHeaderTemplate?.requestsHash !== undefined ? { requestsHash: blockHeaderTemplate.requestsHash } : {}),
+		...(blockHeaderTemplate?.blockAccessListHash !== undefined ? { blockAccessListHash: blockHeaderTemplate.blockAccessListHash } : {}),
+		...(slotNumber !== undefined ? { slotNumber } : {}),
 	} as const
 }
 
