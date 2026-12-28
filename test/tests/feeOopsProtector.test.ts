@@ -49,7 +49,7 @@ describe('feeOops protector', () => {
 		for (const transaction of createPriorityFeeTransactions(10n * NANOETH - 1n)) {
 			const { result, gasPriceReads } = await runFeeOops(transaction)
 
-			assert.equal(result, undefined, transaction.type)
+			assert.deepEqual(result, [], transaction.type)
 			assert.equal(gasPriceReads, 0, transaction.type)
 		}
 	})
@@ -58,7 +58,7 @@ describe('feeOops protector', () => {
 		for (const transaction of createPriorityFeeTransactions(10n * NANOETH)) {
 			const { result } = await runFeeOops(transaction)
 
-			assert.equal(result, 'Attempt to send a transaction with an outrageous fee (10 nanoeth/gas)', transaction.type)
+			assert.deepEqual(result, ['Attempt to send a transaction with an outrageous fee (10 nanoeth/gas)'], transaction.type)
 		}
 	})
 
@@ -66,14 +66,14 @@ describe('feeOops protector', () => {
 		const [transaction] = createPriorityFeeTransactions(1234n * NANOETH + 999n)
 		const { result } = await runFeeOops(requireDefined(transaction, '1559 transaction'))
 
-		assert.equal(result, 'Attempt to send a transaction with an outrageous fee (1234 nanoeth/gas)')
+		assert.deepEqual(result, ['Attempt to send a transaction with an outrageous fee (1234 nanoeth/gas)'])
 	})
 
 	test('does not warn when a gas price transaction pays less than 10 times the network gas price', async () => {
 		for (const transaction of createGasPriceTransactions(10n * NETWORK_GAS_PRICE - 1n)) {
 			const { result, gasPriceReads } = await runFeeOops(transaction)
 
-			assert.equal(result, undefined, transaction.type)
+			assert.deepEqual(result, [], transaction.type)
 			assert.equal(gasPriceReads, 1, transaction.type)
 		}
 	})
@@ -82,7 +82,7 @@ describe('feeOops protector', () => {
 		for (const transaction of createGasPriceTransactions(10n * NETWORK_GAS_PRICE)) {
 			const { result } = await runFeeOops(transaction)
 
-			assert.equal(result, `Attempt to send a transaction with an outrageous fee. GasPrice: ${ NETWORK_GAS_PRICE }`, transaction.type)
+			assert.deepEqual(result, [`Attempt to send a transaction with an outrageous fee. GasPrice: ${ NETWORK_GAS_PRICE }`], transaction.type)
 		}
 	})
 })

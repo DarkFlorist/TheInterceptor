@@ -1,15 +1,21 @@
 import type { ProtectorContext } from '../protectorTypes.js'
-import type { EthereumAddress, EthereumUnsignedTransaction } from '../../types/wire-types.js'
-import { parseTransaction } from '../../utils/calldata.js'
+import type { EthereumUnsignedTransaction } from '../../types/wire-types.js'
 import type { IdentifyAddress } from '../../types/metadataLookups.js'
 import type { AddressBookEntry } from '../../types/addressBookTypes.js'
-import type { EnrichedEthereumEvents, TokenVisualizerResult } from '../../types/EnrichedEthereumData.js'
-import { analyzeProxyTokenTransfer } from '../proxyTokenTransfer.js'
-import { addressString } from '../../utils/bigint.js'
+import type { EnrichedEthereumEvents } from '../../types/EnrichedEthereumData.js'
+import { checksummedAddress } from '../../utils/bigint.js'
+import { getFundsDestinations } from '../fundsDestinations.js'
+import { findLookalikeDestinations, type KnownAddressIndexesLoader, type LookalikeDestination } from '../../utils/lookalikeAddresses.js'
 
-const getTokenTransferAmount = (tokenResult: TokenVisualizerResult) => tokenResult.isApproval || tokenResult.type === 'ERC721' ? 1n : tokenResult.amount
+const ADDRESS_POISONING_EXPLANATION = 'Scammers create addresses that share the first and last characters of addresses you use, hoping you copy the wrong one (address poisoning). Verify the full address before continuing.'
 
-const getTokenId = (tokenResult: TokenVisualizerResult) => 'tokenId' in tokenResult ? tokenResult.tokenId : undefined
+const describeLookalikeDestination = ({ destination, lookalikeOf }: LookalikeDestination) => `${ checksummedAddress(destination.address) }, which looks like the address book entry "${ lookalikeOf.name }" (${ checksummedAddress(lookalikeOf.address) })`
+
+const getLookalikeAddressWarning = (lookalikeDestinations: readonly LookalikeDestination[]) => {
+	if (lookalikeDestinations.length === 0) return undefined
+	const differentAddressNote = lookalikeDestinations.length === 1 ? 'but is a different address' : 'but these are different addresses'
+	return `This transaction sends funds to ${ lookalikeDestinations.map(describeLookalikeDestination).join('; and to ') } ${ differentAddressNote }. ${ ADDRESS_POISONING_EXPLANATION }`
+}
 
 const getNotInAddressBookWarning = (destinations: readonly AddressBookEntry[]) => {
 	const unknownDestinations = destinations.filter((destination) => destination.entrySource === 'OnChain')
@@ -23,47 +29,17 @@ const getNotInAddressBookWarning = (destinations: readonly AddressBookEntry[]) =
 	return `This transaction sends funds to ${ destinationNames }, which are not in the addressbook. Please add the addresses to addressbook to dismiss this error in the future.`
 }
 
-export async function getSendToNonContactWarning(transaction: EthereumUnsignedTransaction, events: EnrichedEthereumEvents, identify: IdentifyAddress) {
-	const tokenResults = events
-		.filter((event) => event.type === 'TokenEvent')
-		.map((event) => event.logInformation)
-	const addresses = Array.from(new Set(tokenResults.flatMap((tokenResult) => [tokenResult.from, tokenResult.to])))
-	const entries = await Promise.all(addresses.map(async (address) => [addressString(address), await identify(address)] as const))
-	const entriesByAddress = new Map(entries)
-	const proxyTransfer = analyzeProxyTokenTransfer({
-		transactionFrom: transaction.from,
-		transactionHasDestination: transaction.to !== null,
-		hasEnsEvents: events.some((event) => event.type === 'ENS'),
-		tokenTransfers: tokenResults.map((tokenResult) => {
-			const from = entriesByAddress.get(addressString(tokenResult.from))
-			const to = entriesByAddress.get(addressString(tokenResult.to))
-			if (from === undefined || to === undefined) throw new Error('missing proxy transfer address metadata')
-			return {
-				source: tokenResult,
-				from,
-				to,
-				tokenAddress: tokenResult.tokenAddress,
-				tokenId: getTokenId(tokenResult),
-				amount: getTokenTransferAmount(tokenResult),
-				isApproval: tokenResult.isApproval,
-			}
-		}),
-	})
-	if (proxyTransfer !== undefined) return getNotInAddressBookWarning(proxyTransfer.transferredTo.map((destination) => destination.entry))
-
-	async function checkSendToAddress(to: EthereumAddress) {
-		return getNotInAddressBookWarning([await identify(to)])
-	}
-	const transferInfo = parseTransaction(transaction)
-	if (transferInfo === undefined) {
-		if (transaction.input.length === 0 && transaction.value > 0 && transaction.to !== null) return await checkSendToAddress(transaction.to)
-		return
-	}
-	if (transferInfo.name !== 'transfer' && transferInfo.name !== 'transferFrom') return
-	return await checkSendToAddress(transferInfo.arguments.to)
+// Both warnings are decided here from one look at who receives funds: lookalikes get only the address poisoning warning, because advising to add a poisoning address to the address book would help the scam, and the remaining transfer destinations are checked for the address book warning.
+export async function getSendToNonContactWarnings(transaction: EthereumUnsignedTransaction, events: EnrichedEthereumEvents, identify: IdentifyAddress, loadKnownAddressIndexes: KnownAddressIndexesLoader): Promise<readonly string[]> {
+	const { transferDestinations, recipientsOtherThanSender } = await getFundsDestinations(transaction, events, identify)
+	const lookalikeDestinations = await findLookalikeDestinations(recipientsOtherThanSender, loadKnownAddressIndexes)
+	const lookalikeAddresses = new Set(lookalikeDestinations.map(({ destination }) => destination.address))
+	const nonLookalikeDestinations = transferDestinations.filter((destination) => !lookalikeAddresses.has(destination.address))
+	const warnings = [getLookalikeAddressWarning(lookalikeDestinations), getNotInAddressBookWarning(nonLookalikeDestinations)]
+	return warnings.filter((warning) => warning !== undefined)
 }
 
-export async function sendToNonContact(transaction: EthereumUnsignedTransaction, { identify, eventsPromise }: Pick<ProtectorContext, 'identify' | 'eventsPromise'>) {
+export async function sendToNonContact(transaction: EthereumUnsignedTransaction, { identify, loadKnownAddressIndexes, eventsPromise }: Pick<ProtectorContext, 'identify' | 'loadKnownAddressIndexes' | 'eventsPromise'>): Promise<readonly string[]> {
 	const events = await eventsPromise
-	return await getSendToNonContactWarning(transaction, events, identify)
+	return await getSendToNonContactWarnings(transaction, events, identify, loadKnownAddressIndexes)
 }

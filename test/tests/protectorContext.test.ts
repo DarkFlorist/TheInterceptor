@@ -13,6 +13,7 @@ const context: ProtectorContext = {
 	connectedChainId: 1n,
 	chainReads: { readCode: unexpectedRead, readGasPrice: async () => 2n },
 	identify: unexpectedRead,
+	loadKnownAddressIndexes: unexpectedRead,
 	eventsPromise: Promise.resolve([]),
 }
 

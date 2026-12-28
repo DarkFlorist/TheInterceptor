@@ -4,7 +4,7 @@ import { render } from 'preact'
 import { act } from 'preact/test-utils'
 import { MessageToPopup } from '../../app/ts/types/interceptor-messages.js'
 import { installLegacyBackgroundBrowserMock } from './backgroundEthAccountsTestHarness.js'
-import { installDomMock } from './domMock.js'
+import { adjustCreatedElements, installDomMock } from './domMock.js'
 
 type TestNode = {
 	readonly childNodes?: readonly TestNode[]
@@ -32,13 +32,8 @@ test('RPC restore shows a rejected admission reply and keeps the retry action av
 	}
 	const { RpcListings } = await import('../../app/ts/components/pages/SettingsView.js')
 	const dom = installDomMock()
-	const createElement = dom.document.createElement.bind(dom.document)
 	// This interaction needs the browser's native click property so Preact registers a lowercase click listener.
-	dom.document.createElement = (tagName) => {
-		const element = createElement(tagName)
-		Reflect.set(element, 'onclick', undefined)
-		return element
-	}
+	adjustCreatedElements(dom.document, (element) => { Reflect.set(element, 'onclick', undefined) })
 	try {
 		await act(() => { render(<RpcListings />, dom.document.body) })
 		assert.ok(dom.document.body.textContent.includes('Loading RPC connections'))
@@ -52,8 +47,8 @@ test('RPC restore shows a rejected admission reply and keeps the retry action av
 		await act(async () => { button.clickWithPointer?.(); await new Promise((resolve) => setTimeout(resolve, 0)) })
 		assert.equal(requests, 2)
 		assert.ok(dom.document.body.textContent.includes(busy))
-		assert.equal(button.getAttribute?.('aria-busy'), false)
-		assert.equal(button.getAttribute?.('disabled'), undefined)
+		assert.equal(button.getAttribute?.('aria-busy'), 'false')
+		assert.equal(button.getAttribute?.('disabled'), null)
 	} finally {
 		render(null, dom.document.body)
 		dom.restore()

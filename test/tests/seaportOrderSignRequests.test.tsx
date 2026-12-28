@@ -9,7 +9,8 @@ import type { SignedMessageTransaction } from '../../app/ts/types/visualizer-typ
 import { VisualizedPersonalSignRequest } from '../../app/ts/types/personal-message-definitions.js'
 import { serialize } from '../../app/ts/types/wire-types.js'
 import { MockRequestHandler } from '../MockRequestHandler.js'
-import { clickRenderedElement, findRenderedElement, installDomMock, type RenderedTreeNode } from './domMock.js'
+import { installDomMock, type MockElement } from './domMock.js'
+import { clickElement, findElement } from './domQueries.js'
 import { openSeaWithTotalOriginalConsiderationItems, seaportJsSeaport16Listing } from './data/eip712Data.js'
 
 // Address metadata, tab state and RPC lookups read extension storage, which is empty for these requests.
@@ -86,7 +87,7 @@ function replaceFixtureFragment(typedDataJson: string, fragment: string, replace
 const seaport15VerifyingContract = '"verifyingContract": "0x00000000000000ADc04C56Bf30aC9d3c0aAF14dC"'
 const seaport16VerifyingContract = '"verifyingContract":"0x0000000000000068f116a894984e2db1123eb395"'
 
-const renderedText = (node: RenderedTreeNode) => (node.textContent ?? '').replace(/\s+/gu, ' ')
+const renderedText = (node: MockElement) => (node.textContent ?? '').replace(/\s+/gu, ' ')
 
 async function renderSignatureCardWithExtraDetails(visualizedPersonalSignRequest: VisualizedPersonalSignRequest) {
 	const dom = installDomMock()
@@ -100,9 +101,9 @@ async function renderSignatureCardWithExtraDetails(visualizedPersonalSignRequest
 				editEnsNamedHashCallBack: () => undefined,
 			}), dom.document.body)
 		})
-		const extraDetailsHeader = findRenderedElement(dom.document.body, (node) => node.tagName === 'HEADER' && node.textContent?.includes('Extra details') === true)
+		const extraDetailsHeader = findElement(dom.document.body, (node) => node.tagName === 'HEADER' && node.textContent.includes('Extra details'))
 		if (extraDetailsHeader === undefined) throw new Error('Expected the extra details card')
-		await act(async () => { await clickRenderedElement(extraDetailsHeader) })
+		await act(async () => { await clickElement(extraDetailsHeader) })
 		const text = renderedText(dom.document.body)
 		await act(() => { render(null, dom.document.body) })
 		return text

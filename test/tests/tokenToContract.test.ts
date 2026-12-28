@@ -19,7 +19,7 @@ describe('tokenToContract protector', () => {
 	test('warns when tokens are transferred directly to a contract', async () => {
 		const { result } = await runTokenToContract(createTransaction({ input: transferCalldata(CONTRACT_ADDRESS) }))
 
-		assert.equal(result, 'Attempt to send tokens directly to a contract (Known contract)')
+		assert.deepEqual(result, ['Attempt to send tokens directly to a contract (Known contract)'])
 	})
 
 	test('warns when transferFrom sends tokens directly to a contract', async () => {
@@ -27,20 +27,20 @@ describe('tokenToContract protector', () => {
 
 		const { result } = await runTokenToContract(createTransaction({ input }))
 
-		assert.equal(result, 'Attempt to send tokens directly to a contract (Known contract)')
+		assert.deepEqual(result, ['Attempt to send tokens directly to a contract (Known contract)'])
 	})
 
 	test('does not warn when tokens are transferred to an address without code', async () => {
 		const { result, codeReadAddresses } = await runTokenToContract(createTransaction({ input: transferCalldata(EOA_ADDRESS) }))
 
-		assert.equal(result, undefined)
+		assert.deepEqual(result, [])
 		assert.deepEqual(codeReadAddresses, [EOA_ADDRESS])
 	})
 
 	test('does not warn when tokens are transferred to a Safe saved in the address book', async () => {
 		const { result } = await runTokenToContract(createTransaction({ input: transferCalldata(SAFE_ADDRESS) }))
 
-		assert.equal(result, undefined)
+		assert.deepEqual(result, [])
 	})
 
 	test('ignores token calls that are not transfers', async () => {
@@ -48,19 +48,19 @@ describe('tokenToContract protector', () => {
 
 		const { result, codeReadAddresses } = await runTokenToContract(createTransaction({ input }))
 
-		assert.equal(result, undefined)
+		assert.deepEqual(result, [])
 		assert.deepEqual(codeReadAddresses, [])
 	})
 
 	test('does not warn for contract deployments whose init code looks like a transfer', async () => {
 		const { result } = await runTokenToContract(createTransaction({ to: null, input: transferCalldata(CONTRACT_ADDRESS) }))
 
-		assert.equal(result, undefined)
+		assert.deepEqual(result, [])
 	})
 
 	test('reports when it cannot verify whether the recipient has code', async () => {
 		const { result } = await runTokenToContract(createTransaction({ input: transferCalldata(UNVERIFIED_ADDRESS) }))
 
-		assert.equal(result, `Failed to verify whether address ${ UNVERIFIED_ADDRESS }(Unverified recipient) contains code or not.`)
+		assert.deepEqual(result, [`Failed to verify whether address ${ UNVERIFIED_ADDRESS }(Unverified recipient) contains code or not.`])
 	})
 })

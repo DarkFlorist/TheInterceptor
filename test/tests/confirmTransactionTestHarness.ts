@@ -148,6 +148,13 @@ export function installLegacyConfirmationBrowserMock() {
 			async setBadgeText() { return undefined },
 			async setBadgeBackgroundColor() { return undefined },
 		},
+		// Website access updates after an active settings change reconcile blocking rules.
+		declarativeNetRequest: {
+			async getDynamicRules() { return [] },
+			async getSessionRules() { return [] },
+			async updateDynamicRules() { return undefined },
+			async updateSessionRules() { return undefined },
+		},
 	}
 	const installGlobals = () => {
 		Object.defineProperty(globalThis, 'browser', { value: browser, configurable: true, writable: true })
