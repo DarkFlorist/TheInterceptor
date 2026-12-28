@@ -1,6 +1,7 @@
 import * as assert from 'assert'
 import { beforeEach, describe, test } from 'bun:test'
 import { getLatestUnexpectedError } from '../../app/ts/background/storageVariables.js'
+import { withSilencedConsole } from './consoleSilence.js'
 import { getReviewedResultId, stringifyCanonically } from '../../app/ts/background/reviewedResult.js'
 import { activeAddress, addressString, browserMock, createAcceptConfirmation, createGnosisSafeAddressBookEntry, createGnosisSafeTx, createWebsitePort, EIP712Message, fakeRpcNetwork, fakeGnosisSafeContract, getPopupReviewedResultId, getPendingGnosisSafeProposal, getGnosisSafeTxHash, isRecord, modules, pendingTransaction, popupVisualisation, recipientAddress, gnosisSafeTestOwnerAddress, gnosisSafeTxToTypedDataJson, type SimulatedTransactionOutcome, simulator, uniqueRequestIdentifier, withSimulatedTransactionResult } from './confirmTransactionTestHarness.js'
 
@@ -185,6 +186,23 @@ test('honours an accept across approval-status changes and refuses it after the 
 	assert.equal(await resolveAccept(second.websiteTabConnections, acceptBeforeResultChange), false)
 	assert.equal(second.wasForwardedToSigner(), false)
 	assert.equal((await getStoredRequest()).approvalStatus.status, 'WaitingForUser')
+})
+
+test('a retried recovery marks only wallet requests left by an earlier worker as interrupted', async () => {
+	const { websiteTabConnections, wasForwardedToSigner } = createSignerConnection()
+	const reviewed = { ...makeReviewedTransaction(succeeded, false), instanceId: 'claimed by this worker' }
+	const leftByEarlierWorker = { ...reviewed, instanceId: 'claimed by an earlier worker', uniqueRequestIdentifier: { ...uniqueRequestIdentifier, requestId: uniqueRequestIdentifier.requestId + 1 }, approvalStatus: { status: 'WaitingForSigner' as const } }
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [reviewed, leftByEarlierWorker] })
+	assert.equal(await resolveAccept(websiteTabConnections, await createAcceptConfirmation()), true)
+	assert.equal(wasForwardedToSigner(), true)
+
+	browserMock.setLiveWindowIds([pendingTransaction.popupOrTabId.id])
+	await withSilencedConsole(async () => await modules.resolvePendingRequestsForMissingConfirmationWindows(simulator.ethereum, simulator.tokenPriceService, websiteTabConnections))
+
+	assert.deepEqual((await modules.getPendingTransactionsAndMessages()).map(({ approvalStatus }) => approvalStatus), [
+		{ status: 'WaitingForSigner' },
+		{ status: 'WaitingForSigner', interrupted: true },
+	])
 })
 
 test('refuses an accept that names stale reviewed content and keeps the request pending', async () => {

@@ -1,5 +1,5 @@
 import { settingsIfRpcConfigurationReady } from '../rpcReadySettings.js'
-import { isSamePendingRequestInstance } from '../../utils/pendingRequestIdentity.js'
+import { getPendingRequestInstanceKey, isSamePendingRequestInstance } from '../../utils/pendingRequestIdentity.js'
 import { getUnsimulatedGasLimitEdit } from '../../utils/pendingTransactionSimulation.js'
 import { stringToBytes, keccak256 } from '../../utils/ethereumPrimitives.js'
 import type { MessageConfirmationRequest, TransactionConfirmationRequest } from '../../types/confirmationRequest.js'
@@ -377,11 +377,15 @@ export const setGasLimitForTransaction = async (transactionIdentifier: bigint, g
 // The background derives the reviewed stamp from the locked stored request; the shared policy also drives popup refusal explanations.
 const getStoredAcceptRefusal = (pending: PendingTransactionOrSignableMessage, accept: ConfirmationAcceptance) => getConfirmationAcceptanceRefusal({ ...pending, reviewedResultId: getReviewedResultId(pending) }, accept)
 
+// Requests this worker claimed for the wallet itself. Recovery can be retried while the worker already serves requests, and only a claim left by an earlier worker was interrupted. A claim stays listed after its request ends, because a request instance is never claimed for another purpose.
+const requestsClaimedForSignerByThisWorker = new Set<string>()
+
 // Checks the accept against the stored request and claims it in the same locked storage update, so a refresh committed in between cannot become the accepted request. Signing-mode requests move to WaitingForSigner; simulation-mode ones are removed once added to the simulation. Returns the accepted snapshot, or undefined when the accept no longer matches.
 async function claimAcceptedRequest(accept: Extract<TransactionConfirmation['data'], { action: 'accept' }>, expected: PendingTransactionOrSignableMessage) {
 	let acceptedPending: PendingTransactionOrSignableMessage | undefined
 	await updatePendingTransactionOrMessageInstance(expected, (current) => {
 		if (getStoredAcceptRefusal(current, accept) !== undefined) return undefined
+		if (!current.simulationMode) requestsClaimedForSignerByThisWorker.add(getPendingRequestInstanceKey(current))
 		acceptedPending = current.simulationMode ? current : modifyObject(current, { approvalStatus: { status: 'WaitingForSigner' as const } })
 		return acceptedPending
 	})
@@ -629,11 +633,15 @@ export async function resolvePendingRequestsForMissingConfirmationWindows(ethere
 			missingConfirmationWindows.set(windowIdentifier, confirmationWindowIsMissing)
 		}
 		if (confirmationWindowIsMissing) orphanedTransactions.push(transaction)
-		else if (transaction.approvalStatus.status === 'WaitingForSigner' && !transaction.approvalStatus.interrupted) {
+		else if (transaction.approvalStatus.status === 'WaitingForSigner' && !transaction.approvalStatus.interrupted && !requestsClaimedForSignerByThisWorker.has(getPendingRequestInstanceKey(transaction))) {
+			let markedInterrupted = false
 			// A wallet may still reply. Keep the claim, block a second dispatch, and tell the user that delivery cannot be inferred from persisted intent.
-			await updatePendingTransactionOrMessageInstance(transaction, (current) => current.approvalStatus.status === 'WaitingForSigner'
-				? { ...current, approvalStatus: { status: 'WaitingForSigner', interrupted: true } }
-				: undefined)
+			await updatePendingTransactionOrMessageInstance(transaction, (current) => {
+				if (current.approvalStatus.status !== 'WaitingForSigner') return undefined
+				markedInterrupted = true
+				return { ...current, approvalStatus: { status: 'WaitingForSigner', interrupted: true } }
+			})
+			if (!markedInterrupted) continue
 			await reportLocalRecovery(new Error('Wallet dispatch interrupted'), { code: 'signer_dispatch_unconfirmed', message: 'Check the wallet for a result before making another request.' })
 			await updateConfirmTransactionView(ethereum, tokenPriceService)
 		}

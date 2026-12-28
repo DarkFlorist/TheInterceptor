@@ -1,4 +1,4 @@
-import { isSamePendingRequestInstance } from '../utils/pendingRequestIdentity.js'
+import { getPendingRequestInstanceKey, isSamePendingRequestInstance } from '../utils/pendingRequestIdentity.js'
 import { DEFAULT_TAB_CONNECTION } from '../utils/constants.js'
 import { Semaphore } from '../utils/semaphore.js'
 import type { PendingChainChangeConfirmationPromise, PendingFetchSimulationStackRequestPromise, RpcConnectionStatus, StoredWatchAssetRequest, TabState } from '../types/user-interface-types.js'
@@ -6,7 +6,7 @@ import { type PartialIdsOfOpenedTabs, browserStorageLocalGet, browserStorageLoca
 import { type EthereumSubscriptionsAndFilters, InterceptorTransactionStack, type StoredCompleteVisualizedSimulation, StoredCompleteVisualizedSimulationCodec, createPassthroughCompleteVisualizedSimulation, toPopupVisualisation } from '../types/visualizer-types.js'
 import { browserStorageLocalSafeParseGet } from '../utils/storageUtils.js'
 import { DEFAULT_ACTIVE_ADDRESSES } from '../config/defaults.js'
-import { type UniqueRequestIdentifier, doesUniqueRequestIdentifiersMatch, getUniqueRequestIdentifierString } from '../utils/requests.js'
+import { type UniqueRequestIdentifier, doesUniqueRequestIdentifiersMatch } from '../utils/requests.js'
 import { AddressBookEntry, doAddressBookChainIdsMatch, LegacyErc20TokenEntry, type AddressBookEntries, type ChainIdWithUniversal } from '../types/addressBookTypes.js'
 import type { SignerName } from '../types/signerTypes.js'
 import * as funtypes from 'funtypes'
@@ -16,7 +16,6 @@ import { keccak256, namehash, stringToBytes } from '../utils/ethereumPrimitives.
 import { isValidEnsName } from '../utils/ens.js'
 import type { UnexpectedErrorOccured } from '../types/interceptor-reply-messages.js'
 import { getLargeStateValue, prepareLargeStateWrite, setLargeStateValue, setLargeStateValues } from '../utils/largeStateStore.js'
-import type { InterceptorErrorDiagnostic } from '../types/errorDiagnostics.js'
 import { GnosisSafeTransactionStacks } from '../types/gnosisSafeTypes.js'
 import { createStoredValueRepository, reportCorruptStoredValue } from '../utils/storedValue.js'
 import { isValidErc20Decimals } from '../utils/erc20.js'
@@ -24,8 +23,9 @@ import { getAddressBookEntriesForChainIdMorePreciseFirst } from '../utils/addres
 import { runSettingsStorageTransaction, type StorageWrite } from './settingsStorageTransaction.js'
 import { saveTerminalReplyWithState } from './pendingTerminalReplies.js'
 import type { InterceptedRequestForward } from '../types/interceptor-messages.js'
-import { reportLocalRecovery } from '../utils/errors.js'
+import { reportLocalRecovery } from '../utils/errorReports.js'
 import { newAddressBookRevisionStorageWrite } from './addressBookRevision.js'
+export { clearInterceptorErrorDiagnostics, getInterceptorErrorDiagnostics } from './errorDiagnosticsStorage.js'
 
 const idsOfOpenedTabsRepository = createStoredValueRepository({
 	read: async () => (await browserStorageLocalGet('idsOfOpenedTabs')).idsOfOpenedTabs,
@@ -379,33 +379,6 @@ export async function getLatestUnexpectedError(): Promise<UnexpectedErrorOccured
 	return undefined
 }
 
-const MAX_INTERCEPTOR_ERROR_DIAGNOSTICS = 50
-const interceptorErrorDiagnosticsSemaphore = new Semaphore(1)
-
-export async function getInterceptorErrorDiagnostics(): Promise<readonly InterceptorErrorDiagnostic[]> {
-	try {
-		return (await browserStorageLocalGet('interceptorErrorDiagnostics'))?.interceptorErrorDiagnostics ?? []
-	} catch (error) {
-		console.warn('interceptorErrorDiagnostics were corrupt:')
-		console.warn(error)
-		await browserStorageLocalRemove('interceptorErrorDiagnostics')
-		return []
-	}
-}
-
-export async function appendInterceptorErrorDiagnostic(diagnostic: InterceptorErrorDiagnostic) {
-	await interceptorErrorDiagnosticsSemaphore.execute(async () => {
-		const diagnostics = await getInterceptorErrorDiagnostics()
-		await browserStorageLocalSet({
-			interceptorErrorDiagnostics: [...diagnostics, diagnostic].slice(-MAX_INTERCEPTOR_ERROR_DIAGNOSTICS),
-		})
-	})
-}
-
-export async function clearInterceptorErrorDiagnostics() {
-	await browserStorageLocalRemove('interceptorErrorDiagnostics')
-}
-
 export const getEnsNodeHashes = async () => (await browserStorageLocalGet('ensNameHashes'))?.ensNameHashes ?? []
 
 const ensNodeHashesSemaphore = new Semaphore(1)
@@ -438,13 +411,12 @@ const transactionStateSemaphore = new Semaphore(1)
 const ConfirmationReceipts = funtypes.Record(funtypes.String, funtypes.String)
 type StackConfirmation = { readonly instance: PendingRequestInstance, readonly result: string }
 export type ConfirmationReceiptLookup = { readonly status: 'missing' | 'unreadable' } | { readonly status: 'found', readonly result: string }
-const receiptKey = (instance: PendingRequestInstance) => JSON.stringify([instance.instanceId, getUniqueRequestIdentifierString(instance.uniqueRequestIdentifier)])
 const readReceipts = async () => await getLargeStateValue('confirmationReceipts', ConfirmationReceipts) ?? {}
 
 // Receipts live in the large state store, whose outage must not keep a request from being closed. Only the lookup is guarded, so every caught error means that the receipt could not be read.
 export async function lookUpConfirmationReceipt(instance: PendingRequestInstance): Promise<ConfirmationReceiptLookup> {
 	try {
-		const result = (await readReceipts())[receiptKey(instance)]
+		const result = (await readReceipts())[getPendingRequestInstanceKey(instance)]
 		return result === undefined ? { status: 'missing' } : { status: 'found', result }
 	} catch (error) {
 		await reportLocalRecovery(error, { code: 'confirmation_receipt_unreadable', message: 'Could not check whether a pending request was already added to the simulation.' })
@@ -459,8 +431,8 @@ type CommitStackWrites = (writes: StackWrites) => Promise<void>
 const commitWithConfirmationReceipt = ({ instance, result }: StackConfirmation): CommitStackWrites => async (writes) => {
 	await pendingTransactionsSemaphore.execute(async () => {
 		const pending = await readPendingTransactionsAndMessagesWithRecovery()
-		const keys = new Set(pending.map(receiptKey))
-		const key = receiptKey(instance)
+		const keys = new Set(pending.map(getPendingRequestInstanceKey))
+		const key = getPendingRequestInstanceKey(instance)
 		if (!keys.has(key)) throw new Error('Confirmation closed before stack commit.')
 		const previous = await readReceipts()
 		if (previous[key] !== undefined) return

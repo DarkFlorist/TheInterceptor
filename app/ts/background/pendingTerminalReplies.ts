@@ -1,5 +1,5 @@
 import { InterceptedRequestForward } from '../types/interceptor-messages.js'
-import { reportLocalRecovery } from '../utils/errors.js'
+import { reportLocalRecovery } from '../utils/errorReports.js'
 import { serialize } from '../types/wire-types.js'
 import { doesTabExist, doesUniqueRequestIdentifiersMatch, getUniqueRequestIdentifierString, type UniqueRequestIdentifier } from '../utils/requests.js'
 import { Semaphore } from '../utils/semaphore.js'
