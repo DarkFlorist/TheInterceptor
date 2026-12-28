@@ -3,6 +3,7 @@ import type { InterceptedRequestForward } from '../types/interceptor-messages.js
 import { EthereumBytes32 } from '../types/wire-types.js'
 import { METAMASK_ERROR_BLANKET_ERROR } from '../utils/constants.js'
 import { type ConfirmationReceiptLookup, finishPendingRequestInstance } from './storageVariables.js'
+import { queueTerminalReplySavedBy } from './terminalReplyDelivery.js'
 
 // Rebuilds the reply of a request whose operation was already added to the simulation stack.
 export function createReplyFromReceipt(request: PendingTransactionOrSignableMessage, result: string): InterceptedRequestForward {
@@ -25,7 +26,7 @@ function chooseConfirmationReply(request: PendingTransactionOrSignableMessage, r
 	}
 }
 
-// Returns the saved reply, or undefined when the instance is no longer pending. A reply already saved under the same page request id belongs to an earlier instance, because this write is what ends an instance, so it is replaced and never consulted.
-export async function finishPendingConfirmation(instance: PendingRequestInstance, proposed: InterceptedRequestForward) {
-	return await finishPendingRequestInstance(instance, (request, receipt) => chooseConfirmationReply(request, receipt, proposed))
+// Queues the reply that ends the pending request and removes the request in the same storage write. Returns the saved reply, or undefined when the instance is no longer pending. A reply already saved under the same page request id belongs to an earlier instance, because this write is what ends an instance, so it is replaced and never consulted.
+export async function queueConfirmationReply(instance: PendingRequestInstance, proposed: InterceptedRequestForward) {
+	return await queueTerminalReplySavedBy(instance.uniqueRequestIdentifier, async () => await finishPendingRequestInstance(instance, (request, receipt) => chooseConfirmationReply(request, receipt, proposed)))
 }

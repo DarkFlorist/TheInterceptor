@@ -19,12 +19,12 @@ import type { SendRawTransactionParams, SendTransactionParams } from '../../type
 import { createInterruptedConfirmTransactionSimulation, refreshConfirmTransactionSimulation } from '../confirmTransactionSimulation.js'
 import { buildCurrentSimulationInput, getExecutedCallFormation, getUpdatedSimulationState } from '../simulationUpdating.js'
 import { getHtmlFile, getWebsiteSocketRequestOrigin, sendPopupMessageToOpenWindows } from '../backgroundUtils.js'
-import { createReplyFromReceipt } from '../confirmationReplies.js'
+import { createReplyFromReceipt, queueConfirmationReply } from '../confirmationReplies.js'
 import { appendPendingTransactionOrMessage, confirmRequestIntoInterceptorTransactionStack, getInterceptorTransactionStack, getPendingTransactionsAndMessages, getPopupVisualisationForDisplay, getRpcConnectionStatus, getTabState, getUserAddressBookEntriesForChainIdMorePreciseFirst, lookUpConfirmationReceipt, removePendingTransactionOrMessage, updateInterceptorTransactionStack, updatePendingTransactionOrMessageInstance } from '../storageVariables.js'
 import { type InterceptedRequest, type UniqueRequestIdentifier, doesUniqueRequestIdentifiersMatch, getUniqueRequestIdentifierString, silenceChromeUnCaughtPromise } from '../../utils/requests.js'
 import { replyToInterceptedRequest } from '../messageSending.js'
 import { attemptDeliveryAfterManifestV2Reconnect } from '../manifestV2Reconnect.js'
-import { flushPendingTerminalRepliesForSocket, attemptQueuedTerminalReplyDelivery, queueTerminalReply } from '../terminalReplyDelivery.js'
+import { flushPendingTerminalRepliesForSocket, attemptQueuedTerminalReplyDelivery } from '../terminalReplyDelivery.js'
 import { EthereumBytes32, EthereumQuantity, serialize } from '../../types/wire-types.js'
 import type { PopupOrTabId, Website } from '../../types/websiteAccessTypes.js'
 import { getErrorMessage, JsonRpcResponseError, reportUnexpectedError, isExpectedInfrastructureError, isNewBlockAbort, reportLocalRecovery } from '../../utils/errors.js'
@@ -486,7 +486,7 @@ async function resolveReadPendingRequest(ethereum: EthereumClientService, tokenP
 	const updateViewAfterPendingRequestRemoved = async (simulationStack: SimulationStackChange) => await updateViewAfterPendingRequestLeftQueue(ethereum, tokenPriceService, pendingTransactionOrMessage, simulationStack)
 	// The reply is queued and the request is removed from the confirmation queue, so after a restart at most the reply's delivery is left. The reply is delivered before the view work, which cannot hold it back.
 	const removePendingRequestAndDeliverTerminalReply = async (terminalReply: InterceptedRequestForward, simulationStack: SimulationStackChange) => {
-		const queued = await queueTerminalReply(terminalReply, pendingTransactionOrMessage)
+		const queued = await queueConfirmationReply(pendingTransactionOrMessage, terminalReply)
 		if (queued === undefined) return false
 		try {
 			return await attemptQueuedTerminalReplyDelivery(websiteTabConnections, queued.uniqueRequestIdentifier)
@@ -626,7 +626,7 @@ export async function resolvePendingRequestsForMissingConfirmationWindows(ethere
 		const receipt = await lookUpConfirmationReceipt(transaction)
 		if (receipt.status === 'found') {
 			await reportLocalRecovery(new Error('Recovered a committed request'), { code: 'confirmation_completion_recovered', message: 'Restored a saved result after interrupted confirmation cleanup.' })
-			const queued = await queueTerminalReply(createReplyFromReceipt(transaction, receipt.result), transaction)
+			const queued = await queueConfirmationReply(transaction, createReplyFromReceipt(transaction, receipt.result))
 			if (queued !== undefined) await attemptQueuedTerminalReplyDelivery(websiteTabConnections, queued.uniqueRequestIdentifier)
 			continue
 		}

@@ -36,7 +36,7 @@ const idsOfOpenedTabsRepository = createStoredValueRepository({
 export const getIdsOfOpenedTabs = idsOfOpenedTabsRepository.get
 export const setIdsOfOpenedTabs = async (ids: PartialIdsOfOpenedTabs) => { await idsOfOpenedTabsRepository.update((previous) => ({ ...previous, ...ids })) }
 
-// Can be taken while transactionStateSemaphore is held, never the other way around. Callbacks that run under this lock are therefore synchronous: they cannot wait for another lock.
+// Lock order: transactionStateSemaphore, pendingTransactionsSemaphore, then the locks inside largeStateStore.ts and pendingTerminalReplies.ts. Those two are private to their modules, which take none of the others while holding them, so they always come last. Only this module takes the first two, and the callbacks it accepts from callers are synchronous, so no caller can take a lock out of order. A request is checked and concluded under the pending lock even though that reads its receipt, because it could otherwise be reported as denied after it was added to the stack.
 const pendingTransactionsSemaphore = new Semaphore(1)
 async function readPendingTransactionsAndMessages() {
 	const result = await browserStorageLocalGet2Result('pendingTransactionsAndMessages')
@@ -404,7 +404,7 @@ export async function addEnsLabelHash(label: string) {
 	})
 }
 
-// Taken before pendingTransactionsSemaphore when both are needed; see there.
+// See pendingTransactionsSemaphore for the lock order.
 const transactionStateSemaphore = new Semaphore(1)
 
 // Receipt and operation share the same IndexedDB transaction (or local fallback). Retain only receipts that can still be needed by a pending request.

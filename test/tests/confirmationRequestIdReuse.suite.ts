@@ -525,7 +525,7 @@ test('a confirmation waiting for the pending requests does not hold up the reply
 		return readStoredItems()
 	})
 	const rejection = { type: 'result' as const, method: 'personal_sign' as const, error: { code: 4001, message: 'Rejected' } }
-	const confirmation = modules.queueTerminalReply({ ...rejection, uniqueRequestIdentifier: pageRequestIdentifier }, original)
+	const confirmation = modules.queueConfirmationReply(original, { ...rejection, uniqueRequestIdentifier: pageRequestIdentifier })
 	try {
 		await readStarted.promise
 		const otherIdentifier = { ...pageRequestIdentifier, requestId: pageRequestIdentifier.requestId + 1 }
@@ -546,7 +546,7 @@ test.each(['confirming', 'closing'] as const)('a request confirmed and closed at
 	const pending = await getOnlyPendingRequest()
 	const operation = { type: 'TimeManipulation' as const, blockTimeManipulation: { type: 'AddToTimestamp' as const, deltaToAdd: 1n, deltaUnit: 'Seconds' as const } }
 	const confirm = async () => await modules.confirmRequestIntoInterceptorTransactionStack({ instance: pending, result: '0xsigned' }, ({ operations }) => ({ operations: [...operations, operation] }))
-	const close = async () => await modules.queueTerminalReply({ type: 'result', method: 'personal_sign', error: { code: 4001, message: 'Rejected' }, uniqueRequestIdentifier: pageRequestIdentifier }, pending)
+	const close = async () => await modules.queueConfirmationReply(pending, { type: 'result', method: 'personal_sign', error: { code: 4001, message: 'Rejected' }, uniqueRequestIdentifier: pageRequestIdentifier })
 	const actions = first === 'confirming' ? { confirming: confirm(), closing: close() } : { closing: close(), confirming: confirm() }
 	const [confirmed, closed] = await settleWithin(Promise.allSettled([actions.confirming, actions.closing]), 1000, 'Confirming and closing waited for each other')
 

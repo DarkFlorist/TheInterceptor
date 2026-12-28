@@ -7,8 +7,6 @@ import { websiteSocketToString } from './backgroundUtils.js'
 import { runTerminalReplyFollowUp } from './terminalReplyFollowUps.js'
 import { deliverDurableReply } from './messageSending.js'
 import { attemptSocketDeliveryAfterManifestV2Reconnect } from './manifestV2Reconnect.js'
-import type { PendingRequestInstance } from '../types/accessRequest.js'
-import { finishPendingConfirmation } from './confirmationReplies.js'
 import { appendPendingTerminalReply, getPendingTerminalReplies, getSavedTerminalReply, getTerminalReplyGeneration, removeDeliveredTerminalReply } from './pendingTerminalReplies.js'
 import { createBackoffRetryScheduler } from '../utils/retryScheduler.js'
 
@@ -43,22 +41,25 @@ async function recordSuccessfulTerminalReplyDelivery(websiteTabConnections: Webs
 	}
 }
 
-export async function queueTerminalReply(message: InterceptedRequestForward, instance?: PendingRequestInstance) {
-	const identifier = getUniqueRequestIdentifierString(message.uniqueRequestIdentifier)
+// Runs a save of the request's reply, which belongs to the flow that ends the request. The save returns undefined when it had nothing to answer. Saving only touches storage and must not wait for a delivery in progress. The reservation makes such a delivery leave its completion marker for this producer.
+export async function queueTerminalReplySavedBy<Reply extends InterceptedRequestForward | undefined>(id: UniqueRequestIdentifier, save: () => Promise<Reply>) {
+	const identifier = getUniqueRequestIdentifierString(id)
 	terminalReplyReservations.add(identifier)
 	try {
-		// Queueing only touches storage and must not wait for a delivery in progress. The reservation above makes such a delivery leave its completion marker for this producer.
-		if (instance === undefined) {
-			await appendPendingTerminalReply(message)
-			return message
-		}
-		const queued = await finishPendingConfirmation(instance, message)
-		if (queued === undefined) terminalReplyReservations.delete(identifier)
-		return queued
+		const saved = await save()
+		if (saved === undefined) terminalReplyReservations.delete(identifier)
+		return saved
 	} catch (error) {
 		terminalReplyReservations.delete(identifier)
 		throw error
 	}
+}
+
+export async function queueTerminalReply(message: InterceptedRequestForward) {
+	return await queueTerminalReplySavedBy(message.uniqueRequestIdentifier, async () => {
+		await appendPendingTerminalReply(message)
+		return message
+	})
 }
 
 // Delivers the reply saved for the request. Returns undefined when nothing is saved, because a connecting port already flushed the reply, or when its receipt timed out and the delivery is retried.
