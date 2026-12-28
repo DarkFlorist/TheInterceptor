@@ -9,7 +9,7 @@ import { sendSubscriptionReplyOrCallBack } from '../../background/messageSending
 import type { WebsiteSocket } from '../../utils/requests.js'
 import { websiteSocketToString } from '../../background/backgroundUtils.js'
 import { createScopedKeyedSerialExecutor } from '../../utils/semaphore.js'
-import { JsonRpcResponseError } from '../../utils/errors.js'
+import { JsonRpcResponseError, reportAsUnexpectedError, surfaceFailures } from '../../utils/errors.js'
 import { METAMASK_ERROR_METHOD_NOT_SUPPORTED_BY_PROVIDER } from '../../utils/constants.js'
 import type { EthereumBlockHeaderWithTransactionHashes } from '../../types/wire-types.js'
 
@@ -159,7 +159,7 @@ export async function sendSubscriptionMessagesForNewBlock(
 	}
 	const newBlockSources = { isSimulation, getLiveBlock, getSimulatedBlocks }
 	// Notify only subscribers present when this block started; pruning must not admit a subscription whose reply is still pending.
-	const failures: unknown[] = []
+	const failures = new Set<unknown>()
 	for (const subscriptionOrFilter of storedSubscriptions) {
 		// A socket can disconnect while an earlier subscriber's block fetch is in flight; the next block's bulk cleanup will prune it.
 		if (!isConnected(subscriptionOrFilter)) continue
@@ -167,10 +167,11 @@ export async function sendSubscriptionMessagesForNewBlock(
 		try {
 			await ethSubscriptionTypes[subscriptionOrFilter.type].sendNewBlockMessages(websiteTabConnections, subscriptionOrFilter, newBlockSources)
 		} catch (error) {
-			failures.push(error)
+			// Subscribers share the fetched blocks, so one failed fetch reaches each of them as the same error. A set keeps it from being reported once per subscriber.
+			failures.add(error)
 		}
 	}
-	if (failures.length > 0) throw failures[0]
+	await surfaceFailures([...failures], reportAsUnexpectedError)
 }
 
 export async function sendInitialSubscriptionMessages(connections: WebsiteTabConnections, socket: WebsiteSocket, subscriptionId: unknown) {

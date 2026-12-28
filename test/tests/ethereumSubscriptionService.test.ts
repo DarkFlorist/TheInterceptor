@@ -4,13 +4,14 @@ import { createExecutionSimulationState, mockSignTransaction } from '../../app/t
 import { DEFAULT_BLOCK_MANIPULATION } from '../../app/ts/config/defaults.js'
 import { InterceptorMessageToInpage } from '../../app/ts/types/interceptor-messages.js'
 import { EthereumSubscriptionsAndFilters, PASSTHROUGH_STATE, toResolvedExecutionSimulationState } from '../../app/ts/types/visualizer-types.js'
-import { METAMASK_ERROR_METHOD_NOT_SUPPORTED_BY_PROVIDER } from '../../app/ts/utils/constants.js'
+import { METAMASK_ERROR_METHOD_NOT_SUPPORTED_BY_PROVIDER, NEW_BLOCK_ABORT } from '../../app/ts/utils/constants.js'
 import { JsonRpcResponseError } from '../../app/ts/utils/errors.js'
 import type { EthGetLogsResponse } from '../../app/ts/types/JsonRpc-types.js'
 import type { SubscriptionChange } from '../../app/ts/simulation/services/EthereumSubscriptionService.js'
 import { requireDefined } from '../harness/assertions.js'
 import { createMockPort } from '../harness/browserMock.js'
 import { createPerTestBrowserMockInstaller } from '../harness/perTest.js'
+import { withSilencedConsole } from './consoleSilence.js'
 import { blockNumber, createSimulationModeTestContext, exampleTransaction } from './simulationModeEthereumClientServiceTestHelpers.js'
 
 const installBrowserMock = createPerTestBrowserMockInstaller()
@@ -505,6 +506,23 @@ describe('EthereumSubscriptionService', () => {
 		const emittedMessages = postedMessages.filter((message) => message.type === 'result' && 'method' in message && message.method === 'newHeads')
 		assert.equal(emittedMessages.length, 4)
 	})
+})
+
+test('an unexpected subscriber failure behind an expected one is reported once', async () => {
+	installBrowserMock()
+	const { createEthereumSubscription, sendSubscriptionMessagesForNewBlock, getInterceptorErrorDiagnostics } = await loadModules()
+	const expectedFailure = new Error(NEW_BLOCK_ABORT)
+	const sharedUnexpectedFailure = new Error('subscriber failed')
+	const websiteTabConnections = new Map([expectedFailure, sharedUnexpectedFailure, sharedUnexpectedFailure].flatMap((failure, index) => {
+		const socket = { tabId: index + 1, connectionName: 1n }
+		return [...createConnectionsForSocket(socket, createMockPort({ onPostMessage: () => { throw failure } }).port)]
+	}))
+	for (const tabId of websiteTabConnections.keys()) await createEthereumSubscription({ method: 'eth_subscribe', params: ['newHeads'] }, { tabId, connectionName: 1n }, saveChange)
+	await withSilencedConsole(async () => await assert.rejects(
+		sendSubscriptionMessagesForNewBlock(blockNumber, createEthereum(), false, websiteTabConnections, async () => PASSTHROUGH_STATE),
+		(error: unknown) => error === expectedFailure,
+	))
+	assert.deepEqual((await getInterceptorErrorDiagnostics()).map(({ message }) => message), ['subscriber failed'])
 })
 
 test('subscription pruning waits for a reconnect and resets the deadline when the socket returns', async () => {
