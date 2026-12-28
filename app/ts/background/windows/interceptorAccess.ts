@@ -1,7 +1,7 @@
 import { METAMASK_ERROR_ALREADY_PENDING } from '../../utils/constants.js'
 import { Future } from '../../utils/future.js'
 import type { InterceptorAccessChangeAddress, InterceptorAccessRefresh, InterceptorAccessReply, Settings, WindowMessage } from '../../types/interceptor-messages.js'
-import { createScopedKeyedSerialExecutor, Semaphore } from '../../utils/semaphore.js'
+import { createScopedKeyedSerialExecutor } from '../../utils/semaphore.js'
 import type { WebsiteTabConnections } from '../../types/user-interface-types.js'
 import { withSuppressedUnscopedConnectionEventsForSocketAsync } from '../websiteConnectionEvents.js'
 import { getAssociatedAddresses, persistWebsiteAccessChange, updateWebsiteApprovalAccesses, verifyAccess, verifyRequestedAccess } from '../accessManagement.js'
@@ -19,7 +19,8 @@ import type { PendingAccessRequest, PendingAccessRequests } from '../../types/ac
 import { doAddressBookChainIdsMatch, type AddressBookEntries, type AddressBookEntry } from '../../types/addressBookTypes.js'
 import type { SimulationServicesOwner } from '../../simulation/serviceLifecycle.js'
 import type { PublishRpcConnectionStatus } from '../rpcSlowRequestTracking.js'
-import { type PopupOrTab, addWindowTabListeners, closePopupOrTabById, getPopupOrTabById, openPopupOrTab, removeWindowTabListeners, tryFocusingTabOrWindow } from '../../utils/popupOrTab.js'
+import { runWithDialogRequestLock } from '../dialogRequestLock.js'
+import { type PopupOrTab, addWindowTabListeners, closePopupOrTabById, getPopupOrTabById, openPopupOrTab, removeWindowTabListeners, takeOwnershipOfDialog, tryFocusingTabOrWindow } from '../../utils/popupOrTab.js'
 import { isAccountConnectionMethod } from '../accountRequestMethods.js'
 import type { ErrorWithCodeAndOptionalData } from '../../types/error.js'
 import { getConfirmedSignerStateToken, isSignerStateTokenCurrent, signerConnectionReplacedError, signerUnavailableError, tabHasApprovedWebsiteConnection, waitForConfirmedSignerStateToken } from '../signerStateOwnership.js'
@@ -33,7 +34,6 @@ type OpenedDialogWithListeners = {
 
 let openedDialog: OpenedDialogWithListeners 
 
-const pendingInterceptorAccessSemaphore = new Semaphore(1)
 // Signer account replies identify the tab-wide signer owner but not the originating request. Keep one round trip active per tab so requests from sibling frames cannot settle each other.
 const serializeSignerAccountRequest = createScopedKeyedSerialExecutor<WebsiteTabConnections, number>()
 const SIGNER_ACCOUNT_REPLY_TIMEOUT_MS = 5_000
@@ -72,7 +72,7 @@ async function waitForSignerAccountReply(future: Future<ErrorWithCodeAndOptional
 // Answering a dialog takes its requests out of storage before they are replied to or replayed, so they are marked as active, under the same lock that removes them, until that is done.
 const markAccessRequestsActive = (pendingRequests: PendingAccessRequests) => markBridgeRequestsActive(pendingRequests.flatMap(({ request }) => request === undefined ? [] : [request.uniqueRequestIdentifier]))
 
-const onCloseWindowOrTab = async (simulationServicesOwner: SimulationServicesOwner, popupOrTabs: PopupOrTabId, websiteTabConnections: WebsiteTabConnections) => await pendingInterceptorAccessSemaphore.execute(async () => { // check if user has closed the window on their own, if so, reject signature
+const onCloseWindowOrTab = async (simulationServicesOwner: SimulationServicesOwner, popupOrTabs: PopupOrTabId, websiteTabConnections: WebsiteTabConnections) => await runWithDialogRequestLock('pendingInterceptorAccessRequests', async () => { // check if user has closed the window on their own, if so, reject signature
 	if (openedDialog === undefined || openedDialog.popupOrTab.id !== popupOrTabs.id || openedDialog.popupOrTab.type !== popupOrTabs.type) return
 	removeWindowTabListeners(openedDialog.onClosePopup, openedDialog.onCloseTab)
 
@@ -105,7 +105,7 @@ const onCloseWindowOrTab = async (simulationServicesOwner: SimulationServicesOwn
 export async function resolveInterceptorAccess(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, reply: InterceptorAccessReply, publishRpcConnectionStatus: PublishRpcConnectionStatus) {
 	let releaseActiveRequests: (() => void) | undefined
 	try {
-		const resolution = await pendingInterceptorAccessSemaphore.execute(async () => {
+		const resolution = await runWithDialogRequestLock('pendingInterceptorAccessRequests', async () => {
 			const promises = await getPendingAccessRequests()
 			releaseActiveRequests = markAccessRequestsActive(promises)
 			const pendingRequest = promises.find((req) => req.accessRequestId === reply.accessRequestId)
@@ -337,20 +337,24 @@ export async function requestAccessFromUser(
 	const closeWindowOrTabCallback = (popupOrTabId: PopupOrTabId) => onCloseWindowOrTab(simulationServicesOwner, popupOrTabId, websiteTabConnections)
 	const onCloseWindowCallback = async (id: number) => closeWindowOrTabCallback({ type: 'popup' as const, id })
 	const onCloseTabCallback = async (id: number) => closeWindowOrTabCallback({ type: 'tab' as const, id })
-	const pendingReplay = await pendingInterceptorAccessSemaphore.execute(async () => {
+	const pendingReplay = await runWithDialogRequestLock('pendingInterceptorAccessRequests', async () => {
 		const verifyPendingRequests = async () => {
 			const previousRequests = await getPendingAccessRequests()
 			if (previousRequests.length !== 0) {
 				const previousRequest = previousRequests[0]
 				if (previousRequest === undefined) throw new Error('missing previous request')
+				// Listen before looking the dialog up, so that it cannot close unnoticed in between.
+				const takesOverDialog = openedDialog === undefined
+				if (takesOverDialog) addWindowTabListeners(onCloseWindowCallback, onCloseTabCallback)
 				const existingPopupOrTab = await getPopupOrTabById(previousRequest.popupOrTabId)
 				if (existingPopupOrTab !== undefined) {
-					if (openedDialog === undefined) {
-						addWindowTabListeners(onCloseWindowCallback, onCloseTabCallback)
+					if (takesOverDialog) {
+						takeOwnershipOfDialog(existingPopupOrTab)
 						openedDialog = { popupOrTab: existingPopupOrTab, onClosePopup: onCloseWindowCallback, onCloseTab: onCloseTabCallback }
 					}
 					return previousRequests
 				}
+				if (takesOverDialog) removeWindowTabListeners(onCloseWindowCallback, onCloseTabCallback)
 				await clearPendingAccessRequests()
 			}
 			return []

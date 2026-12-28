@@ -1,4 +1,3 @@
-import { commitWithTerminalReply } from './pendingTerminalReplies.js'
 import { isSamePendingRequestInstance } from '../utils/pendingRequestIdentity.js'
 import { DEFAULT_TAB_CONNECTION } from '../utils/constants.js'
 import { Semaphore } from '../utils/semaphore.js'
@@ -11,8 +10,6 @@ import { type UniqueRequestIdentifier, doesUniqueRequestIdentifiersMatch, getUni
 import { AddressBookEntry, doAddressBookChainIdsMatch, LegacyErc20TokenEntry, type AddressBookEntries, type ChainIdWithUniversal } from '../types/addressBookTypes.js'
 import type { SignerName } from '../types/signerTypes.js'
 import * as funtypes from 'funtypes'
-import { reportLocalRecovery } from '../utils/errors.js'
-import type { InterceptedRequestForward } from '../types/interceptor-messages.js'
 import { type PendingRequestInstance, type PendingAccessRequests, PendingTransactionOrSignableMessage } from '../types/accessRequest.js'
 import { replaceElementInReadonlyArray } from '../utils/typed-arrays.js'
 import { keccak256, namehash, stringToBytes } from '../utils/ethereumPrimitives.js'
@@ -101,16 +98,14 @@ export async function updatePendingTransactionOrMessageInstance(instance: Pendin
 	return instanceIsPending
 }
 
-// Rechecks ownership under the pending lock, then removes the request and saves the reply chosen for it in one browser storage commit. A reply already saved under the same page request id belongs to an earlier instance, because this commit is what ends an instance, so it is replaced and never consulted.
-export async function finishPendingRequestWithReply(instance: PendingRequestInstance, chooseReply: (request: PendingTransactionOrSignableMessage, receipt: ConfirmationReceiptLookup) => InterceptedRequestForward) {
-	return await commitWithTerminalReply(instance.uniqueRequestIdentifier, async (commit) => await pendingTransactionsSemaphore.execute(async () => {
+// Rechecks under the pending lock that the instance is still pending. The caller saves the remaining requests itself, so it can remove the request in the same write as its reply.
+export async function finishPendingRequestInstance<T>(instance: PendingRequestInstance, finish: (request: PendingTransactionOrSignableMessage, remainingRequests: readonly PendingTransactionOrSignableMessage[]) => Promise<T>) {
+	return await pendingTransactionsSemaphore.execute(async () => {
 		const pending = await readPendingTransactionsAndMessagesWithRecovery()
-		const current = pending.find((request) => isSamePendingRequestInstance(request, instance))
-		if (current === undefined) return undefined
-		const reply = chooseReply(current, await lookUpConfirmationReceipt(current))
-		await commit(reply, { pendingTransactionsAndMessages: pending.filter((request) => !isSamePendingRequestInstance(request, instance)) })
-		return reply
-	}))
+		const request = pending.find((other) => isSamePendingRequestInstance(other, instance))
+		if (request === undefined) return undefined
+		return await finish(request, pending.filter((other) => other !== request))
+	})
 }
 
 export async function appendPendingTransactionOrMessage(pendingTransactionOrMessage: PendingTransactionOrSignableMessage) {
@@ -122,10 +117,18 @@ export async function removePendingTransactionOrMessage(instance: PendingRequest
 	await updatePendingTransactionOrMessages(async (pending) => pending.filter((request) => !isSamePendingRequestInstance(request, instance)))
 }
 
-export const getChainChangeConfirmationPromise = async() => (await browserStorageLocalGet('chainChangeConfirmationPromise'))?.chainChangeConfirmationPromise ?? undefined
-export async function setChainChangeConfirmationPromise(chainChangeConfirmationPromise: PendingChainChangeConfirmationPromise | undefined) {
-	if (chainChangeConfirmationPromise === undefined) return await browserStorageLocalRemove('chainChangeConfirmationPromise')
-	return await browserStorageLocalSet({ chainChangeConfirmationPromise })
+const chainChangeConfirmationRepository = createStoredValueRepository<PendingChainChangeConfirmationPromise | undefined>({
+	read: async () => (await browserStorageLocalGet('chainChangeConfirmationPromise'))?.chainChangeConfirmationPromise ?? undefined,
+	write: async (chainChangeConfirmationPromise) => {
+		if (chainChangeConfirmationPromise === undefined) return await browserStorageLocalRemove('chainChangeConfirmationPromise')
+		await browserStorageLocalSet({ chainChangeConfirmationPromise })
+	},
+	getDefault: () => undefined,
+})
+export const getChainChangeConfirmationPromise = chainChangeConfirmationRepository.get
+export const setChainChangeConfirmationPromise = chainChangeConfirmationRepository.set
+export async function clearChainChangeConfirmationPromiseIfOwnedBy(uniqueRequestIdentifier: UniqueRequestIdentifier) {
+	await chainChangeConfirmationRepository.update((stored) => stored !== undefined && doesUniqueRequestIdentifiersMatch(stored.request.uniqueRequestIdentifier, uniqueRequestIdentifier) ? undefined : stored)
 }
 
 const fetchSimulationStackRequestRepository = createStoredValueRepository<PendingFetchSimulationStackRequestPromise | undefined>({
@@ -273,23 +276,12 @@ export const getRpcConnectionStatus = rpcConnectionStatusRepository.get
 
 const subscriptionsLock = new Semaphore(1)
 export const getEthereumSubscriptionsAndFilters = async () => (await browserStorageLocalGet('ethereumSubscriptionsAndFilters')).ethereumSubscriptionsAndFilters ?? []
-type SubscriptionsUpdate = (previous: EthereumSubscriptionsAndFilters) => EthereumSubscriptionsAndFilters
 
-export async function updateEthereumSubscriptionsAndFilters(update: SubscriptionsUpdate) {
-	return await subscriptionsLock.execute(async () => {
-		const oldSubscriptions = await getEthereumSubscriptionsAndFilters()
-		const newSubscriptions = update(oldSubscriptions)
-		await browserStorageLocalSet({ ethereumSubscriptionsAndFilters: newSubscriptions })
-		return { oldSubscriptions, newSubscriptions }
-	})
-}
+// Holds the subscriptions lock while the caller reads and saves the subscriptions, so it can save them in one write with other state.
+export const changeEthereumSubscriptionsAndFiltersExclusively = async <T>(change: (previous: EthereumSubscriptionsAndFilters) => Promise<T>) => await subscriptionsLock.execute(async () => await change(await getEthereumSubscriptionsAndFilters()))
 
-// If a worker stops after consuming a log range or allocating an id, the website's original request must still be answerable on reconnect, so the reply is saved with the change it reports.
-export async function updateEthereumSubscriptionsAndFiltersWithReply(update: SubscriptionsUpdate, reply: InterceptedRequestForward) {
-	await subscriptionsLock.execute(async () => {
-		const ethereumSubscriptionsAndFilters = update(await getEthereumSubscriptionsAndFilters())
-		await commitWithTerminalReply(reply.uniqueRequestIdentifier, async (commit) => await commit(reply, { ethereumSubscriptionsAndFilters }))
-	})
+export async function updateEthereumSubscriptionsAndFilters(update: (previous: EthereumSubscriptionsAndFilters) => EthereumSubscriptionsAndFilters) {
+	await changeEthereumSubscriptionsAndFiltersExclusively(async (previous) => await browserStorageLocalSet({ ethereumSubscriptionsAndFilters: update(previous) }))
 }
 
 export const setInterceptorStartSleepingTimestamp = async(interceptorStartSleepingTimestamp: number) => await browserStorageLocalSet({ interceptorStartSleepingTimestamp })
@@ -428,19 +420,7 @@ const ConfirmationReceipts = funtypes.Record(funtypes.String, funtypes.String)
 type StackCompletion = { instance: PendingRequestInstance, result: string }
 const receiptKey = (instance: PendingRequestInstance) => JSON.stringify([instance.instanceId, getUniqueRequestIdentifierString(instance.uniqueRequestIdentifier)])
 const readReceipts = async () => await getLargeStateValue('confirmationReceipts', ConfirmationReceipts) ?? {}
-
-export type ConfirmationReceiptLookup = { readonly status: 'missing' | 'unreadable' } | { readonly status: 'found', readonly result: string }
-
-// Receipts live in the large state store, whose outage must not keep a request from being closed. Only the lookup is guarded, so every caught error means that the receipt could not be read.
-export async function lookUpConfirmationReceipt(instance: PendingRequestInstance): Promise<ConfirmationReceiptLookup> {
-	try {
-		const result = (await readReceipts())[receiptKey(instance)]
-		return result === undefined ? { status: 'missing' } : { status: 'found', result }
-	} catch (error) {
-		await reportLocalRecovery(error, { code: 'confirmation_receipt_unreadable', message: 'Could not check whether a pending request was already added to the simulation.' })
-		return { status: 'unreadable' }
-	}
-}
+export const getConfirmationReceipt = async (instance: PendingRequestInstance): Promise<string | undefined> => (await readReceipts())[receiptKey(instance)]
 
 async function commitStackChange(writes: readonly ReturnType<typeof prepareLargeStateWrite>[], completion?: StackCompletion) {
 	if (completion === undefined) return await setLargeStateValues(writes)

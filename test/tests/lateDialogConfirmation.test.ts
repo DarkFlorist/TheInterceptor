@@ -206,4 +206,60 @@ describe('change chain dialog late confirmations', () => {
 		assert.equal(probes, 1)
 		assert.deepEqual(page.postedMessages.map((message) => readProperty(readProperty(message, 'error'), 'code')), [4001])
 	})
+
+	test('accepting a chain change from before a restart is refused once its recovery decided to interrupt it', async () => {
+		resetDialogEnvironment()
+		const modules = await chainModulesPromise
+		const { setChainChangeConfirmationPromise } = await import('../../app/ts/background/storageVariables.js')
+		const { recoverDialogWindows } = await import('../../app/ts/background/dialogRecovery.js')
+		const { getPendingTerminalReplies } = await import('../../app/ts/background/pendingTerminalReplies.js')
+		await setChainChangeConfirmationPromise({ website, popupOrTabId: { type: 'popup', id: 40 }, request: chainRequest(oldIdentifier), simulationMode: true, rpcNetwork: requestedNetwork })
+		const saving = Promise.withResolvers<void>()
+		const continueSaving = Promise.withResolvers<void>()
+		const set = browser.storage.local.set
+		const restoreSet = replaceProperty(browser.storage.local, 'set', async (items: Record<string, unknown>) => {
+			if ('pendingTerminalReplies' in items) {
+				saving.resolve()
+				await continueSaving.promise
+			}
+			await set.call(browser.storage.local, items)
+		})
+		try {
+			const recovery = recoverDialogWindows(new Map())
+			await saving.promise
+			const answer = modules.resolveChainChange(simulationServicesOwner, new Map(), chainConfirmation(oldIdentifier, true)).then(() => 'accepted', () => 'refused')
+			await Promise.race([answer, new Promise((resolve) => setTimeout(resolve, 50))])
+			continueSaving.resolve()
+			await recovery
+			assert.equal(await answer, 'refused')
+		} finally {
+			restoreSet()
+		}
+		const replies = await getPendingTerminalReplies()
+		assert.deepEqual(replies.map((reply) => 'error' in reply && reply.error?.code), [-32603])
+	})
+
+	test('clearing a finished chain change keeps a newer one stored meanwhile', async () => {
+		resetDialogEnvironment()
+		const { clearChainChangeConfirmationPromiseIfOwnedBy, getChainChangeConfirmationPromise, setChainChangeConfirmationPromise } = await import('../../app/ts/background/storageVariables.js')
+		const store = async (identifier: UniqueRequestIdentifier) => await setChainChangeConfirmationPromise({ website, popupOrTabId: { type: 'popup', id: 40 }, request: chainRequest(identifier), simulationMode: true, rpcNetwork: requestedNetwork })
+		await store(oldIdentifier)
+		const get = browser.storage.local.get
+		let storing: Promise<void> | undefined
+		const restoreGet = replaceProperty(browser.storage.local, 'get', async (keys?: string | string[]) => {
+			const items = await get.call(browser.storage.local, keys)
+			if (storing === undefined) {
+				storing = store(newIdentifier)
+				await new Promise((resolve) => setTimeout(resolve, 0))
+			}
+			return items
+		})
+		try {
+			await clearChainChangeConfirmationPromiseIfOwnedBy(oldIdentifier)
+			await storing
+		} finally {
+			restoreGet()
+		}
+		assert.equal((await getChainChangeConfirmationPromise())?.request.uniqueRequestIdentifier.requestId, newIdentifier.requestId)
+	})
 })

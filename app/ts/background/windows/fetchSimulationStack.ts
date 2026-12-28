@@ -6,6 +6,7 @@ import { getHtmlFile, sendPopupMessageToOpenWindows, websiteSocketToString } fro
 import { getSimulationInputHash } from '../../utils/simulationFingerprint.js'
 import { clearFetchSimulationStackRequestPromiseIfOwnedBy, getFetchSimulationStackRequestPromise, setFetchSimulationStackRequestPromise } from '../storageVariables.js'
 import { type InterceptedRequest, type UniqueRequestIdentifier, type WebsiteSocket, doesUniqueRequestIdentifiersMatch } from '../../utils/requests.js'
+import { answerStoredDialogRequest } from '../dialogRequestLock.js'
 import { attemptQueuedTerminalReplyDelivery, queueTerminalReply } from '../terminalReplyDelivery.js'
 import type { GetSimulationStack, SimulationStackVersion } from '../../types/JsonRpc-types.js'
 import type { PopupOrTabId, Website } from '../../types/websiteAccessTypes.js'
@@ -61,9 +62,11 @@ export async function resolveFetchSimulationStackRequest(snapshot: SimulationSta
 	}
 	// No in-memory waiter (e.g. the background restarted while the dialog was open): answer the website from the stored request
 	await runExclusiveFetchSimulationStackResolution(async () => {
-		const storedRequest = await getFetchSimulationStackRequestPromise()
-		if (storedRequest === undefined || !doesUniqueRequestIdentifiersMatch(confirmation.data.uniqueRequestIdentifier, storedRequest.uniqueRequestIdentifier)) throw new Error('Unique request identifier mismatch in change chain')
-		await resolveStoredRequest(snapshot, websiteTabConnections, confirmation, storedRequest)
+		await answerStoredDialogRequest('fetchSimulationStackRequestPromise', async () => {
+			const stored = await getFetchSimulationStackRequestPromise()
+			if (stored === undefined || !doesUniqueRequestIdentifiersMatch(confirmation.data.uniqueRequestIdentifier, stored.uniqueRequestIdentifier)) throw new Error('Unique request identifier mismatch in change chain')
+			return { stored, uniqueRequestIdentifier: stored.uniqueRequestIdentifier }
+		}, async (storedRequest) => await resolveStoredRequest(snapshot, websiteTabConnections, confirmation, storedRequest))
 	})
 }
 

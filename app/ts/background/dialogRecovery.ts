@@ -1,13 +1,16 @@
 import type { WebsiteTabConnections } from '../types/user-interface-types.js'
 import type { PopupOrTabId } from '../types/websiteAccessTypes.js'
-import { getPopupOrTabById } from '../utils/popupOrTab.js'
+import { getPopupOrTabById, getPopupOrTabKey, isDialogOwnedByThisWorker } from '../utils/popupOrTab.js'
 import { doesUniqueRequestIdentifiersMatch, type UniqueRequestIdentifier } from '../utils/requests.js'
+import type { InterceptedRequestForward } from '../types/interceptor-messages.js'
+import { type DialogRequestStorageKey, runWithDialogRequestLock } from './dialogRequestLock.js'
+import { hasOwnKey } from '../utils/typescript.js'
 import { isBridgeRequestActive } from './activeBridgeRequests.js'
 import { reportLocalRecovery } from '../utils/errors.js'
 import { replyToInterceptedRequest } from './messageSending.js'
 import { getPendingTerminalReplies } from './pendingTerminalReplies.js'
 import { attemptQueuedTerminalReplyDelivery, queueTerminalReply } from './terminalReplyDelivery.js'
-import { clearFetchSimulationStackRequestPromiseIfOwnedBy, getChainChangeConfirmationPromise, getFetchSimulationStackRequestPromise, getPendingAccessRequests, getPendingTransactionsAndMessages, setChainChangeConfirmationPromise, updatePendingAccessRequests } from './storageVariables.js'
+import { clearChainChangeConfirmationPromiseIfOwnedBy, clearFetchSimulationStackRequestPromiseIfOwnedBy, getChainChangeConfirmationPromise, getFetchSimulationStackRequestPromise, getPendingAccessRequests, getPendingTransactionsAndMessages, updatePendingAccessRequests } from './storageVariables.js'
 import { Semaphore } from '../utils/semaphore.js'
 
 const interrupted = (uniqueRequestIdentifier: UniqueRequestIdentifier, method: string) => ({
@@ -15,14 +18,46 @@ const interrupted = (uniqueRequestIdentifier: UniqueRequestIdentifier, method: s
 	error: { code: -32603, message: 'Extension interrupted before the request finished. Check the current state before retrying.' },
 })
 
+type StoredDialogRequest = {
+	readonly uniqueRequestIdentifier: UniqueRequestIdentifier | undefined
+	readonly method: string
+	readonly popupOrTabId: PopupOrTabId
+	readonly clear: () => Promise<unknown>
+}
+
+// Every storage key whose requests wait for a dialog must be listed here, which the type enforces, so the reconnect probe and the dialog recovery cannot disagree about who owns a request. Transactions and messages are separate because resolvePendingRequestsForMissingConfirmationWindows recovers them.
+const dialogRequestReaders = {
+	chainChangeConfirmationPromise: async () => {
+		const stored = await getChainChangeConfirmationPromise()
+		if (stored === undefined) return []
+		const { uniqueRequestIdentifier, method } = stored.request
+		return [{ uniqueRequestIdentifier, method, popupOrTabId: stored.popupOrTabId, clear: async () => await clearChainChangeConfirmationPromiseIfOwnedBy(uniqueRequestIdentifier) }]
+	},
+	fetchSimulationStackRequestPromise: async () => {
+		const stored = await getFetchSimulationStackRequestPromise()
+		if (stored === undefined) return []
+		const { uniqueRequestIdentifier, popupOrTabId } = stored
+		return [{ uniqueRequestIdentifier, method: 'interceptor_getSimulationStack', popupOrTabId, clear: async () => await clearFetchSimulationStackRequestPromiseIfOwnedBy(uniqueRequestIdentifier) }]
+	},
+	pendingInterceptorAccessRequests: async () => (await getPendingAccessRequests()).map(({ request, accessRequestId, popupOrTabId }) => ({
+		uniqueRequestIdentifier: request?.uniqueRequestIdentifier,
+		method: request?.method ?? 'eth_requestAccounts',
+		popupOrTabId,
+		clear: async () => await updatePendingAccessRequests(async (requests) => requests.filter((item) => item.accessRequestId !== accessRequestId || getPopupOrTabKey(item.popupOrTabId) !== getPopupOrTabKey(popupOrTabId))),
+	})),
+	// The website is answered when the asset is queued, so no reply waits for this dialog. recoverWatchAssetQueue reopens it.
+	pendingWatchAssetRequests: async () => [],
+} satisfies Record<DialogRequestStorageKey, () => Promise<readonly StoredDialogRequest[]>>
+const dialogRequestStorageKeys = Object.keys(dialogRequestReaders).filter((key) => hasOwnKey(dialogRequestReaders, key))
+
 // Acknowledgement only confirms transport. Never resend an external operation whose outcome was lost. Pending dialogs and the outbox still own their replies.
 export async function recoverAcknowledgedRequest(connections: WebsiteTabConnections, id: UniqueRequestIdentifier, method: string) {
 	if (isBridgeRequestActive(id)) return
 	const matches = (other: UniqueRequestIdentifier | undefined) => other !== undefined && doesUniqueRequestIdentifiersMatch(id, other)
 	if ((await getPendingTransactionsAndMessages()).some((item) => matches(item.uniqueRequestIdentifier))) return
-	if ((await getPendingAccessRequests()).some((item) => matches(item.request?.uniqueRequestIdentifier))) return
-	if (matches((await getChainChangeConfirmationPromise())?.request.uniqueRequestIdentifier)) return
-	if (matches((await getFetchSimulationStackRequestPromise())?.uniqueRequestIdentifier)) return
+	for (const storageKey of dialogRequestStorageKeys) {
+		if ((await dialogRequestReaders[storageKey]()).some((item) => matches(item.uniqueRequestIdentifier))) return
+	}
 	if ((await getPendingTerminalReplies()).some((reply) => matches(reply.uniqueRequestIdentifier))) return
 	// Answering a dialog may have moved the request from storage into an active handler during the reads above.
 	if (isBridgeRequestActive(id)) return
@@ -33,43 +68,40 @@ export async function recoverAcknowledgedRequest(connections: WebsiteTabConnecti
 }
 
 const restoredWindows = new Set<string>()
-const windowKey = (target: PopupOrTabId) => `${ target.type }:${ target.id }`
 const recoveryLock = new Semaphore(1)
 
-// Only adopt windows that predate this worker. New dialogs have live waiters and close callbacks of their own.
+// Only adopts dialogs left over from an earlier worker. A retried startup recovery can run after this worker opened dialogs, which have live waiters and close callbacks of their own.
 export async function recoverDialogWindows(connections: WebsiteTabConnections, closed?: PopupOrTabId) {
 	await recoveryLock.execute(async () => {
-		if (closed !== undefined && !restoredWindows.has(windowKey(closed))) return
-		const missing = async (target: PopupOrTabId) => {
-			if (closed !== undefined) return windowKey(closed) === windowKey(target)
+		if (closed !== undefined && !restoredWindows.has(getPopupOrTabKey(closed))) return
+		const isAbandoned = async (target: PopupOrTabId) => {
+			if (isDialogOwnedByThisWorker(target)) return false
+			if (closed !== undefined) return getPopupOrTabKey(closed) === getPopupOrTabKey(target)
 			if (await getPopupOrTabById(target) === undefined) return true
-			restoredWindows.add(windowKey(target))
+			restoredWindows.add(getPopupOrTabKey(target))
 			return false
 		}
-		const finish = async (id: UniqueRequestIdentifier, method: string, clear: () => Promise<unknown>) => {
-			const prior = (await getPendingTerminalReplies()).find((reply) => doesUniqueRequestIdentifiersMatch(id, reply.uniqueRequestIdentifier))
-			const reply = prior ?? interrupted(id, method)
-			await queueTerminalReply(reply)
-			await clear()
-			await attemptQueuedTerminalReplyDelivery(connections, reply)
-		}
-		const chain = await getChainChangeConfirmationPromise()
-		if (chain !== undefined && await missing(chain.popupOrTabId)) {
-			await finish(chain.request.uniqueRequestIdentifier, chain.request.method, async () => {
-				const current = await getChainChangeConfirmationPromise()
-				if (current !== undefined && doesUniqueRequestIdentifiersMatch(current.request.uniqueRequestIdentifier, chain.request.uniqueRequestIdentifier)) await setChainChangeConfirmationPromise(undefined)
+		for (const storageKey of dialogRequestStorageKeys) {
+			const queuedReplies = await runWithDialogRequestLock(storageKey, async () => {
+				const queuedReplies: InterceptedRequestForward[] = []
+				for (const { uniqueRequestIdentifier, method, popupOrTabId, clear } of await dialogRequestReaders[storageKey]()) {
+					if (!await isAbandoned(popupOrTabId)) continue
+					if (uniqueRequestIdentifier === undefined) {
+						await clear()
+						continue
+					}
+					const prior = (await getPendingTerminalReplies()).find((reply) => doesUniqueRequestIdentifiersMatch(uniqueRequestIdentifier, reply.uniqueRequestIdentifier))
+					// The user can answer a dialog just before it closes, and a reconnected page can send its request again. The running handler then answers the request, and it cannot start doing so before this lock is released.
+					if (isBridgeRequestActive(uniqueRequestIdentifier)) continue
+					const reply = prior ?? interrupted(uniqueRequestIdentifier, method)
+					await queueTerminalReply(reply)
+					await clear()
+					queuedReplies.push(reply)
+				}
+				return queuedReplies
 			})
+			for (const reply of queuedReplies) await attemptQueuedTerminalReplyDelivery(connections, reply)
 		}
-		const stack = await getFetchSimulationStackRequestPromise()
-		if (stack !== undefined && await missing(stack.popupOrTabId)) {
-			await finish(stack.uniqueRequestIdentifier, 'interceptor_getSimulationStack', async () => await clearFetchSimulationStackRequestPromiseIfOwnedBy(stack.uniqueRequestIdentifier))
-		}
-		for (const entry of await getPendingAccessRequests()) {
-			if (!await missing(entry.popupOrTabId)) continue
-			const clear = async () => await updatePendingAccessRequests(async (requests) => requests.filter((item) => item.accessRequestId !== entry.accessRequestId || windowKey(item.popupOrTabId) !== windowKey(entry.popupOrTabId)))
-			if (entry.request === undefined) await clear()
-			else await finish(entry.request.uniqueRequestIdentifier, entry.request.method, clear)
-		}
-		if (closed !== undefined) restoredWindows.delete(windowKey(closed))
+		if (closed !== undefined) restoredWindows.delete(getPopupOrTabKey(closed))
 	})
 }
