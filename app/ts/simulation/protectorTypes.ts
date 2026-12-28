@@ -1,5 +1,6 @@
 import type { EthereumAddress, EthereumUnsignedTransaction } from '../types/wire-types.js'
 import type { IdentifyAddress } from '../types/metadataLookups.js'
+import type { KnownAddressIndexesLoader } from '../utils/lookalikeAddresses.js'
 import type { EnrichedEthereumEvents } from '../types/EnrichedEthereumData.js'
 
 // Chain reads needed by transaction protectors. A failed code lookup remains distinct from an address without code.
@@ -13,7 +14,9 @@ export type ProtectorContext = {
 	readonly connectedChainId: bigint
 	readonly chainReads: ProtectorChainReads
 	readonly identify: IdentifyAddress
+	readonly loadKnownAddressIndexes: KnownAddressIndexesLoader
 	readonly eventsPromise: Promise<EnrichedEthereumEvents>
 }
 
-export type Protector = (transaction: EthereumUnsignedTransaction, context: ProtectorContext) => Promise<string | undefined>
+// Returns one quarantine reason per problem it finds, none when the transaction looks fine. The UI shows each reason in its own box.
+export type Protector = (transaction: EthereumUnsignedTransaction, context: ProtectorContext) => Promise<readonly string[]>

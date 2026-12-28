@@ -1,6 +1,7 @@
 import { getGnosisSafeContractSnapshot } from '../gnosisSafe/gnosisSafeCore.js'
 import type { EthereumClientService } from '../simulation/services/EthereumClientService.js'
 import { createEthereumClientService } from '../simulation/serviceLifecycle.js'
+import { alwaysLive } from '../simulation/services/clientLiveness.js'
 import type { RequestGnosisSafeContractState } from '../types/interceptor-reply-messages.js'
 import { getErrorMessage, reportUnexpectedError, shouldSuppressUnexpectedErrorReport } from '../utils/errors.js'
 import { getUserAddressBookEntriesForChainIdMorePreciseFirst } from './storageVariables.js'
@@ -34,10 +35,12 @@ export async function getGnosisSafeContractRpcEntry(
 }
 
 function createTemporaryGnosisSafeEthereum(rpcEntry: RpcEntry) {
+	// Built for one lookup and never installed, so no reset can replace it.
 	return createEthereumClientService(
 		rpcEntry,
 		async () => undefined,
 		async () => undefined,
+		alwaysLive,
 	)
 }
 

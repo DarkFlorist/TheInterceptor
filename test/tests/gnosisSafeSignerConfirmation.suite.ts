@@ -731,7 +731,7 @@ test('refreshes the selected signer and uses services installed during the walle
 
 	const confirmation = modules.confirmDialog(owner, websiteTabConnections, await createAcceptConfirmation())
 	await accountRequestEntered.promise
-	owner.ensureNetwork(fakeRpcNetwork)
+	await owner.update(async ({ ensureNetwork }) => ensureNetwork(fakeRpcNetwork))
 	releaseAccountReply.resolve(undefined)
 	await confirmation
 	await accountReply

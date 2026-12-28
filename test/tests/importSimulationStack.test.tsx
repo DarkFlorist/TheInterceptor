@@ -14,6 +14,7 @@ import { signal } from '@preact/signals'
 import { installDomMock } from './domMock.js'
 import { InterceptorSimulationExport, InterceptorTransactionStack } from '../../app/ts/types/visualizer-types.js'
 import { NEW_BLOCK_ABORT } from '../../app/ts/utils/constants.js'
+import { alwaysLive } from '../../app/ts/simulation/services/clientLiveness.js'
 import { createGnosisSafeTx } from '../../app/ts/gnosisSafe/gnosisSafeCore.js'
 import { getGnosisSafeTxHash } from '../../app/ts/utils/eip712.js'
 
@@ -113,7 +114,10 @@ const exportPayload = {
 }
 
 const exportString = JSON.stringify(InterceptorSimulationExport.serialize(exportPayload))
+// A client still installed, so the refresh after import reaches the provider and stops at its expected failure.
 const expectedInfrastructureEthereum = {
+	isCurrent: alwaysLive.isCurrent,
+	getInstalledServices: alwaysLive.installedServices,
 	getBlock: async () => { throw NEW_BLOCK_ABORT },
 }
 

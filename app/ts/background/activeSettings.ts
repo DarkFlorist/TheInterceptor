@@ -1,11 +1,10 @@
-import { publishFailedPopupVisualisation } from './popupVisualisationUpdater.js'
 import { startPopupSimulationRefreshInBackground } from './popupSimulationRefreshQueue.js'
-import type { SimulationServicesOwner, SimulationNetworkReconciliation } from '../simulation/serviceLifecycle.js'
+import type { SimulationServicesOwner } from '../simulation/serviceLifecycle.js'
 import type { SigningAddressPreference } from '../types/signerTypes.js'
 import { getRpcNetworkChange } from '../utils/rpcNetworkChange.js'
 import type { RpcNetwork } from '../types/rpc.js'
 import type { WebsiteTabConnections } from '../types/user-interface-types.js'
-import { Semaphore } from '../utils/semaphore.js'
+import { runSimulationSettingsTransition } from './simulationSettingsTransition.js'
 import type { WebsiteAccessUpdate } from './accessManagement.js'
 import { sendActiveAccountChangeToApprovedWebsitePorts, sendMessageToApprovedWebsitePorts } from './websiteConnectionEvents.js'
 import { reconcileWebsiteApprovalAccesses, startWebsiteAccessUiUpdateInBackground } from './accessManagement.js'
@@ -16,7 +15,8 @@ import { changeSimulationMode } from './settings.js'
 import { updateTransactionState } from './storageVariables.js'
 import type { ActiveAddressSelection } from '../utils/activeAddressSelection.js'
 import { rememberSigningAddressSelection } from './signingAddressSelection.js'
-import { activeStackContextsEqual, getActiveStackContext, operationBelongsToActiveStackContext } from '../utils/activeStackContext.js'
+import { getActiveStackContext, operationBelongsToActiveStackContext } from '../utils/activeStackContext.js'
+import { selectionChanged, selectionShowsStack } from '../utils/simulationSelection.js'
 
 async function clearSimulationStateFromConfig() {
 	const settings = await requireSettingsWithReadableNetwork()
@@ -71,7 +71,6 @@ type ActiveSettingsTransition = {
 	readonly signingPreference?: SigningAddressPreference
 }
 
-const changeActiveAddressAndChainSemaphore = new Semaphore(1)
 export async function runActiveSettingsTransition(
 	simulationServicesOwner: SimulationServicesOwner,
 	websiteTabConnections: WebsiteTabConnections,
@@ -81,25 +80,26 @@ export async function runActiveSettingsTransition(
 	let accessUpdate: WebsiteAccessUpdate | undefined
 	try {
 		// Settings, approvals, resets, notifications and selection preferences form one ordered transition.
-		await changeActiveAddressAndChainSemaphore.execute(async () => {
+		await runSimulationSettingsTransition(simulationServicesOwner, async (servicesUpdate) => {
 			const previousSettings = await getSettingsForConfigurationChange()
 			const previousNetwork = previousSettings.activeRpcNetwork
-			const previousStackContext = previousNetwork === undefined ? undefined : getActiveStackContext({ ...previousSettings, activeRpcNetwork: previousNetwork })
+			const previousSelection = previousNetwork === undefined ? undefined : { ...previousSettings, activeRpcNetwork: previousNetwork }
 			if (!await commit()) return
 
 			const updatedSettings = await requireSettingsWithReadableNetwork()
 			const rpcChainChanged = previousNetwork === undefined || getRpcNetworkChange(previousNetwork, updatedSettings.activeRpcNetwork).chainChanged
-			let networkOutcome: SimulationNetworkReconciliation = 'unchanged'
+			const showsStack = selectionShowsStack(updatedSettings)
+			// Requested before any later step can fail, because the selection is already committed. selectionChanged is also the rule by which a refresh queued for the previous selection steps aside, so this change publishes whatever that refresh no longer may. An unreadable previous network and a settings import refresh too, but a selection that shows no stack never does.
+			if (showsStack && (options.refreshAlways === true || previousSelection === undefined || selectionChanged(previousSelection, updatedSettings))) servicesUpdate.requestRefresh()
 			try {
 				try {
-					// The preference belongs to the committed selection, even if later provider preparation fails.
-					if (options.signingPreference !== undefined) await rememberSigningAddressSelection(options.signingPreference)
 					try {
-						networkOutcome = simulationServicesOwner.ensureNetwork(updatedSettings.activeRpcNetwork, { updateMetadata: options.updateNetworkMetadata })
-					} catch (error) {
-						// Only failed provider installation invalidates simulation output here.
-						await publishFailedPopupVisualisation()
-						throw error
+						// The preference belongs to the committed selection, even if later provider preparation fails.
+						if (options.signingPreference !== undefined) await rememberSigningAddressSelection(options.signingPreference)
+					} finally {
+						// The committed endpoint needs its services even if the preference was not stored, or the requested refresh would run on the previous endpoint. A replacement, or its failure, is published by the services update's observer after this transition releases its lock.
+						const networkOutcome = servicesUpdate.ensureNetwork(updatedSettings.activeRpcNetwork, { updateMetadata: options.updateNetworkMetadata })
+						if (showsStack && networkOutcome === 'signerOnly') servicesUpdate.requestRefresh()
 					}
 					if (updatedSettings.simulationMode && rpcChainChanged) await clearSimulationStateFromConfig()
 				} finally {
@@ -116,14 +116,10 @@ export async function runActiveSettingsTransition(
 				sendMessageToApprovedWebsitePorts(websiteTabConnections, { method: 'chainChanged', result: updatedSettings.activeRpcNetwork.chainId })
 				await sendPopupMessageToOpenWindows({ method: 'popup_chain_update' })
 			}
-			// External-wallet signing has no simulated stack; Safe signing retains its separate stack visualization.
-			if ((updatedSettings.simulationMode || updatedSettings.activeSigningSafeAddress !== undefined) && (options.refreshAlways || networkOutcome !== 'unchanged' || previousStackContext === undefined || !activeStackContextsEqual(previousStackContext, getActiveStackContext(updatedSettings)))) {
-				await startPopupSimulationRefreshInBackground(simulationServicesOwner.getCurrent())
-			}
 			await sendActiveAccountChangeToApprovedWebsitePorts(websiteTabConnections, await requireSettingsWithReadableNetwork())
 		})
 	} finally {
-		// Complete committed access updates after releasing the semaphore, even if a later reset or notification fails.
+		// Complete committed access updates after releasing the transition lock, even if a later reset or notification fails.
 		if (accessUpdate !== undefined) {
 			startWebsiteAccessUiUpdateInBackground(simulationServicesOwner, websiteTabConnections, accessUpdate, options.promptForAccessesIfNeeded ?? true)
 		}

@@ -101,7 +101,7 @@ describe('background eth_accounts', () => {
 		}, address, await requireSettingsWithReadableNetwork(), address, noopPublishRpcConnectionStatus)
 		const pending = (await getPendingAccessRequests())[0]
 		assert.ok(pending !== undefined)
-		owner.ensureNetwork(installed.ethereum.getRpcEntry())
+		await owner.update(async ({ ensureNetwork }) => ensureNetwork(installed.ethereum.getRpcEntry()))
 		await resolveInterceptorAccess(owner, connections, { userReply: 'Approved', requestAccessToAddress: account, originalRequestAccessToAddress: account, accessRequestId: pending.accessRequestId }, noopPublishRpcConnectionStatus)
 		assert.equal(oldReads, 0)
 		assert.ok(newReads > 0)
@@ -135,7 +135,7 @@ describe('background eth_accounts', () => {
 			interceptorRequest: true, usingInterceptorWithoutSigner: true,
 			uniqueRequestIdentifier: { requestId: 991, requestSocket: socket }, method: 'eth_chainId', params: [],
 		}, connections, noopPublishRpcConnectionStatus)
-		owner.ensureNetwork(installed.ethereum.getRpcEntry())
+		await owner.update(async ({ ensureNetwork }) => ensureNetwork(installed.ethereum.getRpcEntry()))
 		metadata.resolve(website)
 		await pending
 		assert.equal(originalReads, 0)
@@ -2319,4 +2319,41 @@ params: [{ signerProviderGeneration: 1, type: 'success', accounts: ['0x333333333
 		}])
 	})
 
+
+	test('settles a provider request during unreadable RPC settings and accepts later requests on the same port', async () => await withSilencedConsole(async () => {
+		installLegacyBackgroundBrowserMock()
+		const { requireSettingsWithReadableNetwork, handleInterceptedRequest, websiteSocketToString } = await loadModules()
+		const { RPC_CONFIGURATION_UNAVAILABLE_MESSAGE } = await import('../../app/ts/utils/rpcConfigurationError.js')
+		const { METAMASK_ERROR_PROVIDER_DISCONNECTED } = await import('../../app/ts/utils/constants.js')
+		await requireSettingsWithReadableNetwork()
+		const stored = await browser.storage.local.get('activeRpcNetwork')
+		await browser.storage.local.set({ activeRpcNetwork: 'corrupt' })
+
+		const socket = { tabId: 1, connectionName: 0n }
+		const { port, messages } = createPort(socket.tabId)
+		const websiteOrigin = 'https://rpc-unavailable.test'
+		const website = { websiteOrigin, icon: undefined, title: undefined }
+		const connections: WebsiteTabConnections = new Map([[socket.tabId, { connections: {
+			[websiteSocketToString(socket)]: { port, socket, websiteOrigin, approved: false, wantsToConnect: false },
+		} }]])
+		const { simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
+		const requestChainId = async (requestId: number) => await handleInterceptedRequest(port, websiteOrigin, website, simulationServicesOwner, socket, {
+			interceptorRequest: true,
+			usingInterceptorWithoutSigner: false,
+			uniqueRequestIdentifier: { requestId, requestSocket: socket },
+			method: 'eth_chainId',
+			params: [],
+		}, connections, noopPublishRpcConnectionStatus)
+
+		await requestChainId(1)
+		assert.equal(messages[0]?.requestId, 1)
+		assert.equal(messages[0]?.bridgeRequestSettled, true)
+		assert.deepEqual(messages[0]?.error, { code: METAMASK_ERROR_PROVIDER_DISCONNECTED, message: RPC_CONFIGURATION_UNAVAILABLE_MESSAGE })
+
+		await browser.storage.local.set(stored)
+		await requestChainId(2)
+		assert.equal(messages[1]?.requestId, 2)
+		assert.equal(messages[1]?.bridgeRequestSettled, true)
+		assert.equal(messages[1]?.result, '0x1')
+	}))
 })

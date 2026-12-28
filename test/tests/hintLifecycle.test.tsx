@@ -3,7 +3,7 @@ import { describe, test } from 'bun:test'
 import { render } from 'preact'
 import { act } from 'preact/test-utils'
 import Hint, { calculateHintPosition, showHint } from '../../app/ts/components/subcomponents/Hint.js'
-import { installDomMock } from './domMock.js'
+import { adjustCreatedElements, installDomMock } from './domMock.js'
 
 type TestNode = {
 	readonly childNodes?: readonly TestNode[]
@@ -555,12 +555,11 @@ describe('Hint lifecycle', () => {
 		const restoreViewportSize = installViewportSize(400, 600)
 		try {
 			// The focused explanation renders 200 pixels tall and every other text 40 pixels, so placing the explanation by the size of the copy message shown before it would put it below the warning, where it does not fit.
-			Object.defineProperty(globalThis.Element.prototype, 'getBoundingClientRect', {
-				configurable: true,
-				value: function (this: TestNode) {
-					const height = this.textContent === 'Focused explanation' ? 200 : 40
+			adjustCreatedElements(dom.document, (element) => {
+				element.getBoundingClientRect = () => {
+					const height = element.textContent === 'Focused explanation' ? 200 : 40
 					return { left: 0, top: 0, width: 100, height, right: 100, bottom: height, x: 0, y: 0 }
-				},
+				}
 			})
 			await act(() => {
 				render(<Hint><span data-tooltip = 'Focused explanation' tabIndex = { 0 }>Warning</span></Hint>, dom.document.body)
@@ -668,13 +667,12 @@ describe('Hint lifecycle', () => {
 		try {
 			// A closed popover is not rendered, so measuring the hint before opening it would place it by a zero size.
 			const hintCalls: string[] = []
-			Object.defineProperty(globalThis.Element.prototype, 'showPopover', { configurable: true, value: function (this: TestNode) { hintCalls.push(`open ${ this.getAttribute?.('class') }`) } })
-			Object.defineProperty(globalThis.Element.prototype, 'getBoundingClientRect', {
-				configurable: true,
-				value: function (this: TestNode) {
-					hintCalls.push(`measure ${ this.getAttribute?.('class') }`)
+			adjustCreatedElements(dom.document, (element) => {
+				element.showPopover = () => { hintCalls.push(`open ${ element.getAttribute('class') }`) }
+				element.getBoundingClientRect = () => {
+					hintCalls.push(`measure ${ element.getAttribute('class') }`)
 					return { left: 0, top: 0, width: 100, height: 40, right: 100, bottom: 40, x: 0, y: 0 }
-				},
+				}
 			})
 			await act(() => {
 				render(<Hint><span data-tooltip = 'Focused explanation' tabIndex = { 0 }>Warning</span></Hint>, dom.document.body)

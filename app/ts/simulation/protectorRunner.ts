@@ -22,10 +22,10 @@ const PROTECTORS: readonly Protector[] = [
 ]
 
 export const runProtectorsForTransaction = async (transaction: EthereumUnsignedTransaction, context: ProtectorContext) => {
-	const reasons = await promiseAllMapAbortSafe(PROTECTORS, async (protectorMethod) => await protectorMethod(transaction, context))
-	const filteredReasons = reasons.filter((reason): reason is string => reason !== undefined)
+	const reasonsByProtector = await promiseAllMapAbortSafe(PROTECTORS, async (protectorMethod) => await protectorMethod(transaction, context))
+	const reasons = reasonsByProtector.flat()
 	return {
-		quarantine: filteredReasons.length > 0,
-		quarantineReasons: Array.from(new Set<string>(filteredReasons)),
+		quarantine: reasons.length > 0,
+		quarantineReasons: Array.from(new Set<string>(reasons)),
 	}
 }

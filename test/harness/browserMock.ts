@@ -33,13 +33,15 @@ export type MockEvent<Args extends readonly unknown[], Result = void> = {
 	dispatch: (...args: Args) => Result[]
 }
 
-export function createMockEvent<Args extends readonly unknown[], Result = void>(): MockEvent<Args, Result> {
+export function createMockEvent<Args extends readonly unknown[], Result = void>(calls?: { readonly adds: ((...args: Args) => Result)[], readonly removals: ((...args: Args) => Result)[] }): MockEvent<Args, Result> {
 	const listeners: ((...args: Args) => Result)[] = []
 	return {
 		addListener: (listener) => {
+			calls?.adds.push(listener)
 			if (!listeners.includes(listener)) listeners.push(listener)
 		},
 		removeListener: (listener) => {
+			calls?.removals.push(listener)
 			const index = listeners.indexOf(listener)
 			if (index !== -1) listeners.splice(index, 1)
 		},
@@ -59,7 +61,7 @@ export type MockStorageArea = {
 
 const isKeyList = (keys: string | readonly string[] | Readonly<StorageItems>): keys is readonly string[] => Array.isArray(keys)
 
-function createMockStorageArea(initialItems: Readonly<StorageItems>, notifyGlobalListeners: (changes: StorageChanges) => void) {
+function createMockStorageArea(initialItems: Readonly<StorageItems>, notifyGlobalListeners: (changes: StorageChanges) => void, beforeRemove: (keys: readonly string[]) => Promise<void>) {
 	const items = new Map<string, unknown>(Object.entries(structuredClone(initialItems)))
 	const onChanged = createMockEvent<[changes: StorageChanges]>()
 	const notify = (changes: StorageChanges) => {
@@ -98,7 +100,11 @@ function createMockStorageArea(initialItems: Readonly<StorageItems>, notifyGloba
 			}
 			notify(structuredClone(changes))
 		},
-		remove: async (keys) => { removeItems(typeof keys === 'string' ? [keys] : keys) },
+		remove: async (keys) => {
+			const keysToRemove = typeof keys === 'string' ? [keys] : [...keys]
+			await beforeRemove(keysToRemove)
+			removeItems(keysToRemove)
+		},
 		clear: async () => { removeItems([...items.keys()]) },
 		onChanged,
 	}
@@ -204,7 +210,12 @@ export type ActionCall =
 	| { readonly api: ActionApiName, readonly method: 'setBadgeText', readonly details: browser.action._SetBadgeTextDetails }
 	| { readonly api: ActionApiName, readonly method: 'setBadgeBackgroundColor', readonly details: browser.action._SetBadgeBackgroundColorDetails }
 
+type WebRequestListener = (details: browser.webRequest._OnBeforeRequestDetails) => unknown
+
 export type BrowserMockCalls = {
+	readonly webRequestListenerAdds: WebRequestListener[]
+	readonly webRequestListenerRemovals: WebRequestListener[]
+	readonly storageRemovals: { readonly area: StorageAreaName, readonly keys: readonly string[] }[]
 	readonly runtimeSendMessage: unknown[]
 	readonly tabsSendMessage: { readonly tabId: number, readonly message: unknown }[]
 	readonly tabsCreate: browser.tabs._CreateCreateProperties[]
@@ -220,6 +231,8 @@ export type BrowserMockCalls = {
 }
 
 export type BrowserMockHandlers = {
+	// Runs before recorded storage removals take effect; tests can defer an operation without replacing API methods.
+	beforeStorageRemove: (area: StorageAreaName, keys: readonly string[]) => void | Promise<void>
 	// Produces the reply for browser.runtime.sendMessage; the default resolves undefined, like a message that no listener answered.
 	runtimeMessage: (message: unknown) => unknown
 	// Produces the reply for browser.tabs.sendMessage; the default rejects like Chrome when the tab has no listening content script.
@@ -290,12 +303,18 @@ export function createMockRuntime({ extensionId, manifestVersion, handlers }: { 
 	return { api, calls, connections, dispatchRuntimeMessage }
 }
 
-export function createMockStorage(initialItems: BrowserMockOptions['storage'] = {}) {
+export function createMockStorage(initialItems: BrowserMockOptions['storage'] = {}, handlers: Partial<Pick<BrowserMockHandlers, 'beforeStorageRemove'>> = {}) {
+	const calls: PickCalls<'storageRemovals'> = { storageRemovals: [] }
+	const beforeRemove = async (area: StorageAreaName, keys: readonly string[]) => {
+		calls.storageRemovals.push({ area, keys })
+		await handlers.beforeStorageRemove?.(area, keys)
+	}
 	const onChanged = createMockEvent<[changes: StorageChanges, areaName: StorageAreaName]>()
-	const local = createMockStorageArea(initialItems.local ?? {}, (changes) => { onChanged.dispatch(changes, 'local') })
-	const session = createMockStorageArea(initialItems.session ?? {}, (changes) => { onChanged.dispatch(changes, 'session') })
+	const local = createMockStorageArea(initialItems.local ?? {}, (changes) => { onChanged.dispatch(changes, 'local') }, async (keys) => await beforeRemove('local', keys))
+	const session = createMockStorageArea(initialItems.session ?? {}, (changes) => { onChanged.dispatch(changes, 'session') }, async (keys) => await beforeRemove('session', keys))
 	return {
 		api: { local: local.area, session: session.area, onChanged },
+		calls,
 		readStorage: (area: StorageAreaName = 'local') => area === 'local' ? local.readAllItems() : session.readAllItems(),
 	}
 }
@@ -518,22 +537,32 @@ export function createMockScripting() {
 	return { api, getRegisteredContentScripts: () => [...registeredContentScripts.values()] }
 }
 
+export function createMockWebRequest() {
+	const calls: PickCalls<'webRequestListenerAdds' | 'webRequestListenerRemovals'> = { webRequestListenerAdds: [], webRequestListenerRemovals: [] }
+	const api = {
+		onBeforeRequest: createMockEvent<[details: browser.webRequest._OnBeforeRequestDetails], unknown>({ adds: calls.webRequestListenerAdds, removals: calls.webRequestListenerRemovals }),
+	}
+	return { api, calls }
+}
+
 export function createBrowserMock(options: BrowserMockOptions = {}) {
 	const extensionId = options.extensionId ?? 'interceptor-test-extension'
 	const handlers: BrowserMockHandlers = {
+		beforeStorageRemove: () => undefined,
 		runtimeMessage: () => undefined,
 		tabMessage: () => { throw noReceiverError() },
 		...options.handlers,
 	}
 	const runtime = createMockRuntime({ extensionId, manifestVersion: options.manifestVersion ?? 3, handlers })
-	const storage = createMockStorage(options.storage)
+	const storage = createMockStorage(options.storage, handlers)
 	const tabWindowState = createMockTabWindowState(options)
 	const tabs = createMockTabs(tabWindowState, handlers)
 	const windows = createMockWindows(tabWindowState)
 	const actions = createMockActions()
 	const declarativeNetRequest = createMockDeclarativeNetRequest()
 	const scripting = createMockScripting()
-	const calls: BrowserMockCalls = { ...runtime.calls, ...tabs.calls, ...windows.calls, ...actions.calls, ...declarativeNetRequest.calls }
+	const webRequest = createMockWebRequest()
+	const calls: BrowserMockCalls = { ...runtime.calls, ...storage.calls, ...tabs.calls, ...windows.calls, ...actions.calls, ...declarativeNetRequest.calls, ...webRequest.calls }
 
 	return {
 		browser: {
@@ -548,9 +577,7 @@ export function createBrowserMock(options: BrowserMockOptions = {}) {
 			webNavigation: {
 				onCommitted: createMockEvent<[details: browser.webNavigation._OnCommittedDetails]>(),
 			},
-			webRequest: {
-				onBeforeRequest: createMockEvent<[details: browser.webRequest._OnBeforeRequestDetails], unknown>(),
-			},
+			webRequest: webRequest.api,
 		},
 		chrome: { runtime: { id: extensionId } },
 		handlers,

@@ -10,7 +10,8 @@ import { createPassthroughCompleteVisualizedSimulation, type ModifyAddressWindow
 import type { PendingAccessRequest } from '../../app/ts/types/accessRequest.js'
 import { ETHEREUM_LOGS_LOGGER_ADDRESS } from '../../app/ts/utils/constants.js'
 import { serialize } from '../../app/ts/types/wire-types.js'
-import { clickRenderedElement, findRenderedElement, installDomMock } from './domMock.js'
+import { installDomMock } from './domMock.js'
+import { getElement } from './domQueries.js'
 
 let runtimeSendMessage = async (_message: unknown) => undefined
 let getRequesterTab = async () => undefined
@@ -1824,11 +1825,10 @@ describe('popup async action UI', () => {
 				editEnsNamedHashCallBack: () => undefined,
 			}), dom.document.body)
 		})
-		const extraDetailsHeader = findRenderedElement(dom.document.body, (node) => node.tagName === 'HEADER' && node.textContent?.includes('Extra details') === true)
-		if (extraDetailsHeader === undefined) throw new Error('Expected the extra details card')
+		const extraDetailsHeader = getElement(dom.document.body, (element) => element.tagName === 'HEADER' && element.textContent.includes('Extra details'), 'the extra details card')
 		assert.equal(dom.document.body.textContent?.includes('Domain Hash'), false)
 
-		await act(async () => { await clickRenderedElement(extraDetailsHeader) })
+		await act(async () => { await clickElement(extraDetailsHeader) })
 		const renderedText = dom.document.body.textContent ?? ''
 		for (const expected of [
 			'Gnosis Safe: Gnosis Safe',

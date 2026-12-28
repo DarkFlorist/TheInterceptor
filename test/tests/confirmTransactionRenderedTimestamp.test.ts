@@ -6,7 +6,8 @@ import { GNOSIS_SAFE_CALL_REVERTED_MESSAGE } from '../../app/ts/gnosisSafe/gnosi
 import { h, render } from 'preact'
 import { act } from 'preact/test-utils'
 import { afterEach, describe, test } from 'bun:test'
-import { clickRenderedElement, findRenderedElement, installDateMock, installDomMock, type RenderedTreeNode } from './domMock.js'
+import { installDateMock, installDomMock } from './domMock.js'
+import { clickElement, findElement, hasClass } from './domQueries.js'
 import { createGnosisSafeTx, getGnosisSafeTxSigningHashes } from '../../app/ts/gnosisSafe/gnosisSafeCore.js'
 import { getGnosisSafeTxHash } from '../../app/ts/utils/eip712.js'
 import { bytes32String } from '../../app/ts/utils/bigint.js'
@@ -498,8 +499,8 @@ const hasAttributes = (node: object): node is RenderedElementWithAttributes => '
 const getRenderedProp = (node: object, name: string): unknown => name in node ? Reflect.get(node, name) : hasAttributes(node) ? node.attributes[name] : undefined
 const hasBooleanProp = (node: object, name: 'checked' | 'disabled') => name in node ? Reflect.get(node, name) === true : getRenderedProp(node, name) !== undefined
 
-const findSendAnywayCheckbox = (dom: RenderedDom) => findRenderedElement(dom.document.body, (node) => node.tagName === 'INPUT' && getRenderedProp(node, 'type') === 'checkbox')
-const findConfirmButton = (dom: RenderedDom) => findRenderedElement(dom.document.body, (node) => node.tagName === 'BUTTON' && getRenderedProp(node, 'class') === CONFIRM_BUTTON_CLASS)
+const findSendAnywayCheckbox = (dom: RenderedDom) => findElement(dom.document.body, (node) => node.tagName === 'INPUT' && getRenderedProp(node, 'type') === 'checkbox')
+const findConfirmButton = (dom: RenderedDom) => findElement(dom.document.body, (node) => node.tagName === 'BUTTON' && getRenderedProp(node, 'class') === CONFIRM_BUTTON_CLASS)
 
 function isSendAnywayTicked(dom: RenderedDom) {
 	const checkbox = findSendAnywayCheckbox(dom)
@@ -682,7 +683,7 @@ describe('ConfirmTransaction', () => {
 			}
 		}
 		const isAddUnsignedEnabled = () => {
-			const button = findRenderedElement(dom.document.body, (node) => node.tagName === 'BUTTON' && getRenderedProp(node, 'class') === 'button button--secondary button-overflow dialog-action-button')
+			const button = findElement(dom.document.body, (node) => node.tagName === 'BUTTON' && getRenderedProp(node, 'class') === 'button button--secondary button-overflow dialog-action-button')
 			return button !== undefined && !hasBooleanProp(button, 'disabled')
 		}
 		const succeeded = makeSimulatedPendingTransaction(0n)
@@ -711,9 +712,9 @@ describe('ConfirmTransaction', () => {
 		})
 		const rejectShown = async (pending: ReturnType<typeof makeSimulatedPendingTransaction>) => {
 			await dispatchPendingTransactions(browser, [pending])
-			const rejectButton = findRenderedElement(dom.document.body, (node) => node.tagName === 'BUTTON' && String(getRenderedProp(node, 'class')).includes('is-danger'))
+			const rejectButton = findElement(dom.document.body, (node) => node.tagName === 'BUTTON' && String(getRenderedProp(node, 'class')).includes('is-danger'))
 			if (rejectButton === undefined) throw new Error('Expected the reject button')
-			await act(async () => { await clickRenderedElement(rejectButton) })
+			await act(async () => { await clickElement(rejectButton) })
 		}
 		const succeeded = makeSimulatedPendingTransaction(0n)
 		await renderConfirmTransaction(dom)
@@ -733,7 +734,7 @@ describe('ConfirmTransaction', () => {
 		const pending = makePendingTransaction(new Date('2024-01-01T00:00:05.000Z'), 1_250_000_000_000_000_000n)
 		const proposal = makeGnosisSafeProposal(pending)
 		const safeTx = proposal.safeFlow.safeTransaction.safeTx
-		const findSigningRequestCardHeader = () => findRenderedElement(dom.document.body, (node) => node.tagName === 'HEADER' && node.textContent?.includes(GNOSIS_SAFE_SIGNING_REQUEST_CARD_TITLE) === true)
+		const findSigningRequestCardHeader = () => findElement(dom.document.body, (node) => node.tagName === 'HEADER' && node.textContent.includes(GNOSIS_SAFE_SIGNING_REQUEST_CARD_TITLE))
 
 		await renderConfirmTransaction(dom)
 		const dispatchPending = async (pendingTransaction: typeof proposal) => await act(() => {
@@ -757,7 +758,7 @@ describe('ConfirmTransaction', () => {
 		const { domainHash, messageHash } = getGnosisSafeTxSigningHashes(safeTx)
 		assert.equal(dom.document.body.textContent?.includes(domainHash), false, 'the hashes are collapsed until the card is opened')
 
-		await act(async () => { await clickRenderedElement(cardHeader) })
+		await act(async () => { await clickElement(cardHeader) })
 		const renderedText = dom.document.body.textContent ?? ''
 		assert.equal(renderedText.includes('Domain Hash'), true)
 		assert.equal(renderedText.includes(domainHash), true)
@@ -801,10 +802,10 @@ describe('ConfirmTransaction', () => {
 				}),
 			})
 		})
-		const cardHeader = findRenderedElement(dom.document.body, (node) => node.tagName === 'HEADER' && node.textContent?.includes(GNOSIS_SAFE_SIGNING_REQUEST_CARD_TITLE) === true)
+		const cardHeader = findElement(dom.document.body, (node) => node.tagName === 'HEADER' && node.textContent.includes(GNOSIS_SAFE_SIGNING_REQUEST_CARD_TITLE))
 		assert.notEqual(cardHeader, undefined, 'expected the Gnosis Safe signing request card below the simulated transaction')
 		if (cardHeader === undefined) throw new Error('unreachable')
-		await act(async () => { await clickRenderedElement(cardHeader) })
+		await act(async () => { await clickElement(cardHeader) })
 
 		const renderedText = dom.document.body.textContent ?? ''
 		assert.equal(renderedText.includes(domainHash), true)
@@ -827,14 +828,13 @@ describe('ConfirmTransaction', () => {
 
 		await renderConfirmTransaction(dom)
 		await dispatchPendingTransactions(browser, [gnosisSafeExecution])
-		const hasClass = (node: RenderedTreeNode, className: string) => node.attributes?.class?.split(/\s+/u).includes(className) === true
-		const footer = findRenderedElement(dom.document.body, (node) => hasClass(node, 'transaction-card-footer'))
+		const footer = findElement(dom.document.body, (node) => hasClass(node, 'transaction-card-footer'))
 		if (footer === undefined) throw new Error('expected the transaction card footer below the simulated transaction')
 		const footerText = footer.textContent ?? ''
 		assert.equal(footerText.includes('Gnosis Safe gas reimbursement:'), true, footerText)
 		assert.equal(footerText.includes('Created'), true, footerText)
 		assert.equal(footerText.includes('Simulated'), true, footerText)
-		const gasLabel = findRenderedElement(footer, (node) => hasClass(node, 'gas-fee-label'))
+		const gasLabel = findElement(footer, (node) => hasClass(node, 'gas-fee-label'))
 		assert.equal(gasLabel?.textContent?.trim(), 'Gnosis Safe gas reimbursement:', 'the long label sits in the cell that may wrap at narrow widths')
 
 		await unmountConfirmTransaction(dom)
@@ -960,7 +960,7 @@ describe('ConfirmTransaction', () => {
 
 		const stfReason = 'STF - possible Uniswap V3 error: Token transfer from the sender via safeTransferFrom failed'
 		const splReason = 'SPL - possible Uniswap V3 error: The swap price limit is on the wrong side of the current price'
-		const stackedHeader = findRenderedElement(dom.document.body, (node) => node.tagName === 'HEADER' && node.textContent?.includes(splReason) === true)
+		const stackedHeader = findElement(dom.document.body, (node) => node.tagName === 'HEADER' && node.textContent.includes(splReason))
 		const text = dom.document.body.textContent ?? ''
 		assert.equal(text.includes('Gas estimation error'), true)
 		assert.equal(text.includes(stfReason), true)
@@ -1312,9 +1312,9 @@ describe('ConfirmTransaction', () => {
 			assert.equal(readyHandshakes, MAX_READY_HANDSHAKES, 'no handshake is sent after giving up')
 			assert.notEqual(findConfirmButton(dom), undefined, 'the stored signature request stays shown')
 			assert.equal(isConfirmEnabled(dom), false, 'a request without a background copy cannot be confirmed')
-			const rejectButton = findRenderedElement(dom.document.body, (node) => node.tagName === 'BUTTON' && String(getRenderedProp(node, 'class')).includes('is-danger'))
+			const rejectButton = findElement(dom.document.body, (node) => node.tagName === 'BUTTON' && String(getRenderedProp(node, 'class')).includes('is-danger'))
 			if (rejectButton === undefined) throw new Error('Expected the reject button')
-			await act(async () => { await clickRenderedElement(rejectButton) })
+			await act(async () => { await clickElement(rejectButton) })
 			await settleUntil(() => confirmDialogActions.length > 0)
 			assert.deepEqual(confirmDialogActions, ['reject'])
 		})
@@ -1414,7 +1414,7 @@ describe('ConfirmTransaction', () => {
 		assert.equal(isConfirmEnabled(dom), true, 'the background copy carries the reviewed-result id')
 		const confirmButton = findConfirmButton(dom)
 		if (confirmButton === undefined) throw new Error('Expected the confirm button')
-		await act(async () => { await clickRenderedElement(confirmButton) })
+		await act(async () => { await clickElement(confirmButton) })
 
 		await resolved.promise
 		assert.deepEqual(await getPendingTransactionsAndMessages(), [], 'the reviewed-result id the popup computed matches the stored request, so the accept is honoured')
@@ -1460,13 +1460,13 @@ describe('ConfirmTransaction', () => {
 		await tickSendAnyway(dom)
 		const confirmButton = findConfirmButton(dom)
 		if (confirmButton === undefined) throw new Error('Expected the confirm button')
-		await act(async () => { await clickRenderedElement(confirmButton) })
+		await act(async () => { await clickElement(confirmButton) })
 		await windowRequested.promise
 
 		// A new block re-simulates the request while the approval still waits for its window.
 		await updatePendingTransactionOrMessageInstance(reviewed, async (pending) => ({ ...pending, popupVisualisation: refreshed.popupVisualisation }))
 		await dispatchPendingTransactions(browser, await getPendingTransactionsAndMessages())
-		assert.equal(findRenderedElement(dom.document.body, (node) => getRenderedProp(node, 'data-confirmation-review-changed') !== undefined), undefined, 'an in-flight transport is not a completed accept attempt')
+		assert.equal(findElement(dom.document.body, (node) => getRenderedProp(node, 'data-confirmation-review-changed') !== undefined), undefined, 'an in-flight transport is not a completed accept attempt')
 		windowReleased.resolve()
 		const { accept, resolution } = await acceptReachedBackground.promise
 		await act(async () => { await resolution })
@@ -1478,7 +1478,7 @@ describe('ConfirmTransaction', () => {
 		assert.deepEqual((await getInterceptorTransactionStack()).operations, [], 'nothing was added to the simulation')
 		assert.deepEqual(accept, { method: 'popup_confirmDialog', data: { uniqueRequestIdentifier: reviewed.uniqueRequestIdentifier, action: 'accept', reviewedResultId: getReviewedResultId(reviewedAsStored), forceSend: true } }, 'the accept names the clicked result')
 		assert.equal(isSendAnywayTicked(dom), false, 'the refreshed result needs a new acknowledgement')
-		await settleUntil(() => findRenderedElement(dom.document.body, (node) => getRenderedProp(node, 'data-confirmation-review-changed') !== undefined) !== undefined)
+		await settleUntil(() => findElement(dom.document.body, (node) => getRenderedProp(node, 'data-confirmation-review-changed') !== undefined) !== undefined)
 		assert.equal(dom.document.body.textContent?.includes('The simulation changed while you were confirming.'), true)
 
 		await unmountConfirmTransaction(dom)
@@ -1502,10 +1502,10 @@ describe('ConfirmTransaction', () => {
 			await settleUntil(() => isConfirmEnabled(dom))
 			const button = findConfirmButton(dom)
 			assert.ok(button)
-			await act(async () => { await clickRenderedElement(button) })
+			await act(async () => { await clickElement(button) })
 			await settleUntil(() => dom.document.body.textContent?.includes('Failed to confirm transaction: background unavailable') === true)
 			assert.equal(dom.document.body.textContent?.includes('Failed to confirm transaction: background unavailable'), true)
-			assert.equal(findRenderedElement(dom.document.body, (node) => getRenderedProp(node, 'data-confirmation-review-changed') !== undefined), undefined)
+			assert.equal(findElement(dom.document.body, (node) => getRenderedProp(node, 'data-confirmation-review-changed') !== undefined), undefined)
 		} finally { await unmountConfirmTransaction(dom); dom.restore() }
 	})
 
