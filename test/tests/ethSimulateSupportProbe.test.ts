@@ -28,6 +28,16 @@ describe('eth_simulateV1 support probe', () => {
 		assert.equal(ethSimulateSupportProbeReturnedEthLog(replyOfNodeWithTracerLogs(getProbeCall())), true)
 	})
 
+	test('a node reporting the transfer through both logs passes', () => {
+		const { from, to } = getProbeCall()
+		assert.equal(ethSimulateSupportProbeReturnedEthLog(createRpcReply(createSuccessfulCall([createRpcLog(ETHEREUM_LOGS_LOGGER_ADDRESS, from, to), createRpcLog(SYSTEM_ADDRESS, from, to)]))), true)
+	})
+
+	test('a node returning only a log from another address is rejected', () => {
+		const { from, to } = getProbeCall()
+		assert.equal(ethSimulateSupportProbeReturnedEthLog(createRpcReply(createSuccessfulCall([createRpcLog(0x1234n, from, to)]))), false)
+	})
+
 	test('a node returning no ETH log is still rejected', () => {
 		assert.equal(ethSimulateSupportProbeReturnedEthLog(createRpcReply(createSuccessfulCall([]))), false)
 	})

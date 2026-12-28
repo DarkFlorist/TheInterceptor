@@ -218,6 +218,7 @@ export const EthSimulateV1BlockHeader = funtypes.Intersect(
 		blockAccessListHash: EthereumBytes32,
 		parentBeaconBlockRoot: EthereumBytes32,
 		requestsHash: EthereumBytes32,
+		slotNumber: EthereumQuantity,
 		withdrawalsRoot: EthereumBytes32,
 		withdrawals: funtypes.ReadonlyArray(EthSimulateV1Withdrawal),
 		totalDifficulty: EthereumQuantity,

@@ -22,9 +22,11 @@ const overridesGiveSystemAddressCode = (blockStateCalls: readonly BlockCalls[]) 
 	return EthereumQuantity.parse(address) === SYSTEM_ADDRESS && (override?.code?.length ?? 0) > 0
 }))
 
+// Some node versions report each transfer twice, from the tracer as well as the protocol. The protocol log is kept and the tracer's dropped, so no transfer counts twice.
 const withEthLoggerAddress = (call: EthSimulateV1CallResult): EthSimulateV1CallResult => {
-	if (call.status === 'failure') return call
-	return { ...call, logs: call.logs.map((log) => isProtocolEthTransferLog(log) ? { ...log, address: ETHEREUM_LOGS_LOGGER_ADDRESS } : log) }
+	if (call.status === 'failure' || !call.logs.some(isProtocolEthTransferLog)) return call
+	const logsWithoutTracerTransfers = call.logs.filter((log) => log.address !== ETHEREUM_LOGS_LOGGER_ADDRESS)
+	return { ...call, logs: logsWithoutTracerTransfers.map((log) => isProtocolEthTransferLog(log) ? { ...log, address: ETHEREUM_LOGS_LOGGER_ADDRESS } : log) }
 }
 
 // Nodes report ETH transfers from SYSTEM_ADDRESS once the fork is active, instead of the ETHEREUM_LOGS_LOGGER_ADDRESS tracer log every ETH feature here reads, so this relabels them. The address alone proves nothing: a node logs from it for any code placed there, and Gnosis Safe delegate and Compound timelock simulations place code at an address a website or contract picks. LOG opcodes log the executing account, an account without code executes nothing, and neither a CREATE address nor a 7702 authority can be aimed at the address without a preimage or its private key, so the node is the only possible author exactly when the address has no code in the chain state the simulation starts from or in the request's overrides. Anything else stays an ordinary log of an unknown contract.
