@@ -350,7 +350,7 @@ function mergeGnosisSafeSignerSelectionRefresh(
 // Stores a Gnosis Safe confirmation refresh on the request as it is stored now: only the Safe fields and approval status the refresh rebuilt, so other changes made meanwhile are kept. A request forwarded to the signer meanwhile is left for the signer's reply. Returns whether the refresh was stored.
 export async function persistGnosisSafeConfirmationRefresh(refreshed: PendingTransactionOrSignableMessage) {
 	let persisted = false
-	await updatePendingTransactionOrMessageInstance(refreshed, async (current) => {
+	await updatePendingTransactionOrMessageInstance(refreshed, (current) => {
 		if (current.approvalStatus.status === 'WaitingForSigner') return undefined
 		persisted = true
 		return mergeGnosisSafeSignerSelectionRefresh(current, refreshed)
@@ -429,7 +429,7 @@ async function recoverGnosisSafeMessageReview(ethereum: EthereumClientService, p
 		refreshResult = await handleGnosisSafeSignerSelectionRefreshFailure(error, undefined, 'Select a current Gnosis Safe owner in the signer wallet before co-signing.')
 	}
 	let persistedPending: PendingTransactionOrSignableMessage | undefined
-	await updatePendingTransactionOrMessageInstance(pending, async (current) => {
+	await updatePendingTransactionOrMessageInstance(pending, (current) => {
 		// Do not overwrite a cancellation, another completed refresh, or changed review data while the owner lookup was pending.
 		if (current.type !== 'SignableMessage' || current.safeMessageCoSignSnapshot !== undefined || current.activeAddress !== pending.activeAddress
 			|| current.approvalStatus.status !== 'SignerError' || current.approvalStatus.code !== GNOSIS_SAFE_SIGNER_SELECTION_ERROR_CODE
@@ -483,7 +483,7 @@ export async function refreshAndPersistGnosisSafeSignerSelection(
 		return { refreshRequired: true, refreshResult, persisted: false, persistedPending: undefined }
 	}
 	let persistedPending: PendingTransactionOrSignableMessage | undefined
-	await updatePendingTransactionOrMessageInstance(pending, async (current) => {
+	await updatePendingTransactionOrMessageInstance(pending, (current) => {
 		const currentFlow = getGnosisSafePendingFlow(current)
 		if (currentFlow === undefined || !shouldRefreshGnosisSafeSignerSelection(currentFlow, selectedSigner)) return current
 		if (!pendingGnosisSafeRefreshBaseMatches(current, pending)) return current

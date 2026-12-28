@@ -18,8 +18,8 @@ import type { SendRawTransactionParams, SendTransactionParams } from '../../type
 import { createInterruptedConfirmTransactionSimulation, refreshConfirmTransactionSimulation } from '../confirmTransactionSimulation.js'
 import { buildCurrentSimulationInput, getExecutedCallFormation, getUpdatedSimulationState } from '../simulationUpdating.js'
 import { getHtmlFile, getWebsiteSocketRequestOrigin, sendPopupMessageToOpenWindows } from '../backgroundUtils.js'
-import { createReplyFromReceipt, lookUpConfirmationReceipt } from '../confirmationReplies.js'
-import { appendPendingTransactionOrMessage, getInterceptorTransactionStack, getPendingTransactionsAndMessages, getPopupVisualisationForDisplay, getRpcConnectionStatus, getTabState, getUserAddressBookEntriesForChainIdMorePreciseFirst, removePendingTransactionOrMessage, updateInterceptorTransactionStack, updatePendingTransactionOrMessageInstance } from '../storageVariables.js'
+import { createReplyFromReceipt } from '../confirmationReplies.js'
+import { appendPendingTransactionOrMessage, confirmRequestIntoInterceptorTransactionStack, getInterceptorTransactionStack, getPendingTransactionsAndMessages, getPopupVisualisationForDisplay, getRpcConnectionStatus, getTabState, getUserAddressBookEntriesForChainIdMorePreciseFirst, lookUpConfirmationReceipt, removePendingTransactionOrMessage, updateInterceptorTransactionStack, updatePendingTransactionOrMessageInstance } from '../storageVariables.js'
 import { type InterceptedRequest, type UniqueRequestIdentifier, doesUniqueRequestIdentifiersMatch, getUniqueRequestIdentifierString, silenceChromeUnCaughtPromise } from '../../utils/requests.js'
 import { replyToInterceptedRequest } from '../messageSending.js'
 import { attemptDeliveryAfterManifestV2Reconnect } from '../manifestV2Reconnect.js'
@@ -197,7 +197,7 @@ export async function refreshPendingGnosisSafeSignerSelectionErrors(ethereum: Et
 		) continue
 		const signerMismatch = await getGnosisSafeSignerMismatchApprovalStatus(tabId, safeSignerAddress, refreshedSelection)
 		if (pending.approvalStatus.status === 'WaitingForUser' && signerMismatch === undefined) continue
-		await updatePendingTransactionOrMessageInstance(pending, async (current) => {
+		await updatePendingTransactionOrMessageInstance(pending, (current) => {
 			if (current.approvalStatus.status === 'WaitingForSigner') return current
 			if (current.approvalStatus.status === 'SignerError' && current.approvalStatus.code !== GNOSIS_SAFE_SIGNER_SELECTION_ERROR_CODE) return current
 			pendingStateChanged = true
@@ -365,7 +365,7 @@ export const setGasLimitForTransaction = async (transactionIdentifier: bigint, g
 		})
 		return
 	}
-	await updatePendingTransactionOrMessageInstance(pendingTransaction, async (transaction) => {
+	await updatePendingTransactionOrMessageInstance(pendingTransaction, (transaction) => {
 		if (transaction.originalRequestParameters.method === 'eth_sendTransaction') {
 			const originalRequestParameters = modifyObject(transaction.originalRequestParameters, { params: [modifyObject(transaction.originalRequestParameters.params[0], { gas: gasLimit })] })
 			return modifyObject(transaction, { originalRequestParameters: originalRequestParameters })
@@ -380,7 +380,7 @@ const getStoredAcceptRefusal = (pending: PendingTransactionOrSignableMessage, ac
 // Checks the accept against the stored request and claims it in the same locked storage update, so a refresh committed in between cannot become the accepted request. Signing-mode requests move to WaitingForSigner; simulation-mode ones are removed once added to the simulation. Returns the accepted snapshot, or undefined when the accept no longer matches.
 async function claimAcceptedRequest(accept: Extract<TransactionConfirmation['data'], { action: 'accept' }>, expected: PendingTransactionOrSignableMessage) {
 	let acceptedPending: PendingTransactionOrSignableMessage | undefined
-	await updatePendingTransactionOrMessageInstance(expected, async (current) => {
+	await updatePendingTransactionOrMessageInstance(expected, (current) => {
 		if (getStoredAcceptRefusal(current, accept) !== undefined) return undefined
 		acceptedPending = current.simulationMode ? current : modifyObject(current, { approvalStatus: { status: 'WaitingForSigner' as const } })
 		return acceptedPending
@@ -449,7 +449,7 @@ async function resolveReadPendingRequest(ethereum: EthereumClientService, tokenP
 		refreshedSafeSignerSelection,
 	)
 	if (safeResolution.status === 'blocked') {
-		await updatePendingTransactionOrMessageInstance(pendingTransactionOrMessage, async (pending) => modifyObject(pending, {
+		await updatePendingTransactionOrMessageInstance(pendingTransactionOrMessage, (pending) => modifyObject(pending, {
 			approvalStatus: safeResolution.approvalStatus,
 		}))
 		await updateConfirmTransactionView(ethereum, tokenPriceService)
@@ -503,7 +503,7 @@ async function resolveReadPendingRequest(ethereum: EthereumClientService, tokenP
 		if (pendingTransactionOrMessage.approvalStatus.status === 'WaitingForSigner') return false
 		const safeReply = await persistUnsignedGnosisSafeTransaction(ethereum, pendingTransactionOrMessage)
 		if (safeReply.status === 'error') {
-			await updatePendingTransactionOrMessageInstance(pendingTransactionOrMessage, async (pending) => modifyObject(pending, {
+			await updatePendingTransactionOrMessageInstance(pendingTransactionOrMessage, (pending) => modifyObject(pending, {
 				approvalStatus: safeReply.approvalStatus,
 			}))
 			await updateConfirmTransactionView(ethereum, tokenPriceService)
@@ -527,7 +527,7 @@ async function resolveReadPendingRequest(ethereum: EthereumClientService, tokenP
 		if (confirmation.data.action === 'signerIncluded') {
 			const safeReply = await resolveGnosisSafeSignerReply(ethereum, pendingTransactionOrMessage, confirmation.data.signerReply)
 			if (safeReply.status === 'error') {
-				await updatePendingTransactionOrMessageInstance(pendingTransactionOrMessage, async (pending) => modifyObject(pending, {
+				await updatePendingTransactionOrMessageInstance(pendingTransactionOrMessage, (pending) => modifyObject(pending, {
 					approvalStatus: safeReply.approvalStatus,
 				}))
 				await updateConfirmTransactionView(ethereum, tokenPriceService)
@@ -538,7 +538,7 @@ async function resolveReadPendingRequest(ethereum: EthereumClientService, tokenP
 		}
 		// The only popup approval that forwards a request to the signer. A request created in signing mode is refused if the Interceptor has since switched to simulation mode.
 		const setApprovalStatusAndUpdateView = async (approvalStatus: PendingTransactionOrSignableMessage['approvalStatus']) => {
-			await updatePendingTransactionOrMessageInstance(pendingTransactionOrMessage, async (transaction) => modifyObject(transaction, { approvalStatus }))
+			await updatePendingTransactionOrMessageInstance(pendingTransactionOrMessage, (transaction) => modifyObject(transaction, { approvalStatus }))
 			await updateConfirmTransactionView(ethereum, tokenPriceService)
 		}
 		if (await getStoredSimulationMode() || !simulationModeGuard.allowsSignerForward()) {
@@ -573,10 +573,10 @@ async function resolveReadPendingRequest(ethereum: EthereumClientService, tokenP
 	switch (pendingTransactionOrMessage.type) {
 		case 'SignableMessage': {
 			const result = (await simulatePersonalSign(pendingTransactionOrMessage.originalRequestParameters, pendingTransactionOrMessage.signedMessageTransaction.fakeSignedFor)).signature
-			await updateInterceptorTransactionStack((prevStack: InterceptorTransactionStack) => ({ operations: [
+			await confirmRequestIntoInterceptorTransactionStack({ instance: pendingTransactionOrMessage, result }, (prevStack) => ({ operations: [
 				...prevStack.operations,
 				{ type: 'Message' as const, signedMessageTransaction: pendingTransactionOrMessage.signedMessageTransaction }
-			] }), { instance: pendingTransactionOrMessage, result })
+			] }))
 			return reply({ type: 'result', result }, 'changed')
 		}
 		case 'Transaction': {
@@ -592,10 +592,10 @@ async function resolveReadPendingRequest(ethereum: EthereumClientService, tokenP
 				}
 			const signedTransaction = getSignedTransactionForSimulation(transactionToSimulate)
 			const transaction = { ...transactionToSimulate, signedTransaction }
-			await updateInterceptorTransactionStack((prevStack: InterceptorTransactionStack) => ({ operations: [
+			await confirmRequestIntoInterceptorTransactionStack({ instance: pendingTransactionOrMessage, result: funtypes.String.parse(EthereumBytes32.serialize(signedTransaction.hash)) }, (prevStack) => ({ operations: [
 				...prevStack.operations,
 				{ type: 'Transaction' as const, preSimulationTransaction: transaction}
-			] }), { instance: pendingTransactionOrMessage, result: funtypes.String.parse(EthereumBytes32.serialize(signedTransaction.hash)) })
+			] }))
 			markPerformance(POPUP_PERFORMANCE_MARKS.backgroundTransactionStackAppended)
 			return reply({ type: 'result', result: EthereumBytes32.serialize(signedTransaction.hash) }, 'changed')
 		}
@@ -631,7 +631,7 @@ export async function resolvePendingRequestsForMissingConfirmationWindows(ethere
 		if (confirmationWindowIsMissing) orphanedTransactions.push(transaction)
 		else if (transaction.approvalStatus.status === 'WaitingForSigner' && !transaction.approvalStatus.interrupted) {
 			// A wallet may still reply. Keep the claim, block a second dispatch, and tell the user that delivery cannot be inferred from persisted intent.
-			await updatePendingTransactionOrMessageInstance(transaction, async (current) => current.approvalStatus.status === 'WaitingForSigner'
+			await updatePendingTransactionOrMessageInstance(transaction, (current) => current.approvalStatus.status === 'WaitingForSigner'
 				? { ...current, approvalStatus: { status: 'WaitingForSigner', interrupted: true } }
 				: undefined)
 			await reportLocalRecovery(new Error('Wallet dispatch interrupted'), { code: 'signer_dispatch_unconfirmed', message: 'Check the wallet for a result before making another request.' })
@@ -952,13 +952,13 @@ async function createConfirmationForMessage(
 			await appendPendingTransactionOrMessage(pendingMessage)
 			await updateConfirmTransactionView(ethereumClientService, tokenPriceService)
 
-			await updatePendingTransactionOrMessageInstance(pendingMessage, async (message) => {
+			await updatePendingTransactionOrMessageInstance(pendingMessage, (message) => {
 				if (message.type !== 'SignableMessage') return message
 				return modifyObject(message, { transactionOrMessageCreationStatus: 'Simulating' as const } )
 			})
 			await updateConfirmTransactionView(ethereumClientService, tokenPriceService)
 
-			await updatePendingTransactionOrMessageInstance(pendingMessage, async (message) => {
+			await updatePendingTransactionOrMessageInstance(pendingMessage, (message) => {
 				if (message.type !== 'SignableMessage') return message
 				return { ...message, visualizedPersonalSignRequest, transactionOrMessageCreationStatus: 'Simulated' as const }
 			})
@@ -1103,14 +1103,14 @@ async function createConfirmationForTransaction(
 				getCreatedGnosisSafeProposal(safeFlow),
 			))
 			if (transactionToSimulate.success) {
-				await updatePendingTransactionOrMessageInstance(pendingTransaction, async (transaction) => ({ ...transaction, transactionToSimulate: transactionToSimulate, transactionOrMessageCreationStatus: 'Simulating' as const }))
+				await updatePendingTransactionOrMessageInstance(pendingTransaction, (transaction) => ({ ...transaction, transactionToSimulate: transactionToSimulate, transactionOrMessageCreationStatus: 'Simulating' as const }))
 				await updateConfirmTransactionView(ethereumClientService, tokenPriceService)
 			}
 			const simulationResult = await simulationResultsPromise
 			markPerformance(POPUP_PERFORMANCE_MARKS.backgroundTransactionSimulationEnd)
 			// Refreshes skip a confirmation that is still simulating, so a run that ended without a result is stored as a failed simulation, which refreshes simulate again, instead of leaving the confirmation simulating with no run left to finish it.
 			const popupVisualisation = simulationResult ?? createInterruptedConfirmTransactionSimulation(transactionExecutor, simulationMode, request.uniqueRequestIdentifier, transactionToSimulate, signerTabState.signerName, simulationStartedTimestamp)
-			await updatePendingTransactionOrMessageInstance(pendingTransaction, async (transaction) => {
+			await updatePendingTransactionOrMessageInstance(pendingTransaction, (transaction) => {
 				if (transaction.type !== 'Transaction') return transaction
 				if (transaction.transactionOrMessageCreationStatus === 'Simulated' || transaction.transactionOrMessageCreationStatus === 'FailedToSimulate') {
 					// A result another run stored meanwhile is kept over this run's interruption.

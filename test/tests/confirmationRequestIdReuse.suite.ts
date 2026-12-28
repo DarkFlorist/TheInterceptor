@@ -404,7 +404,7 @@ for (const { branch, reply, fromReplacedConnection } of signerReplyCases) {
 		await closeConfirmationPopup(connections)
 		await sendTransactionFromPage(connections, ONE_ETHER)
 		// The newer request is blocked by an error the user has to clear, so each branch shows whether it touched it, including a user-rejected reply that would reset it to waiting for the user.
-		await modules.updateStoredPendingRequest(pageRequestIdentifier, async (pending) => ({ ...pending, approvalStatus: { status: 'SignerError' as const, code: -32010, message: 'Select a current Gnosis Safe owner in the signer wallet.' } }))
+		await modules.updateStoredPendingRequest(pageRequestIdentifier, (pending) => ({ ...pending, approvalStatus: { status: 'SignerError' as const, code: -32010, message: 'Select a current Gnosis Safe owner in the signer wallet.' } }))
 		const newer = await getOnlyPendingRequest()
 		const messagesPostedBeforeReply = messagesPostedToPage.length
 
@@ -537,6 +537,28 @@ test('a confirmation waiting for the pending requests does not hold up the reply
 	}
 	assert.equal((await modules.getPendingTerminalReplies()).length, 2)
 	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
+})
+
+test.each(['confirming', 'closing'] as const)('a request confirmed and closed at the same moment gets one outcome when %s starts first', async (first) => {
+	const connections = await startPageConnection()
+	await modules.updateInterceptorTransactionStack(() => ({ operations: [] }))
+	await sendPersonalSignFromPage(connections, FIRST_MESSAGE, true)
+	const pending = await getOnlyPendingRequest()
+	const operation = { type: 'TimeManipulation' as const, blockTimeManipulation: { type: 'AddToTimestamp' as const, deltaToAdd: 1n, deltaUnit: 'Seconds' as const } }
+	const confirm = async () => await modules.confirmRequestIntoInterceptorTransactionStack({ instance: pending, result: '0xsigned' }, ({ operations }) => ({ operations: [...operations, operation] }))
+	const close = async () => await modules.queueTerminalReply({ type: 'result', method: 'personal_sign', error: { code: 4001, message: 'Rejected' }, uniqueRequestIdentifier: pageRequestIdentifier }, pending)
+	const actions = first === 'confirming' ? { confirming: confirm(), closing: close() } : { closing: close(), confirming: confirm() }
+	const [confirmed, closed] = await settleWithin(Promise.allSettled([actions.confirming, actions.closing]), 1000, 'Confirming and closing waited for each other')
+
+	if (closed.status === 'rejected') throw closed.reason
+	const { operations } = await modules.getInterceptorTransactionStack()
+	const wasConfirmed = confirmed.status === 'fulfilled'
+	assert.equal(operations.length, wasConfirmed ? 1 : 0)
+	assert.equal(closed.value !== undefined && 'result' in closed.value, wasConfirmed)
+	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
+	// Without a confirmation, a stack change does not depend on any pending request.
+	await modules.updateInterceptorTransactionStack(() => ({ operations: [] }))
+	assert.equal((await modules.getInterceptorTransactionStack()).operations.length, 0)
 })
 
 test('an orphan-window lookup cannot reject a replacement that arrived during the lookup', async () => {

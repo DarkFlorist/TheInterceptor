@@ -8,7 +8,7 @@ import { METAMASK_ERROR_METHOD_NOT_SUPPORTED_BY_PROVIDER } from '../../app/ts/ut
 import { JsonRpcResponseError } from '../../app/ts/utils/errors.js'
 import type { EthGetLogsResponse } from '../../app/ts/types/JsonRpc-types.js'
 import type { SubscriptionChange } from '../../app/ts/simulation/services/EthereumSubscriptionService.js'
-import { browserStorageLocalSet } from '../../app/ts/utils/storageUtils.js'
+import { requireDefined } from '../harness/assertions.js'
 import { createMockPort } from '../harness/browserMock.js'
 import { createPerTestBrowserMockInstaller } from '../harness/perTest.js'
 import { blockNumber, createSimulationModeTestContext, exampleTransaction } from './simulationModeEthereumClientServiceTestHelpers.js'
@@ -30,12 +30,14 @@ const createConnectionsForSocket = (socket: { readonly tabId: number, readonly c
 
 // Saves only the change. Saving it together with a website's reply is up to the request handlers.
 const saveChange = async <Result>(change: SubscriptionChange<Result>) => {
-	const { changeEthereumSubscriptionsAndFiltersExclusively } = await import('../../app/ts/background/storageVariables.js')
-	return await changeEthereumSubscriptionsAndFiltersExclusively(async (previous) => {
+	const { updateEthereumSubscriptionsAndFilters } = await import('../../app/ts/background/storageVariables.js')
+	const results: Result[] = []
+	await updateEthereumSubscriptionsAndFilters((previous) => {
 		const { subscriptions, result } = change(previous)
-		await browserStorageLocalSet({ ethereumSubscriptionsAndFilters: subscriptions })
-		return result
+		results.push(result)
+		return subscriptions
 	})
+	return requireDefined(results[0], 'subscription change result')
 }
 
 async function loadModules() {

@@ -578,7 +578,7 @@ export async function refreshPopupConfirmTransactionMetadata(ethereum: EthereumC
 			silenceChromeUnCaughtPromise(visualizedPersonalSignRequestPromise)
 			const visualizedPersonalSignRequest = await visualizedPersonalSignRequestPromise
 			// Persisting the refreshed visualization means the popup only shows content the background will match an accept against. A message still being crafted is left to its creation flow.
-			await updatePendingTransactionOrMessageInstance(first, async (current) => {
+			await updatePendingTransactionOrMessageInstance(first, (current) => {
 				if (current.type !== 'SignableMessage' || current.transactionOrMessageCreationStatus !== 'Simulated') return current
 				if (thisConfirmationMetadataRefresh !== latestConfirmationMetadataRefresh || getReviewedResultId(current) !== getReviewedResultId(first)) return current
 				return { ...current, visualizedPersonalSignRequest }
@@ -603,7 +603,7 @@ export async function refreshPopupConfirmTransactionMetadata(ethereum: EthereumC
 						data: modifyObject(popupVisualisation.data, { ...await (dependencies.visualize ?? visualizeSimulatorState)(popupVisualisation.data.simulationState, ethereum, tokenPriceService, requestAbortController) })
 					}
 				if (refreshedPopupVisualisation === undefined) return
-				await updatePendingTransactionOrMessageInstance(first, async (current) => {
+				await updatePendingTransactionOrMessageInstance(first, (current) => {
 					if (current.type !== 'Transaction' || (current.transactionOrMessageCreationStatus !== 'Simulated' && current.transactionOrMessageCreationStatus !== 'FailedToSimulate')) return current
 					// A simulation run stored during the metadata lookups has another id even within the same second or after a background restart, so the metadata of the older run must not replace it. See "Confirmation dialog staleness" in docs/popup-simulation-refresh.md.
 					if (!isSameConfirmationRun(current.popupVisualisation.data.confirmationRunId, popupVisualisation.data.confirmationRunId)) return current
@@ -682,7 +682,7 @@ async function simulateAndStoreRefreshedTransaction(
 		simulationRefresh,
 	)
 	if (refreshMessage === undefined) return
-	await updatePendingTransactionOrMessageInstance(pending, async (transactionOrMessage) => {
+	await updatePendingTransactionOrMessageInstance(pending, (transactionOrMessage) => {
 		if (!simulationRefresh.isCurrent()) return transactionOrMessage
 		switch (transactionOrMessage.type) {
 			case 'SignableMessage': throw new Error('Tried to refresh simulation of a message')

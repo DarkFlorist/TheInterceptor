@@ -225,14 +225,17 @@ export async function browserStorageLocalSet2(items: LocalStorageItems2) {
 	return await writeLocalStorage(serialize(LocalStorageItems2, items))
 }
 
-// Items already in their stored form. Features serialize the state they own, so state from either schema can share one storage write without this module knowing which features combine it.
-export type SerializedStorageItems = { readonly serializedItems: Readonly<Record<string, unknown>> }
-export const serializeLocalStorageItems = (items: LocalStorageItems): SerializedStorageItems => ({ serializedItems: serialize<LocalStorageItems, typeof LocalStorageItems>(LocalStorageItems, items) })
-export const serializeLocalStorageItems2 = (items: LocalStorageItems2): SerializedStorageItems => ({ serializedItems: serialize<LocalStorageItems2, typeof LocalStorageItems2>(LocalStorageItems2, items) })
+// Stored entries that could not be read. They are kept under a key of their own, which nothing reads back.
+type UnsupportedStorageEntries = { readonly kind: 'unsupportedPendingRequests' | 'unsupportedTerminalReplies', readonly entries: readonly unknown[] }
+export type CombinedLocalStorageItems = LocalStorageItems & LocalStorageItems2
 
-// Saves all the given items in one storage write, so either all of them are stored or none.
-export async function browserStorageLocalSetTogether(parts: readonly SerializedStorageItems[]) {
-	await writeLocalStorage(Object.assign({}, ...parts.map(({ serializedItems }) => serializedItems)))
+// Saves items of both schemas in one storage write, so either all of them are stored or none. Only the module that owns a key may pass it, like for the single-schema setters.
+export async function browserStorageLocalSetTogether({ pendingTransactionsAndMessages, ...items }: CombinedLocalStorageItems, unsupported?: UnsupportedStorageEntries) {
+	await writeLocalStorage({
+		...serialize<LocalStorageItems, typeof LocalStorageItems>(LocalStorageItems, items),
+		...pendingTransactionsAndMessages === undefined ? {} : serialize<LocalStorageItems2, typeof LocalStorageItems2>(LocalStorageItems2, { pendingTransactionsAndMessages }),
+		...unsupported === undefined ? {} : { [`${ unsupported.kind }:${ crypto.randomUUID() }`]: unsupported.entries },
+	})
 }
 
 export async function browserStorageLocalGet(keys: LocalStorageKey | LocalStorageKey[]): Promise<LocalStorageItems> {

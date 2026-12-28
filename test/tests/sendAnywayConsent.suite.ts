@@ -173,15 +173,15 @@ test('honours an accept across approval-status changes and refuses it after the 
 	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
 	const acceptBeforeSignerRoundTrip = await createAcceptConfirmation()
 	// A failed signer round trip changes only the approval status, so the result the user reviewed is unchanged.
-	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, async (pending) => ({ ...pending, approvalStatus: { status: 'SignerError' as const, code: 4001, message: 'User rejected' } }))
-	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, async (pending) => ({ ...pending, approvalStatus: { status: 'WaitingForUser' as const } }))
+	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, (pending) => ({ ...pending, approvalStatus: { status: 'SignerError' as const, code: 4001, message: 'User rejected' } }))
+	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, (pending) => ({ ...pending, approvalStatus: { status: 'WaitingForUser' as const } }))
 	assert.equal(await resolveAccept(websiteTabConnections, acceptBeforeSignerRoundTrip), true)
 	assert.equal(wasForwardedToSigner(), true)
 
 	const second = createSignerConnection()
 	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
 	const acceptBeforeResultChange = await createAcceptConfirmation()
-	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, async () => makeReviewedTransaction(succeeded, true))
+	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, () => makeReviewedTransaction(succeeded, true))
 	assert.equal(await resolveAccept(second.websiteTabConnections, acceptBeforeResultChange), false)
 	assert.equal(second.wasForwardedToSigner(), false)
 	assert.equal((await getStoredRequest()).approvalStatus.status, 'WaitingForUser')
@@ -192,7 +192,7 @@ test('refuses an accept that names stale reviewed content and keeps the request 
 	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
 	const acceptForReviewedResult = await createAcceptConfirmation()
 	// A new block re-simulates the request after the user clicked but before the background handled the accept.
-	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, async () => makeReviewedTransaction(succeeded, false, new Date('2024-01-01T00:00:12.000Z')))
+	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, () => makeReviewedTransaction(succeeded, false, new Date('2024-01-01T00:00:12.000Z')))
 
 	assert.equal(await resolveAccept(websiteTabConnections, acceptForReviewedResult), false)
 	assert.equal(wasForwardedToSigner(), false)
@@ -221,17 +221,20 @@ test('refuses an accept when a refresh holding the pending-request lock commits 
 	const acceptForReviewedResult = await createAcceptConfirmation()
 	const refreshEntered = Promise.withResolvers<void>()
 	const refreshReleased = Promise.withResolvers<void>()
-	const refresh = modules.updateStoredPendingRequest(uniqueRequestIdentifier, async () => {
+	// The refresh holds the lock for as long as its write is held back.
+	browserMock.setStorageSetHandler(async (_items, writeStoredItems) => {
 		refreshEntered.resolve()
 		await refreshReleased.promise
-		return makeReviewedTransaction(succeeded, true, new Date('2024-01-01T00:00:12.000Z'))
+		return writeStoredItems()
 	})
+	const refresh = modules.updateStoredPendingRequest(uniqueRequestIdentifier, () => makeReviewedTransaction(succeeded, true, new Date('2024-01-01T00:00:12.000Z')))
 	await refreshEntered.promise
 
 	const acceptance = resolveAccept(websiteTabConnections, acceptForReviewedResult)
 	await waitForStorageReadsToSettle()
 	refreshReleased.resolve()
 	await refresh
+	browserMock.setStorageSetHandler(undefined)
 
 	assert.equal(await acceptance, false)
 	assert.equal(wasForwardedToSigner(), false)
@@ -294,7 +297,7 @@ test('requires the send-anyway override for a quarantined signature request', as
 	const request = { ...signRequest, interceptorRequest: true as const, usingInterceptorWithoutSigner: false, uniqueRequestIdentifier }
 	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
 	assert.deepEqual(await modules.openConfirmTransactionDialogForMessage(simulator.ethereum, simulator.tokenPriceService, request, { kind: 'message', parameters: signRequest }, false, activeAddress, pendingTransaction.website, websiteTabConnections), { type: 'doNotReply' })
-	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, async (pending) => {
+	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, (pending) => {
 		if (pending.type !== 'SignableMessage' || pending.transactionOrMessageCreationStatus !== 'Simulated') throw new Error('Expected a simulated signature request')
 		return { ...pending, visualizedPersonalSignRequest: { ...pending.visualizedPersonalSignRequest, quarantine: true, quarantineReasons: ['The message targets a known scam contract.'] } }
 	})

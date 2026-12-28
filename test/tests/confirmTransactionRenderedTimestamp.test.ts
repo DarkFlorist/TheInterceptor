@@ -1464,7 +1464,7 @@ describe('ConfirmTransaction', () => {
 		await windowRequested.promise
 
 		// A new block re-simulates the request while the approval still waits for its window.
-		await updatePendingTransactionOrMessageInstance(reviewed, async (pending) => ({ ...pending, popupVisualisation: refreshed.popupVisualisation }))
+		await updatePendingTransactionOrMessageInstance(reviewed, (pending) => ({ ...pending, popupVisualisation: refreshed.popupVisualisation }))
 		await dispatchPendingTransactions(browser, await getPendingTransactionsAndMessages())
 		assert.equal(findElement(dom.document.body, (node) => getRenderedProp(node, 'data-confirmation-review-changed') !== undefined), undefined, 'an in-flight transport is not a completed accept attempt')
 		windowReleased.resolve()

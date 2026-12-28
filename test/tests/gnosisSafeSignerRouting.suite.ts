@@ -211,7 +211,7 @@ test('forwards a Gnosis Safe transaction to the wallet-selected Gnosis Safe owne
 	assert.match(changedOwnersProposal.approvalStatus.message, /owner set changed/u)
 
 	fakeGnosisSafeContract.owners = []
-	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, async (pending) => ({
+	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, (pending) => ({
 		...pending,
 		approvalStatus: { status: 'WaitingForUser' as const },
 	}))
@@ -1282,7 +1282,7 @@ test('routes a completed active Gnosis Safe execution through its configured sig
 	assert.match(staleExecution.approvalStatus.message, /Gnosis Safe execution could not be prepared/u)
 
 	fakeGnosisSafeContract.nonce -= 1n
-	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, async (pending) => ({
+	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, (pending) => ({
 		...pending,
 		approvalStatus: { status: 'WaitingForUser' as const },
 	}))
@@ -1301,7 +1301,7 @@ test('routes a completed active Gnosis Safe execution through its configured sig
 	assert.match(changedOwnersExecution.approvalStatus.message, /owner set changed/u)
 
 	fakeGnosisSafeContract.owners = [existingOwnerAddress, safeSignerAddress, alternateSignerAddress]
-	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, async (pending) => ({
+	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, (pending) => ({
 		...pending,
 		approvalStatus: { status: 'WaitingForUser' as const },
 	}))
