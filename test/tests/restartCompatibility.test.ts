@@ -10,7 +10,6 @@ import { INTERCEPTOR_BRIDGE_RECEIPT } from '../../app/shared/ts/bridgeWireProtoc
 import { TransactionConfirmation } from '../../app/ts/types/interceptor-messages.js'
 import { PendingRequestInstanceId } from '../../app/ts/types/accessRequest.js'
 import { getPendingTerminalReplies } from '../../app/ts/background/pendingTerminalReplies.js'
-import { enableDeliveryReceipts } from '../../app/ts/background/messageSending.js'
 import { attemptQueuedTerminalReplyDelivery, flushPendingTerminalRepliesForSocket, queueTerminalReplyAndAttemptDelivery } from '../../app/ts/background/terminalReplyDelivery.js'
 import { websiteSocketToString } from '../../app/ts/background/backgroundUtils.js'
 import { recoverAcknowledgedRequest } from '../../app/ts/background/dialogRecovery.js'
@@ -20,23 +19,21 @@ import { withSilencedConsole } from './consoleSilence.js'
 const installBrowserMock = createPerTestBrowserMockInstaller()
 const socket = { tabId: 7, connectionName: 2n }
 const uniqueRequestIdentifier = { requestId: 12, requestSocket: socket }
-const connections = (port: browser.runtime.Port) => new Map([[socket.tabId, { connections: {
-	[websiteSocketToString(socket)]: { port, socket, websiteOrigin: 'test', approved: true, wantsToConnect: false },
+const connections = (port: browser.runtime.Port, supportsDeliveryReceipts = false) => new Map([[socket.tabId, { connections: {
+	[websiteSocketToString(socket)]: { port, socket, websiteOrigin: 'test', approved: true, wantsToConnect: false, supportsDeliveryReceipts },
 } }]])
 
 test('a disconnected filter reply survives until a replacement listener acknowledges the exact handoff', async () => {
 	installBrowserMock()
 	const first = createMockPort()
-	enableDeliveryReceipts(first.port)
 	const reply = { type: 'result' as const, method: 'eth_getFilterChanges' as const, result: [], uniqueRequestIdentifier }
-	const delivery = queueTerminalReplyAndAttemptDelivery(connections(first.port), reply)
+	const delivery = queueTerminalReplyAndAttemptDelivery(connections(first.port, true), reply)
 	await waitFor(() => first.postedMessages.length === 1)
 	first.disconnectFromOtherEnd()
 	assert.equal(await delivery, false)
 	assert.equal((await getPendingTerminalReplies()).length, 1)
 	const second = createMockPort()
-	enableDeliveryReceipts(second.port)
-	const flush = flushPendingTerminalRepliesForSocket(connections(second.port), socket)
+	const flush = flushPendingTerminalRepliesForSocket(connections(second.port, true), socket)
 	await waitFor(() => second.postedMessages.length === 1)
 	const deliveryId = requireDefined(readProperty(second.postedMessages[0], 'deliveryId'), 'delivery id')
 	second.receiveMessage({ type: INTERCEPTOR_BRIDGE_RECEIPT, deliveryId: 'stale' })
@@ -49,8 +46,7 @@ test('a disconnected filter reply survives until a replacement listener acknowle
 test.each(['flush', 'production'] as const)('a receipt for an older reply delivered by a %s does not remove the newer reply that replaced it', async (olderDelivery) => {
 	installBrowserMock()
 	const page = createMockPort()
-	enableDeliveryReceipts(page.port)
-	const live = connections(page.port)
+	const live = connections(page.port, true)
 	const older = { type: 'result' as const, method: 'eth_getFilterChanges' as const, result: [], uniqueRequestIdentifier }
 	const newer = { type: 'result' as const, method: 'eth_chainId' as const, result: 1n, uniqueRequestIdentifier }
 	const acknowledge = (index: number) => page.receiveMessage({ type: INTERCEPTOR_BRIDGE_RECEIPT, deliveryId: requireDefined(readProperty(page.postedMessages[index], 'deliveryId'), 'delivery id') })
@@ -104,11 +100,10 @@ test('same-worker recovery waits for an active handler but reports a lost reply 
 test('a missed receipt retries on the same live port and stops after acknowledgement', async () => {
 	installBrowserMock()
 	const page = createMockPort()
-	enableDeliveryReceipts(page.port)
 	const timers = installManualTimers()
 	try {
 		await withSilencedConsole(async () => {
-			const delivery = queueTerminalReplyAndAttemptDelivery(connections(page.port), { type: 'result', method: 'eth_getFilterChanges', result: [], uniqueRequestIdentifier })
+			const delivery = queueTerminalReplyAndAttemptDelivery(connections(page.port, true), { type: 'result', method: 'eth_getFilterChanges', result: [], uniqueRequestIdentifier })
 			await waitFor(() => page.postedMessages.length === 1)
 			timers.runPending()
 			await delivery
@@ -166,9 +161,8 @@ test('an unresponsive page costs one receipt timeout and does not hold back repl
 	installBrowserMock()
 	const silent = createMockPort()
 	const healthy = createMockPort()
-	enableDeliveryReceipts(silent.port)
 	const healthySocket = { tabId: 8, connectionName: 3n }
-	const live = connections(silent.port)
+	const live = connections(silent.port, true)
 	live.set(healthySocket.tabId, { connections: {
 		[websiteSocketToString(healthySocket)]: { port: healthy.port, socket: healthySocket, websiteOrigin: 'healthy', approved: true, wantsToConnect: false },
 	} })

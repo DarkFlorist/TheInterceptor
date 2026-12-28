@@ -136,12 +136,15 @@ function listenContentScript(connectionName: string | undefined, diagnosticsSour
 		if (!('bridgeRequestSettled' in message) || message.bridgeRequestSettled !== true) return undefined
 		return message.requestId
 	}
-	const withoutBridgeSettlementMarker = (message: unknown) => {
-		if (typeof message !== 'object' || message === null || !('bridgeRequestSettled' in message)) return message
-		const { bridgeRequestSettled: _bridgeRequestSettled, ...rest } = message
-		if (!('deliveryId' in rest)) return rest
-		const { deliveryId: _deliveryId, ...messageWithoutSettlementMarker } = rest
-		return messageWithoutSettlementMarker
+	const getHandedOverBridgeRequestId = (message: unknown) => {
+		if (typeof message !== 'object' || message === null) return undefined
+		if (!('requestId' in message) || typeof message.requestId !== 'number') return undefined
+		if (!('bridgeRequestHandedOver' in message) || message.bridgeRequestHandedOver !== true) return undefined
+		return message.requestId
+	}
+	const withoutBridgeMarkers = (message: object) => {
+		const { bridgeRequestSettled: _settled, bridgeRequestHandedOver: _handedOver, deliveryId: _deliveryId, ...messageWithoutMarkers }: { bridgeRequestSettled?: unknown, bridgeRequestHandedOver?: unknown, deliveryId?: unknown } = message
+		return messageWithoutMarkers
 	}
 	let inFlightBridgeMessage: ForwardedBridgeMessage | undefined
 	const settleReplayableRequest = (requestId: number) => {
@@ -338,16 +341,16 @@ function listenContentScript(connectionName: string | undefined, diagnosticsSour
 					return
 				}
 				const deliveryId = 'deliveryId' in messageEvent && typeof messageEvent.deliveryId === 'string' ? messageEvent.deliveryId : undefined
-				inpagePort.postMessage(withoutBridgeSettlementMarker(messageEvent))
+				inpagePort.postMessage(withoutBridgeMarkers(messageEvent))
 				checkAndThrowRuntimeLastError()
 				const settledBridgeRequestId = getSettledBridgeRequestId(messageEvent)
 				if (settledBridgeRequestId !== undefined) {
 					if (deliveryId !== undefined) connectedExtensionPort.postMessage({ type: INTERCEPTOR_BRIDGE_RECEIPT, deliveryId })
 					acknowledged.delete(settledBridgeRequestId)
 					settleReplayableRequest(settledBridgeRequestId)
-				} else if ('type' in messageEvent && messageEvent.type === 'forwardToSigner' && 'requestId' in messageEvent && typeof messageEvent.requestId === 'number') {
-					acknowledged.delete(messageEvent.requestId)
 				}
+				const handedOverBridgeRequestId = getHandedOverBridgeRequestId(messageEvent)
+				if (handedOverBridgeRequestId !== undefined) acknowledged.delete(handedOverBridgeRequestId)
 			} catch (error) {
 				console.error(error)
 			}

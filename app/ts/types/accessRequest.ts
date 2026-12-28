@@ -97,9 +97,10 @@ export type ConfirmTransactionTransactionSingleVisualization = funtypes.Static<t
 export const ConfirmTransactionTransactionSingleVisualization = funtypes.Union(ConfirmTransactionSimulationFailed, ConfirmTransactionSimulationStateChanged)
 
 type PendingTransactionApprovalStatus = funtypes.Static<typeof PendingTransactionApprovalStatus>
+// A request waiting for the signer names the background worker that claimed it. Claims stored by versions before that have no name, so they count as an earlier worker's.
 const PendingTransactionApprovalStatus = funtypes.Union(
 	funtypes.ReadonlyObject({ status: funtypes.Literal('WaitingForUser') }),
-	funtypes.ReadonlyObject({ status: funtypes.Literal('WaitingForSigner') }).And(funtypes.ReadonlyPartial({ interrupted: funtypes.Boolean })),
+	funtypes.ReadonlyObject({ status: funtypes.Literal('WaitingForSigner') }).And(funtypes.ReadonlyPartial({ interrupted: funtypes.Boolean, claimedByWorker: funtypes.String })),
 	funtypes.ReadonlyObject({
 		status: funtypes.Union(funtypes.Literal('SignerError')),
 		code: funtypes.Number,

@@ -25,14 +25,12 @@ function postMessageToPortIfConnected(port: browser.runtime.Port, message: Outbo
 	}
 }
 
-const receiptPorts = new WeakSet<browser.runtime.Port>()
-export const enableDeliveryReceipts = (port: browser.runtime.Port) => receiptPorts.add(port)
-
 // New listeners acknowledge the handoff to the page's MessagePort. An old listener still uses the original successful-post delivery contract.
 export async function deliverDurableReply(connections: WebsiteTabConnections, message: InterceptedRequestForward) {
 	const socket = message.uniqueRequestIdentifier.requestSocket
-	const port = connections.get(socket.tabId)?.connections[websiteSocketToString(socket)]?.port
-	if (port === undefined || !receiptPorts.has(port)) return replyToInterceptedRequest(connections, message)
+	const connection = connections.get(socket.tabId)?.connections[websiteSocketToString(socket)]
+	if (connection === undefined || !connection.supportsDeliveryReceipts) return replyToInterceptedRequest(connections, message)
+	const { port } = connection
 	const deliveryId = crypto.randomUUID()
 	const receipt = new Future<boolean | 'timeout'>()
 	const onMessage = (data: unknown) => {
@@ -65,7 +63,7 @@ export function replyToInterceptedRequest(websiteTabConnections: WebsiteTabConne
 			...message,
 			interceptorApproved: true as const,
 			requestId: message.uniqueRequestIdentifier.requestId,
-			...(message.type === 'result' ? { bridgeRequestSettled: true as const } : {}),
+			...(message.type === 'result' ? { bridgeRequestSettled: true as const } : { bridgeRequestHandedOver: true as const }),
 		}
 		return postMessageToPortIfConnected(connection.port, { kind: 'reply', value: reply }, deliveryId)
 	}

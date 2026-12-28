@@ -1,6 +1,7 @@
 // Initialize browser globals at the extension entry point so reusable modules can load without an extension runtime.
 import 'webextension-polyfill'
 import { refreshAfterSimulationServicesUpdate } from './simulationServiceRefresh.js'
+import { currentWorkerId } from './workerIdentity.js'
 import { runWithActiveBridgeRequest } from './activeBridgeRequests.js'
 import { recoverAcknowledgedRequest, recoverDialogWindows } from './dialogRecovery.js'
 import { INTERCEPTOR_BRIDGE_RECOVER, INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE } from '../../shared/ts/bridgeWireProtocol.js'
@@ -47,7 +48,7 @@ import { prunePendingTerminalRepliesForMissingTabs, removePendingTerminalReplies
 import { createRetriableTerminalStateRecovery } from './terminalStateRecovery.js'
 import { acknowledgeAndTrackBridgeRequest } from './bridgeRequestDelivery.js'
 import { registerWebsiteConnectionAndProvisionallyClaimSignerState } from './signerStateOwnership.js'
-import { enableDeliveryReceipts, sendSubscriptionReplyOrCallBackToPort } from './messageSending.js'
+import { sendSubscriptionReplyOrCallBackToPort } from './messageSending.js'
 import { initializeTabStateStorage } from './tabStateLifecycle.js'
 
 const canPruneSubscription = createSubscriptionReconnectGrace()
@@ -57,7 +58,6 @@ const websiteTabConnections: WebsiteTabConnections = Object.assign(connections, 
 let simulationServicesOwner: SimulationServicesOwner | undefined
 const slowRpcRequests = new Map<string, SlowRpcRequest>()
 // Keep request watermarks across port reconnects so replayed messages are acknowledged without being handled twice. Tab removal clears them.
-const worker = crypto.randomUUID()
 const latestReceivedBridgeRequestIds = new Map<string, number>()
 
 function getSimulationServices() {
@@ -160,7 +160,7 @@ async function onContentScriptConnected(waitForStartup: () => Promise<{ simulati
 	})()
 	silenceChromeUnCaughtPromise(websitePromise)
 
-	const newConnection = { port, socket, ...frameOrigins, approved: false, wantsToConnect: false }
+	const newConnection = { port, socket, ...frameOrigins, approved: false, wantsToConnect: false, supportsDeliveryReceipts: false }
 	const isTopFrame = isTopFramePort(port)
 	let connectionInitializationPromise: ReturnType<typeof waitForStartup> | undefined
 	const getConnectionInitializationPromise = () => {
@@ -179,7 +179,7 @@ async function onContentScriptConnected(waitForStartup: () => Promise<{ simulati
 		(payload) => {
 			catchAllErrorsAndCall(async () => {
 				if (typeof payload === 'object' && payload !== null && 'type' in payload && payload.type === INTERCEPTOR_BRIDGE_RECOVER) {
-					enableDeliveryReceipts(port)
+					newConnection.supportsDeliveryReceipts = true
 					if (!('worker' in payload) || typeof payload.worker !== 'string' || !('requestId' in payload) || typeof payload.requestId !== 'number' || !('method' in payload) || typeof payload.method !== 'string') return
 					await getConnectionInitializationPromise()
 					await recoverAcknowledgedRequest(websiteTabConnections, { requestId: payload.requestId, requestSocket: socket }, payload.method)
@@ -194,10 +194,10 @@ async function onContentScriptConnected(waitForStartup: () => Promise<{ simulati
 					&& payload.data !== null
 					&& 'interceptorRequest' in payload.data
 				)) return
-				if ('supportsReceipts' in payload && payload.supportsReceipts === true) enableDeliveryReceipts(port)
+				if ('supportsReceipts' in payload && payload.supportsReceipts === true) newConnection.supportsDeliveryReceipts = true
 				const rawMessage = RawInterceptedRequest.parse(payload.data)
 				const delivery = acknowledgeAndTrackBridgeRequest(latestReceivedBridgeRequestIds, identifier, rawMessage, () => {
-					port.postMessage({ type: INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE, worker, requestId: rawMessage.requestId })
+					port.postMessage({ type: INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE, worker: currentWorkerId, requestId: rawMessage.requestId })
 					checkAndThrowRuntimeLastError()
 				})
 				if (delivery === 'duplicate') return

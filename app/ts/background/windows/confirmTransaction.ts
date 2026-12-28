@@ -1,5 +1,6 @@
 import { settingsIfRpcConfigurationReady } from '../rpcReadySettings.js'
-import { getPendingRequestInstanceKey, isSamePendingRequestInstance } from '../../utils/pendingRequestIdentity.js'
+import { currentWorkerId } from '../workerIdentity.js'
+import { isSamePendingRequestInstance } from '../../utils/pendingRequestIdentity.js'
 import { getUnsimulatedGasLimitEdit } from '../../utils/pendingTransactionSimulation.js'
 import { stringToBytes, keccak256 } from '../../utils/ethereumPrimitives.js'
 import type { MessageConfirmationRequest, TransactionConfirmationRequest } from '../../types/confirmationRequest.js'
@@ -377,19 +378,19 @@ export const setGasLimitForTransaction = async (transactionIdentifier: bigint, g
 // The background derives the reviewed stamp from the locked stored request; the shared policy also drives popup refusal explanations.
 const getStoredAcceptRefusal = (pending: PendingTransactionOrSignableMessage, accept: ConfirmationAcceptance) => getConfirmationAcceptanceRefusal({ ...pending, reviewedResultId: getReviewedResultId(pending) }, accept)
 
-// Requests this worker claimed for the wallet itself. Recovery can be retried while the worker already serves requests, and only a claim left by an earlier worker was interrupted. A claim stays listed after its request ends, because a request instance is never claimed for another purpose.
-const requestsClaimedForSignerByThisWorker = new Set<string>()
-const isUnmarkedSignerClaimOfEarlierWorker = (pending: PendingTransactionOrSignableMessage) => pending.approvalStatus.status === 'WaitingForSigner'
-	&& pending.approvalStatus.interrupted !== true
-	&& !requestsClaimedForSignerByThisWorker.has(getPendingRequestInstanceKey(pending))
+const createSignerClaim = () => ({ status: 'WaitingForSigner' as const, claimedByWorker: currentWorkerId })
+
+// Recovery can be retried while the worker already serves requests, and only a claim left by an earlier worker was interrupted.
+const isUnmarkedSignerClaimOfEarlierWorker = ({ approvalStatus }: PendingTransactionOrSignableMessage) => approvalStatus.status === 'WaitingForSigner'
+	&& approvalStatus.interrupted !== true
+	&& approvalStatus.claimedByWorker !== currentWorkerId
 
 // Checks the accept against the stored request and claims it in the same locked storage update, so a refresh committed in between cannot become the accepted request. Signing-mode requests move to WaitingForSigner; simulation-mode ones are removed once added to the simulation. Returns the accepted snapshot, or undefined when the accept no longer matches.
 async function claimAcceptedRequest(accept: Extract<TransactionConfirmation['data'], { action: 'accept' }>, expected: PendingTransactionOrSignableMessage) {
 	let acceptedPending: PendingTransactionOrSignableMessage | undefined
 	await updatePendingTransactionOrMessageInstance(expected, (current) => {
 		if (getStoredAcceptRefusal(current, accept) !== undefined) return undefined
-		if (!current.simulationMode) requestsClaimedForSignerByThisWorker.add(getPendingRequestInstanceKey(current))
-		acceptedPending = current.simulationMode ? current : modifyObject(current, { approvalStatus: { status: 'WaitingForSigner' as const } })
+		acceptedPending = current.simulationMode ? current : modifyObject(current, { approvalStatus: createSignerClaim() })
 		return acceptedPending
 	})
 	return acceptedPending
@@ -552,7 +553,7 @@ async function resolveReadPendingRequest(ethereum: EthereumClientService, tokenP
 			await setApprovalStatusAndUpdateView(SIMULATION_MODE_ENABLED_AFTER_REQUEST)
 			return false
 		}
-		await setApprovalStatusAndUpdateView({ status: 'WaitingForSigner' })
+		await setApprovalStatusAndUpdateView(createSignerClaim())
 		const forward = { ...signerFacingRequest, type: 'forwardToSigner' as const, uniqueRequestIdentifier: confirmation.data.uniqueRequestIdentifier }
 		let simulationModeEnabledBeforeDelivery = false
 		const requestWasForwarded = await attemptDeliveryAfterManifestV2Reconnect(websiteTabConnections, forward, () => {

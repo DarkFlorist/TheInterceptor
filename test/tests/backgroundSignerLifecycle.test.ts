@@ -189,6 +189,7 @@ describe('background eth_accounts', () => {
 		assert.deepEqual(messages.find((message) => message.method === 'wallet_getCapabilities'), {
 			interceptorApproved: true,
 			requestId: 8,
+			bridgeRequestHandedOver: true,
 			type: 'forwardToSigner',
 			replyWithSignersReply: true,
 			method: 'wallet_getCapabilities',

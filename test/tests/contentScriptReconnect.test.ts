@@ -2,6 +2,7 @@ import { INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE } from '../../app/shared/ts/
 import * as assert from 'assert'
 import { test } from 'bun:test'
 import * as ts from 'typescript'
+import { waitFor } from '../harness/async.js'
 import { acknowledgeAndTrackBridgeRequest } from '../../app/ts/background/bridgeRequestDelivery.js'
 import { getManifestV2DocumentStartScriptPath } from '../../app/ts/utils/contentScriptInjectionArtifacts.js'
 import { INTERCEPTOR_DIAGNOSTIC_REQUEST } from '../../app/ts/utils/requests.js'
@@ -540,6 +541,19 @@ if (process.env.INTERCEPTOR_CONTENT_SCRIPT_RECONNECT_TEST_CHILD === 'true') {
 			backgroundMessageListeners[0]?.({ type: INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE, worker: 'previous', requestId: 1 })
 			disconnectListeners[0]?.()
 			assert.deepEqual(postedMessages[1], { type: 'interceptor_bridge_recover', worker: 'previous', method: 'eth_sendTransaction', requestId: 1 })
+		})
+	})
+
+	test('reconnect does not probe an operation that the background handed over to the wallet', async () => {
+		await withContentScriptMock('standalone-listener', async ({ eventListeners, disconnectListeners, backgroundMessageListeners, postedMessages }) => {
+			const inpageBridge = await dispatchBridgeRequest(eventListeners, 'eth_sendTransaction', false, true)
+			backgroundMessageListeners[0]?.({ type: INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE, worker: 'previous', requestId: 1 })
+			backgroundMessageListeners[0]?.({ interceptorApproved: true, type: 'forwardToSigner', method: 'eth_sendTransaction', params: [], requestId: 1, bridgeRequestHandedOver: true })
+			disconnectListeners[0]?.()
+			assert.equal(postedMessages.length, 1)
+			await waitFor(() => inpageBridge.receivedMessages.length === 1)
+			assert.deepEqual(inpageBridge.receivedMessages, [{ interceptorApproved: true, type: 'forwardToSigner', method: 'eth_sendTransaction', params: [], requestId: 1 }])
+			inpageBridge.close()
 		})
 	})
 

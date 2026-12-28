@@ -1209,8 +1209,7 @@ test('startup preserves valid records beside an unsupported pending transaction 
 for (const action of ['reject', 'noResponse'] as const) test(`an interrupted signer stays claimed until ${ action } reports an unknown wallet outcome`, async () => {
 	browserMock.setLiveWindowIds([pendingTransaction.popupOrTabId.id])
 	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [{
-		// Claimed by an earlier worker, so no other test may have claimed this instance.
-		...pendingTransaction, instanceId: `left before ${ action }`, simulationMode: false, approvalStatus: { status: 'WaitingForSigner' },
+		...pendingTransaction, simulationMode: false, approvalStatus: { status: 'WaitingForSigner' },
 	}] })
 	await withSilencedConsole(async () => await modules.resolvePendingRequestsForMissingConfirmationWindows(simulator.ethereum, simulator.tokenPriceService, new Map()))
 	const [pending] = await modules.getPendingTransactionsAndMessages()

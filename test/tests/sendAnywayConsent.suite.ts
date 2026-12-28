@@ -3,6 +3,7 @@ import { beforeEach, describe, test } from 'bun:test'
 import { getInterceptorErrorDiagnostics, getLatestUnexpectedError } from '../../app/ts/background/storageVariables.js'
 import { replaceProperty } from '../harness/globals.js'
 import { withSilencedConsole } from './consoleSilence.js'
+import { currentWorkerId } from '../../app/ts/background/workerIdentity.js'
 import { getReviewedResultId, stringifyCanonically } from '../../app/ts/background/reviewedResult.js'
 import { activeAddress, addressString, browserMock, createAcceptConfirmation, createGnosisSafeAddressBookEntry, createGnosisSafeTx, createWebsitePort, EIP712Message, fakeRpcNetwork, fakeGnosisSafeContract, getPopupReviewedResultId, getPendingGnosisSafeProposal, getGnosisSafeTxHash, isRecord, modules, pendingTransaction, popupVisualisation, recipientAddress, gnosisSafeTestOwnerAddress, gnosisSafeTxToTypedDataJson, type SimulatedTransactionOutcome, simulator, uniqueRequestIdentifier, withSimulatedTransactionResult } from './confirmTransactionTestHarness.js'
 
@@ -207,8 +208,8 @@ test('honours an accept across approval-status changes and refuses it after the 
 
 test('a retried recovery marks only wallet requests left by an earlier worker as interrupted', async () => {
 	const { websiteTabConnections, wasForwardedToSigner } = createSignerConnection()
-	const reviewed = { ...makeReviewedTransaction(succeeded, false), instanceId: 'claimed by this worker' }
-	const leftByEarlierWorker = { ...reviewed, instanceId: 'claimed by an earlier worker', uniqueRequestIdentifier: { ...uniqueRequestIdentifier, requestId: uniqueRequestIdentifier.requestId + 1 }, approvalStatus: { status: 'WaitingForSigner' as const } }
+	const reviewed = makeReviewedTransaction(succeeded, false)
+	const leftByEarlierWorker = { ...reviewed, instanceId: 'claimed by an earlier worker', uniqueRequestIdentifier: { ...uniqueRequestIdentifier, requestId: uniqueRequestIdentifier.requestId + 1 }, approvalStatus: { status: 'WaitingForSigner' as const, claimedByWorker: 'earlier worker' } }
 	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [reviewed, leftByEarlierWorker] })
 	assert.equal(await resolveAccept(websiteTabConnections, await createAcceptConfirmation()), true)
 	assert.equal(wasForwardedToSigner(), true)
@@ -217,14 +218,14 @@ test('a retried recovery marks only wallet requests left by an earlier worker as
 	await withSilencedConsole(async () => await modules.resolvePendingRequestsForMissingConfirmationWindows(simulator.ethereum, simulator.tokenPriceService, websiteTabConnections))
 
 	assert.deepEqual((await modules.getPendingTransactionsAndMessages()).map(({ approvalStatus }) => approvalStatus), [
-		{ status: 'WaitingForSigner' },
+		{ status: 'WaitingForSigner', claimedByWorker: currentWorkerId },
 		{ status: 'WaitingForSigner', interrupted: true },
 	])
 })
 
 test('a recovery does not mark a request that this worker claims while the recovery waits for the pending requests', async () => {
 	const { websiteTabConnections, wasForwardedToSigner } = createSignerConnection()
-	const reviewed = { ...makeReviewedTransaction(succeeded, false), instanceId: 'claimed again during a recovery' }
+	const reviewed = makeReviewedTransaction(succeeded, false)
 	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [{ ...reviewed, approvalStatus: { status: 'WaitingForSigner' } }] })
 	browserMock.setLiveWindowIds([pendingTransaction.popupOrTabId.id])
 	const waitForStorageReadsToSettle = countStorageReads()
@@ -266,7 +267,7 @@ test('a recovery does not mark a request that this worker claims while the recov
 		browserMock.setStorageGetHandler(undefined)
 	}
 	assert.equal(wasForwardedToSigner(), true)
-	assert.deepEqual((await getStoredRequest()).approvalStatus, { status: 'WaitingForSigner' })
+	assert.deepEqual((await getStoredRequest()).approvalStatus, { status: 'WaitingForSigner', claimedByWorker: currentWorkerId })
 	assert.equal((await getInterceptorErrorDiagnostics()).length, diagnosticsBefore)
 })
 
