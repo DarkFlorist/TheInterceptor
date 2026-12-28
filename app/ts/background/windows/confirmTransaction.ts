@@ -684,10 +684,12 @@ function schedulePendingNoResponseRetry(transaction: PendingTransactionOrSignabl
 	retry.schedule(() => {
 		void (async () => {
 			try {
-				if (await getPendingTransactionOrMessageByidentifier(transaction.uniqueRequestIdentifier) === undefined) {
-					await flushPendingTerminalRepliesForSocket(websiteTabConnections, transaction.uniqueRequestIdentifier.requestSocket)
-				} else {
+				const pending = await getPendingTransactionOrMessageByidentifier(transaction.uniqueRequestIdentifier)
+				if (pending !== undefined && isSamePendingRequestInstance(pending, transaction)) {
 					await resolveNoResponseForInstance(transaction, ethereum, tokenPriceService, websiteTabConnections)
+				} else {
+					// An earlier attempt already saved the reply and removed the request, so only the delivery is left, even when a replacement is pending under the same request id.
+					await flushPendingTerminalRepliesForSocket(websiteTabConnections, transaction.uniqueRequestIdentifier.requestSocket)
 				}
 				clearPendingNoResponseRetry(transaction)
 			} catch (error) {

@@ -1,4 +1,4 @@
-import { settleWithin } from '../harness/async.js'
+import { settleWithin, waitFor } from '../harness/async.js'
 import { waitForBackgroundTasks } from './backgroundTasksTestHarness.js'
 import * as assert from 'assert'
 import { setSystemTime, test } from 'bun:test'
@@ -608,4 +608,33 @@ test('a scheduled popup-close retry cannot reject a replacement under the same p
 	} finally {
 		browserMock.setStorageGetHandler(undefined)
 	}
+})
+
+test('a scheduled popup-close retry delivers the saved reply when a replacement is pending under the same page request id', async () => {
+	const messagesPostedToPage: unknown[] = []
+	const connections = await startPageConnection(messagesPostedToPage)
+	await sendPersonalSignFromPage(connections, FIRST_MESSAGE)
+	const original = await getOnlyPendingRequest()
+	let replyIsSaved = false
+	browserMock.setStorageSetHandler(async (items, writeStoredItems) => {
+		writeStoredItems()
+		if ('pendingTerminalReplies' in items) replyIsSaved = true
+	})
+	browserMock.setStorageGetHandler(async (keys, readStoredItems) => {
+		if (replyIsSaved && Array.isArray(keys) && keys.includes('pendingTerminalReplies')) throw new Error('Terminal reply storage temporarily unavailable')
+		return readStoredItems()
+	})
+	try {
+		await modules.onCloseWindowOrTab(original.popupOrTabId, simulator.ethereum, simulator.tokenPriceService, connections)
+	} finally {
+		browserMock.setStorageSetHandler(undefined)
+		browserMock.setStorageGetHandler(undefined)
+	}
+	assert.equal((await modules.getPendingTerminalReplies()).length, 1)
+	const replacement = { ...original, instanceId: crypto.randomUUID() }
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [replacement] })
+	await waitFor(async () => (await modules.getPendingTerminalReplies()).length === 0)
+	const rejections = messagesPostedToPage.filter((message) => isRecord(message) && message.requestId === pageRequestIdentifier.requestId && isRecord(message.error))
+	assert.equal(rejections.length, 1)
+	assert.equal((await getOnlyPendingRequest()).instanceId, replacement.instanceId)
 })

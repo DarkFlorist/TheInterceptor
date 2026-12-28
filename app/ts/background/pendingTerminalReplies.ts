@@ -60,8 +60,11 @@ async function updatePendingTerminalReplies(update: (pendingReplies: readonly In
 	})
 }
 
+// The states that end together with a reply. Listing a key here lets the module that owns it save it through the outbox, so other modules' keys cannot be written past their own locks.
+type ConcludedState = Required<Pick<CombinedLocalStorageItems, 'pendingTransactionsAndMessages'>> | Required<Pick<CombinedLocalStorageItems, 'ethereumSubscriptionsAndFilters'>>
+
 // The only way to save a terminal reply together with the state it concludes, in one storage write. Only the module that owns that state calls this, holding the state's lock while it prepares both. The outbox lock is only held for the write itself and runs no caller code, so it is always the last lock taken and cannot be part of a deadlock.
-export async function saveTerminalReplyWithState(reply: InterceptedRequestForward, concludedState: Omit<CombinedLocalStorageItems, 'pendingTerminalReplies'>) {
+export async function saveTerminalReplyWithState(reply: InterceptedRequestForward, concludedState: ConcludedState) {
 	const id = reply.uniqueRequestIdentifier
 	await pendingTerminalRepliesSemaphore.execute(async () => {
 		const otherReplies = (await readPendingTerminalReplies()).filter((other) => !doesUniqueRequestIdentifiersMatch(other.uniqueRequestIdentifier, id))

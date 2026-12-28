@@ -67,18 +67,19 @@ export async function recoverAcknowledgedRequest(connections: WebsiteTabConnecti
 	await reportLocalRecovery(new Error('Unsettled bridge request'), { code: 'bridge_request_interrupted', message: reply.error.message })
 }
 
-const restoredWindows = new Set<string>()
+// Dialogs an earlier worker opened that were still open when recovery looked. This worker has no close handler for them, so closing one runs the recovery again. This does not record ownership: openPopupOrTab registers every dialog this worker opens, and an owned dialog is never recovered here.
+const openDialogsOfEarlierWorker = new Set<string>()
 const recoveryLock = new Semaphore(1)
 
 // Only adopts dialogs left over from an earlier worker. A retried startup recovery can run after this worker opened dialogs, which have live waiters and close callbacks of their own.
 export async function recoverDialogWindows(connections: WebsiteTabConnections, closed?: PopupOrTabId) {
 	await recoveryLock.execute(async () => {
-		if (closed !== undefined && !restoredWindows.has(getPopupOrTabKey(closed))) return
+		if (closed !== undefined && !openDialogsOfEarlierWorker.has(getPopupOrTabKey(closed))) return
 		const isAbandoned = async (target: PopupOrTabId) => {
 			if (isDialogOwnedByThisWorker(target)) return false
 			if (closed !== undefined) return getPopupOrTabKey(closed) === getPopupOrTabKey(target)
 			if (await getPopupOrTabById(target) === undefined) return true
-			restoredWindows.add(getPopupOrTabKey(target))
+			openDialogsOfEarlierWorker.add(getPopupOrTabKey(target))
 			return false
 		}
 		for (const storageKey of dialogRequestStorageKeys) {
@@ -102,6 +103,6 @@ export async function recoverDialogWindows(connections: WebsiteTabConnections, c
 			})
 			for (const reply of queuedReplies) await attemptQueuedTerminalReplyDelivery(connections, reply.uniqueRequestIdentifier)
 		}
-		if (closed !== undefined) restoredWindows.delete(getPopupOrTabKey(closed))
+		if (closed !== undefined) openDialogsOfEarlierWorker.delete(getPopupOrTabKey(closed))
 	})
 }
