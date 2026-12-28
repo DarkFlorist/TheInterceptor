@@ -130,6 +130,8 @@ export const simulateCompoundGovernanceExecution = async (ethereumClientService:
 	const ethSimulateV1CallResult = (await ethereumClientService.ethSimulateV1(query, parentBlock.number, undefined))[0]?.calls[0]
 	if (ethSimulateV1CallResult === undefined) throw new Error('ethSimulateV1 result was undefined')
 	return {
+		// The block the execution ran on. Follow-up reads and the stored state use it, because the node's head may have moved since.
+		parentBlock,
 		ethSimulateV1CallResult,
 		executingTransaction,
 		executionTimestamp: bigintSecondsToDate(eta),

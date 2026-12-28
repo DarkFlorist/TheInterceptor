@@ -92,6 +92,7 @@ const failWithRpcError = (code: number, message: string): TimelockReply => () =>
 const previewWithTimelockReplying = async (replyToTimelockRead: TimelockReply) => {
 	const simulations: string[] = []
 	const timelockReadBlocks: unknown[] = []
+	const simulationParentBlocks: unknown[] = []
 	const handler = {
 		rpcUrl: 'https://stub.invalid',
 		clearCache: () => undefined,
@@ -105,6 +106,7 @@ const previewWithTimelockReplying = async (replyToTimelockRead: TimelockReply) =
 					return replyToTimelockRead(dataStringWith0xStart(request.params[0].data ?? new Uint8Array()))
 				}
 				case 'eth_simulateV1': {
+					simulationParentBlocks.push(request.params[1])
 					simulations.push(JSON.stringify(request.params[0].blockStateCalls[0]?.stateOverrides, (_key, value: unknown) => typeof value === 'bigint' ? value.toString() : value))
 					return simulations.length === 1 ? governorReads : simulatedBlock(['0x'])
 				}
@@ -114,7 +116,7 @@ const previewWithTimelockReplying = async (replyToTimelockRead: TimelockReply) =
 	}
 	const ethereum = new EthereumClientService(handler, async () => undefined, async () => undefined, { name: 'Test', chainId: 1n, httpsRpc: handler.rpcUrl, currencyName: 'Ether', currencyTicker: 'ETH', primary: true, minimized: true })
 	const preview = simulateCompoundGovernanceExecution(ethereum, governorEntry, 1n)
-	return { preview, simulations, timelockReadBlocks }
+	return { preview, simulations, simulationParentBlocks, timelockReadBlocks }
 }
 
 describe('Compound governance preview timelock check', () => {
@@ -124,10 +126,12 @@ describe('Compound governance preview timelock check', () => {
 	]
 	for (const [name, replyToTimelockRead] of realTimelocks) {
 		test(`simulates the proposal at ${ name }`, async () => {
-			const { preview, simulations, timelockReadBlocks } = await previewWithTimelockReplying(replyToTimelockRead)
+			const { preview, simulations, simulationParentBlocks, timelockReadBlocks } = await previewWithTimelockReplying(replyToTimelockRead)
 			const result = await preview
 			assert.ok(Object.keys(result.executionStateOverrides).includes(addressString(TIMELOCK)))
 			assert.equal(simulations.length, 2)
+			assert.equal(result.parentBlock.number, LATEST_BLOCK_NUMBER)
+			assert.deepEqual(simulationParentBlocks, [result.parentBlock.number, result.parentBlock.number])
 			assert.ok(timelockReadBlocks.every((block) => block === LATEST_BLOCK_NUMBER))
 		})
 	}

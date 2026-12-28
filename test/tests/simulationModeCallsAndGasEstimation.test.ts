@@ -1,9 +1,12 @@
-import { beforeEach, describe, test } from 'bun:test'
+import { replaceProperty } from '../harness/globals.js'
+import { beforeEach, describe, spyOn, test } from 'bun:test'
 import * as assert from 'node:assert'
-import { createSimulationCallParams, createSimulationState, simulateEstimateGas, simulateEstimateGasFromInput, simulatedCallFromInput } from '../../app/ts/simulation/services/SimulationModeEthereumClientService.js'
-import { toResolvedSimulationInput, toResolvedSimulationState } from '../../app/ts/types/visualizer-types.js'
+import { createSimulationCallParams, createSimulationState, getSimulatedBalance, getSimulatedBlockNumber, getSimulatedCode, getSimulatedTransactionCount, getSimulatedTransactionCountFromInput, simulateEstimateGas, simulateEstimateGasFromInput, simulatedCall, simulatedCallFromInput } from '../../app/ts/simulation/services/SimulationModeEthereumClientService.js'
+import { PASSTHROUGH_STATE, toResolvedSimulationInput, toResolvedSimulationState, toSimulationStateInputMinimalData } from '../../app/ts/types/visualizer-types.js'
+import { JsonRpcResponseError } from '../../app/ts/utils/errors.js'
+import { EthereumClientService } from '../../app/ts/simulation/services/EthereumClientService.js'
 import { authorization as eip7702Authorization } from 'micro-eth-signer'
-import { createSimulationModeTestContext, blockNumber, createSimulationStateInput, exampleTransaction, rpcNetwork } from './simulationModeEthereumClientServiceTestHelpers.js'
+import { createSimulationModeTestContext, blockNumber, createSimulationStateInput, createTwoBlockSimulationStateInput, exampleTransaction, rpcNetwork } from './simulationModeEthereumClientServiceTestHelpers.js'
 
 const { requestHandler, ethereum, reset } = createSimulationModeTestContext()
 beforeEach(reset)
@@ -274,4 +277,96 @@ describe('SimulationModeEthereumClientService', () => {
 		assert.equal(requestHandler.ethSimulateV1Calls.length, 1)
 	})
 
+	test('state-based readers report the RPC error of a failed simulation for simulated block tags', async () => {
+		const failedState = toResolvedSimulationState({
+			success: false,
+			simulationStateInput: createSimulationStateInput(),
+			jsonRpcError: { jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'simulation failed' } },
+			blockNumber,
+			blockTimestamp: new Date('2024-01-01T00:00:00.000Z'),
+			baseFeePerGas: 1n,
+			simulationConductedTimestamp: new Date('2024-01-01T00:00:00.000Z'),
+			rpcNetwork,
+		})
+		const isSimulationFailure = (error: unknown) => error instanceof JsonRpcResponseError && error.message === 'simulation failed'
+		const callParams = { from: exampleTransaction.from, to: exampleTransaction.to, value: 0n, input: new Uint8Array(), maxFeePerGas: 0n, maxPriorityFeePerGas: 0n }
+
+		await assert.rejects(getSimulatedTransactionCount(ethereum, undefined, failedState, exampleTransaction.from), isSimulationFailure)
+		await assert.rejects(simulateEstimateGas(ethereum, undefined, failedState, { from: exampleTransaction.from, to: exampleTransaction.to }), isSimulationFailure)
+		await assert.rejects(simulatedCall(ethereum, undefined, failedState, callParams, 'latest'), isSimulationFailure)
+		assert.deepEqual(await getSimulatedCode(ethereum, undefined, failedState, 0x1234n), { statusCode: 'failure' })
+		assert.equal(await getSimulatedTransactionCount(ethereum, undefined, failedState, exampleTransaction.from, 'safe'), 0n)
+	})
+
+	test('getSimulatedCode passes on RPC errors from reading the node instead of reporting a failed lookup', async () => {
+		const nodeError = new JsonRpcResponseError({ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'node unavailable' } })
+		const failingNodeEthereum = new EthereumClientService({
+			rpcUrl: requestHandler.rpcUrl,
+			clearCache: requestHandler.clearCache,
+			getChainId: requestHandler.getChainId,
+			jsonRpcRequest: async (rpcRequest) => {
+				if (rpcRequest.method === 'eth_getCode') throw nodeError
+				return await requestHandler.jsonRpcRequest(rpcRequest)
+			},
+		}, async () => undefined, async () => undefined, rpcNetwork)
+		const simulatedState = toResolvedSimulationState(await createSimulationState(ethereum, undefined, createSimulationStateInput()))
+
+		await assert.rejects(getSimulatedCode(failingNodeEthereum, undefined, PASSTHROUGH_STATE, 0x1234n), (error: unknown) => error === nodeError)
+		await assert.rejects(getSimulatedCode(failingNodeEthereum, undefined, simulatedState, 0x1234n, 'earliest'), (error: unknown) => error === nodeError)
+	})
+
+	test('state-based nonce and gas estimation match the input-based path', async () => {
+		const simulationStateInput = createTwoBlockSimulationStateInput()
+		const simulationState = await createSimulationState(ethereum, undefined, simulationStateInput)
+		if (simulationState.success === false) throw new Error('simulation unexpectedly failed')
+		const resolvedState = toResolvedSimulationState(simulationState)
+		const resolvedInput = toResolvedSimulationInput(simulationStateInput)
+		const estimateRequest = { from: exampleTransaction.from, to: exampleTransaction.to, value: 0n, input: new Uint8Array() }
+
+		assert.equal(await getSimulatedTransactionCount(ethereum, undefined, resolvedState, exampleTransaction.from), 2n)
+		assert.equal(await getSimulatedTransactionCountFromInput(ethereum, undefined, resolvedInput, exampleTransaction.from), 2n)
+		assert.equal(await getSimulatedTransactionCount(ethereum, undefined, resolvedState, exampleTransaction.from, blockNumber + 1n), 1n)
+		const fromStateEstimate = await simulateEstimateGas(ethereum, undefined, resolvedState, estimateRequest)
+		const fromStateRequest = requestHandler.ethSimulateV1Requests.at(-1)
+		const fromInputEstimate = await simulateEstimateGasFromInput(ethereum, undefined, resolvedInput, estimateRequest)
+		const fromInputRequest = requestHandler.ethSimulateV1Requests.at(-1)
+		assert.deepEqual(fromStateEstimate, fromInputEstimate)
+		assert.equal(fromStateRequest?.params[1], fromInputRequest?.params[1])
+		assert.deepEqual(fromStateRequest?.params[0].blockStateCalls, fromInputRequest?.params[0].blockStateCalls)
+	})
+
+	test('state-based readers keep the simulated block, fees and timestamps when the node head advances', async () => {
+		const captured = await createSimulationState(ethereum, undefined, createTwoBlockSimulationStateInput())
+		if (!captured.success) throw new Error('simulation unexpectedly failed')
+		const state = toResolvedSimulationState(captured)
+		const { blockOverrides: capturedBlockOverrides } = await ethereum.prepareEthSimulateV1Input(toSimulationStateInputMinimalData(captured.simulationStateInput), captured.blockNumber, undefined)
+		const getBlock = ethereum.getBlock
+		const restoreGetBlock = replaceProperty(ethereum, 'getBlock', async (requestAbortController, blockTag, fullObjects) => {
+			const block = await getBlock.call(ethereum, requestAbortController, blockTag ?? 'latest', fullObjects ?? true)
+			if (block === null || typeof blockTag === 'bigint') return block
+			return { ...block, number: block.number + 100n, baseFeePerGas: 999n, timestamp: new Date(block.timestamp.getTime() + 1_200_000) }
+		})
+		const getTransactionCount = spyOn(ethereum, 'getTransactionCount')
+		requestHandler.ethSimulateV1Requests.length = 0
+		requestHandler.ethGetBalanceCalls.length = 0
+		try {
+			assert.equal(await getSimulatedTransactionCount(ethereum, undefined, state, exampleTransaction.from), 2n)
+			await simulateEstimateGas(ethereum, undefined, state, { from: exampleTransaction.from, to: exampleTransaction.to })
+			await simulatedCall(ethereum, undefined, state, { to: exampleTransaction.to, value: 0n, input: new Uint8Array(), maxFeePerGas: 0n, maxPriorityFeePerGas: 0n }, 'latest')
+			assert.equal((await getSimulatedCode(ethereum, undefined, state, exampleTransaction.from)).statusCode, 'success')
+			await getSimulatedBalance(ethereum, undefined, state, 0x9999n)
+			assert.equal(await getSimulatedBlockNumber(ethereum, undefined, state), captured.blockNumber + BigInt(capturedBlockOverrides.length))
+			assert.ok(getTransactionCount.mock.calls.length > 0)
+			assert.ok(getTransactionCount.mock.calls.every(([_address, blockTag]) => blockTag === captured.blockNumber))
+		} finally {
+			getTransactionCount.mockRestore()
+			restoreGetBlock()
+		}
+		assert.deepEqual(requestHandler.ethGetBalanceCalls.map((request) => request.params), [[0x9999n, captured.blockNumber]])
+		assert.ok(requestHandler.ethSimulateV1Requests.length > 0)
+		for (const request of requestHandler.ethSimulateV1Requests) {
+			assert.equal(request.params[1], captured.blockNumber)
+			assert.deepEqual(request.params[0].blockStateCalls.slice(0, capturedBlockOverrides.length).map((block) => block.blockOverrides), capturedBlockOverrides)
+		}
+	})
 })
