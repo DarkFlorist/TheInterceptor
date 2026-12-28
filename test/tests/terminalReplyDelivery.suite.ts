@@ -1,4 +1,5 @@
 import { waitFor } from '../harness/async.js'
+import { replaceGlobal } from '../harness/globals.js'
 import * as assert from 'assert'
 import { spyOn, test } from 'bun:test'
 import { getLatestUnexpectedError } from '../../app/ts/background/storageVariables.js'
@@ -1193,4 +1194,48 @@ for (const action of ['reject', 'noResponse'] as const) test(`an interrupted sig
 	assert.notEqual(reply.error.code, 4001)
 	assert.match(reply.error.message, /Wallet outcome unknown/)
 	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
+})
+
+async function withUnavailableIndexedDb(run: () => Promise<void>) {
+	const restoreIndexedDb = replaceGlobal('indexedDB', { open: () => { throw new Error('IndexedDB unavailable') } })
+	try {
+		await withSilencedConsole(run)
+	} finally {
+		restoreIndexedDb()
+	}
+}
+
+test('rejecting while the receipt store is unavailable closes the request without claiming that nothing was simulated', async () => {
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [pendingTransaction] })
+	await withUnavailableIndexedDb(async () => {
+		await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, new Map(), {
+			method: 'popup_confirmDialog', data: { action: 'reject', uniqueRequestIdentifier },
+		})
+	})
+	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
+	const [reply] = await modules.getPendingTerminalReplies()
+	assert.ok(reply && 'error' in reply && reply.error !== undefined)
+	assert.notEqual(reply.error.code, METAMASK_ERROR_USER_REJECTED_REQUEST)
+	assert.match(reply.error.message, /could not check whether it was already added/)
+})
+
+test('a wallet result is still delivered while the receipt store is unavailable', async () => {
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [{ ...pendingTransaction, simulationMode: false, approvalStatus: { status: 'WaitingForSigner' } }] })
+	await withUnavailableIndexedDb(async () => {
+		await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, new Map(), {
+			method: 'popup_confirmDialog', data: { action: 'signerIncluded', signerReply: modules.EthereumBytes32.serialize(signedTransaction.hash), uniqueRequestIdentifier },
+		})
+	})
+	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
+	assert.equal((await modules.getPendingTerminalReplies())[0]?.result, signedTransaction.hash)
+})
+
+test('startup closes orphaned requests while the receipt store is unavailable', async () => {
+	browserMock.setLiveWindowIds([])
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [pendingTransaction] })
+	await withUnavailableIndexedDb(async () => {
+		await modules.resolvePendingRequestsForMissingConfirmationWindows(simulator.ethereum, simulator.tokenPriceService, new Map())
+	})
+	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
+	assert.equal((await modules.getPendingTerminalReplies()).length, 1)
 })

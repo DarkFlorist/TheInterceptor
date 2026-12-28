@@ -18,7 +18,7 @@ import type { SendRawTransactionParams, SendTransactionParams } from '../../type
 import { createInterruptedConfirmTransactionSimulation, refreshConfirmTransactionSimulation } from '../confirmTransactionSimulation.js'
 import { buildCurrentSimulationInput, getExecutedCallFormation, getUpdatedSimulationState } from '../simulationUpdating.js'
 import { getHtmlFile, getWebsiteSocketRequestOrigin, sendPopupMessageToOpenWindows } from '../backgroundUtils.js'
-import { getConfirmationReceipt, stackResult, appendPendingTransactionOrMessage, getInterceptorTransactionStack, getPendingTransactionsAndMessages, getPopupVisualisationForDisplay, getRpcConnectionStatus, getTabState, getUserAddressBookEntriesForChainIdMorePreciseFirst, removePendingTransactionOrMessage, updateInterceptorTransactionStack, updatePendingTransactionOrMessageInstance } from '../storageVariables.js'
+import { lookUpConfirmationReceipt, stackResult, appendPendingTransactionOrMessage, getInterceptorTransactionStack, getPendingTransactionsAndMessages, getPopupVisualisationForDisplay, getRpcConnectionStatus, getTabState, getUserAddressBookEntriesForChainIdMorePreciseFirst, removePendingTransactionOrMessage, updateInterceptorTransactionStack, updatePendingTransactionOrMessageInstance } from '../storageVariables.js'
 import { type InterceptedRequest, type UniqueRequestIdentifier, doesUniqueRequestIdentifiersMatch, getUniqueRequestIdentifierString, silenceChromeUnCaughtPromise } from '../../utils/requests.js'
 import { replyToInterceptedRequest } from '../messageSending.js'
 import { attemptDeliveryAfterManifestV2Reconnect } from '../manifestV2Reconnect.js'
@@ -616,9 +616,9 @@ export async function resolvePendingRequestsForMissingConfirmationWindows(ethere
 	const orphanedTransactions: PendingTransactionOrSignableMessage[] = []
 	const terminalReplies = pendingTransactions.length === 0 ? [] : await getPendingTerminalReplies()
 	for (const transaction of pendingTransactions) {
-		const receipt = await getConfirmationReceipt(transaction)
+		const receipt = await lookUpConfirmationReceipt(transaction)
 		const prior = terminalReplies.find((reply) => doesUniqueRequestIdentifiersMatch(reply.uniqueRequestIdentifier, transaction.uniqueRequestIdentifier))
-		const outcome = receipt === undefined ? prior : stackResult(transaction, receipt)
+		const outcome = receipt.status === 'found' ? stackResult(transaction, receipt.result) : prior
 		if (outcome !== undefined) {
 			await reportLocalRecovery(new Error('Recovered a committed request'), { code: 'confirmation_completion_recovered', message: 'Restored a saved result after interrupted confirmation cleanup.' })
 			const queued = await queueTerminalReply(outcome, transaction)

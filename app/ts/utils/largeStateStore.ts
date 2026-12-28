@@ -214,7 +214,10 @@ function parseSerializedValue<T>(codec: funtypes.Codec<T>, value: unknown) {
 	return parsed.success ? parsed.value : undefined
 }
 
-async function getLargeStateValueUnlocked<T>(key: LargeStateStorageKey, codec: funtypes.Codec<T>): Promise<T | undefined> {
+// 'treatAsMissing' is only for state that can be rebuilt: the unsupported data stays stored until the next write replaces it.
+type UnsupportedFormatPolicy = 'reject' | 'treatAsMissing'
+
+async function getLargeStateValueUnlocked<T>(key: LargeStateStorageKey, codec: funtypes.Codec<T>, unsupportedFormatPolicy: UnsupportedFormatPolicy): Promise<T | undefined> {
 	const legacyLocalValue = await getLegacyLocalLookup(key)
 	if (legacyLocalValue.kind === 'found') {
 		const parsedLegacyValue = parseSerializedValue(codec, legacyLocalValue.value)
@@ -223,6 +226,7 @@ async function getLargeStateValueUnlocked<T>(key: LargeStateStorageKey, codec: f
 			if (wasMigrated) await setLegacyLocalMigrated(key)
 			return parsedLegacyValue
 		}
+		if (unsupportedFormatPolicy === 'treatAsMissing') return undefined
 		throw new Error(`Unsupported local ${ key } format. Stored data was preserved.`)
 	}
 	if (legacyLocalValue.kind === 'deleted') {
@@ -235,6 +239,7 @@ async function getLargeStateValueUnlocked<T>(key: LargeStateStorageKey, codec: f
 		if (indexedDbValue.found) {
 			const parsedIndexedDbValue = parseSerializedValue(codec, indexedDbValue.value)
 			if (parsedIndexedDbValue !== undefined) return parsedIndexedDbValue
+			if (unsupportedFormatPolicy === 'treatAsMissing') return undefined
 			throw new Error(`Unsupported IndexedDB ${ key } format. Stored data was preserved.`)
 		}
 	}
@@ -243,14 +248,14 @@ async function getLargeStateValueUnlocked<T>(key: LargeStateStorageKey, codec: f
 
 /**
  * Reads authoritative state. Resolves undefined for missing data (or an absent IndexedDB API),
- * and rejects unsupported formats and storage errors without deleting the data. A migrated local backup
+ * and rejects unsupported formats (unless the policy treats them as missing) and storage errors without deleting the data. A migrated local backup
  * cannot recover a failed IndexedDB read because it may be stale. Local-authoritative reads remain valid
  * even if their optional migration fails. Callers must propagate rejection through read/modify/write
  * operations; only a successful undefined result permits an empty default. Report failures at the owning
  * request/task boundary and retry the operation after storage recovers; never persist an error default.
  */
-export async function getLargeStateValue<T>(key: LargeStateStorageKey, codec: funtypes.Codec<T>): Promise<T | undefined> {
-	return await largeStateSemaphore.execute(async () => await getLargeStateValueUnlocked(key, codec))
+export async function getLargeStateValue<T>(key: LargeStateStorageKey, codec: funtypes.Codec<T>, unsupportedFormatPolicy: UnsupportedFormatPolicy = 'reject'): Promise<T | undefined> {
+	return await largeStateSemaphore.execute(async () => await getLargeStateValueUnlocked(key, codec, unsupportedFormatPolicy))
 }
 
 export async function setLargeStateValue<T>(key: LargeStateStorageKey, codec: funtypes.Codec<T>, value: T) {

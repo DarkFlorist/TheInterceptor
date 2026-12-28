@@ -1,7 +1,8 @@
 // Initialize browser globals at the extension entry point so reusable modules can load without an extension runtime.
 import 'webextension-polyfill'
 import { refreshAfterSimulationServicesUpdate } from './simulationServiceRefresh.js'
-import { runActiveBridgeRequest, recoverAcknowledgedRequest, recoverDialogWindows } from './dialogRecovery.js'
+import { runWithActiveBridgeRequest } from './activeBridgeRequests.js'
+import { recoverAcknowledgedRequest, recoverDialogWindows } from './dialogRecovery.js'
 import { INTERCEPTOR_BRIDGE_RECOVER, INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE } from '../../shared/ts/bridgeWireProtocol.js'
 import { serializeInpageReply } from '../types/interceptor-messages.js'
 import { createGnosisSafeAppsCompatibilityFeature, initializeGnosisSafeAppsCompatibility } from './gnosisSafeAppsCompatibilityCoordinator.js'
@@ -205,7 +206,7 @@ async function onContentScriptConnected(waitForStartup: () => Promise<{ simulati
 					checkAndThrowRuntimeLastError()
 					return
 				}
-				await runActiveBridgeRequest({ requestId: rawMessage.requestId, requestSocket: socket }, async () => {
+				await runWithActiveBridgeRequest({ requestId: rawMessage.requestId, requestSocket: socket }, async () => {
 					const { simulationServicesOwner } = await getConnectionInitializationPromise()
 					await pendingRequestLimiter.execute(async () => {
 						const request = {

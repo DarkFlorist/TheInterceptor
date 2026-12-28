@@ -2,7 +2,7 @@ import * as assert from 'assert'
 import { afterEach, describe, test } from 'bun:test'
 import { estimateSerializedStateBytes, formatEstimatedBytes, getLargeStateValue, prepareLargeStateWrite, removeLargeStateValue, setLargeStateValue, setLargeStateValues } from '../../app/ts/utils/largeStateStore.js'
 import { CompleteVisualizedSimulation, createPassthroughCompleteVisualizedSimulation, InterceptorTransactionStack } from '../../app/ts/types/visualizer-types.js'
-import { getPopupVisualisationForDisplay, updateInterceptorTransactionStack, updateStoredPopupVisualisation, updateTransactionState } from '../../app/ts/background/storageVariables.js'
+import { getPopupVisualisationForDisplay, setStoredPopupVisualisationState, updateInterceptorTransactionStack, updateStoredPopupVisualisation, updateTransactionState } from '../../app/ts/background/storageVariables.js'
 import { serialize } from '../../app/ts/types/wire-types.js'
 import { GnosisSafeTransactionStacks } from '../../app/ts/types/gnosisSafeTypes.js'
 import { updatePopupVisualisationState } from '../../app/ts/background/popupVisualisationUpdater.js'
@@ -506,6 +506,20 @@ describe('large state store helpers', () => {
 		assert.deepEqual(indexedDbState.get('popupVisualisation'), savedResults)
 		assert.deepEqual(storageState, {})
 	})
+
+	for (const store of ['IndexedDB', 'storage.local']) {
+		test(`rebuilds a popup visualisation stored in an unsupported format in ${ store }`, async () => {
+			const { indexedDbState, storageState } = installLargeStateEnvironment()
+			const unsupported = { format: 'from another release' }
+			if (store === 'IndexedDB') indexedDbState.set('popupVisualisation', unsupported)
+			else storageState.popupVisualisation = unsupported
+
+			assert.equal((await getPopupVisualisationForDisplay()).simulationId, createPassthroughCompleteVisualizedSimulation().simulationId)
+			const rebuilt = createPassthroughCompleteVisualizedSimulation(77, 'done', 2)
+			await setStoredPopupVisualisationState(rebuilt)
+			assert.deepEqual(await getPopupVisualisationForDisplay(), rebuilt)
+		})
+	}
 
 	test('preserves popup results when simulation refresh cannot read the transaction stack', async () => {
 		const error = new Error('transaction stack read failed')

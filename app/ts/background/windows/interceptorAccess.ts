@@ -6,6 +6,7 @@ import type { WebsiteTabConnections } from '../../types/user-interface-types.js'
 import { withSuppressedUnscopedConnectionEventsForSocketAsync } from '../websiteConnectionEvents.js'
 import { getAssociatedAddresses, persistWebsiteAccessChange, updateWebsiteApprovalAccesses, verifyAccess, verifyRequestedAccess } from '../accessManagement.js'
 import { handleInterceptedRequest, refuseAccess } from '../background.js'
+import { markBridgeRequestsActive } from '../activeBridgeRequests.js'
 import { activateAddressSelection } from '../activeSettings.js'
 import { INTERNAL_CHANNEL_NAME, createInternalMessageListener, getHtmlFile, sendPopupMessageToOpenWindows, websiteSocketToString } from '../backgroundUtils.js'
 import { getActiveAddressEntryForChain, getActiveAddresses, getWalletActiveAddressEntryForChain } from '../metadataUtils.js'
@@ -14,7 +15,7 @@ import { getTabState, updatePendingAccessRequests, getPendingAccessRequests, cle
 import { doesUniqueRequestIdentifiersMatch, type InterceptedRequest, type WebsiteSocket } from '../../utils/requests.js'
 import { replyToInterceptedRequest, sendSubscriptionReplyOrCallBackToPort } from '../messageSending.js'
 import type { PopupOrTabId, Website, WebsiteAccessArray } from '../../types/websiteAccessTypes.js'
-import type { PendingAccessRequest } from '../../types/accessRequest.js'
+import type { PendingAccessRequest, PendingAccessRequests } from '../../types/accessRequest.js'
 import { doAddressBookChainIdsMatch, type AddressBookEntries, type AddressBookEntry } from '../../types/addressBookTypes.js'
 import type { SimulationServicesOwner } from '../../simulation/serviceLifecycle.js'
 import type { PublishRpcConnectionStatus } from '../rpcSlowRequestTracking.js'
@@ -68,79 +69,93 @@ async function waitForSignerAccountReply(future: Future<ErrorWithCodeAndOptional
 	}
 }
 
+// Answering a dialog takes its requests out of storage before they are replied to or replayed, so they are marked as active, under the same lock that removes them, until that is done.
+const markAccessRequestsActive = (pendingRequests: PendingAccessRequests) => markBridgeRequestsActive(pendingRequests.flatMap(({ request }) => request === undefined ? [] : [request.uniqueRequestIdentifier]))
+
 const onCloseWindowOrTab = async (simulationServicesOwner: SimulationServicesOwner, popupOrTabs: PopupOrTabId, websiteTabConnections: WebsiteTabConnections) => await pendingInterceptorAccessSemaphore.execute(async () => { // check if user has closed the window on their own, if so, reject signature
 	if (openedDialog === undefined || openedDialog.popupOrTab.id !== popupOrTabs.id || openedDialog.popupOrTab.type !== popupOrTabs.type) return
 	removeWindowTabListeners(openedDialog.onClosePopup, openedDialog.onCloseTab)
 
 	openedDialog = undefined
-	const pendingRequests = await clearPendingAccessRequests()
-	for (const pendingRequest of pendingRequests) {
-		const reply: InterceptorAccessReply = {
-			originalRequestAccessToAddress: pendingRequest.originalRequestAccessToAddress?.address,
-			requestAccessToAddress: pendingRequest.requestAccessToAddress?.address,
-			accessRequestId: pendingRequest.accessRequestId,
-			userReply: 'noResponse' as const
+	const release = markAccessRequestsActive(await getPendingAccessRequests())
+	try {
+		const pendingRequests = await clearPendingAccessRequests()
+		for (const pendingRequest of pendingRequests) {
+			const reply: InterceptorAccessReply = {
+				originalRequestAccessToAddress: pendingRequest.originalRequestAccessToAddress?.address,
+				requestAccessToAddress: pendingRequest.requestAccessToAddress?.address,
+				accessRequestId: pendingRequest.accessRequestId,
+				userReply: 'noResponse' as const
+			}
+			await resolve(
+				simulationServicesOwner,
+				websiteTabConnections,
+				reply,
+				pendingRequest.request,
+				pendingRequest.website,
+				undefined,
+				pendingRequest,
+			)
 		}
-		await resolve(
-			simulationServicesOwner,
-			websiteTabConnections,
-			reply,
-			pendingRequest.request,
-			pendingRequest.website,
-			undefined,
-			pendingRequest,
-		)
+	} finally {
+		release()
 	}
 })
 
 export async function resolveInterceptorAccess(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, reply: InterceptorAccessReply, publishRpcConnectionStatus: PublishRpcConnectionStatus) {
-	const resolution = await pendingInterceptorAccessSemaphore.execute(async () => {
-		const promises = await getPendingAccessRequests()
-		const pendingRequest = promises.find((req) => req.accessRequestId === reply.accessRequestId)
-		if (pendingRequest === undefined) throw new Error('Access request missing!')
-		const replyWithPendingRequestAddresses = {
-			...reply,
-			requestAccessToAddress: reply.requestAccessToAddress ?? pendingRequest.requestAccessToAddress?.address,
-			originalRequestAccessToAddress: reply.originalRequestAccessToAddress ?? pendingRequest.originalRequestAccessToAddress?.address,
-		}
-		return {
-			...await resolve(
+	let releaseActiveRequests: (() => void) | undefined
+	try {
+		const resolution = await pendingInterceptorAccessSemaphore.execute(async () => {
+			const promises = await getPendingAccessRequests()
+			releaseActiveRequests = markAccessRequestsActive(promises)
+			const pendingRequest = promises.find((req) => req.accessRequestId === reply.accessRequestId)
+			if (pendingRequest === undefined) throw new Error('Access request missing!')
+			const replyWithPendingRequestAddresses = {
+				...reply,
+				requestAccessToAddress: reply.requestAccessToAddress ?? pendingRequest.requestAccessToAddress?.address,
+				originalRequestAccessToAddress: reply.originalRequestAccessToAddress ?? pendingRequest.originalRequestAccessToAddress?.address,
+			}
+			return {
+				...await resolve(
+					simulationServicesOwner,
+					websiteTabConnections,
+					replyWithPendingRequestAddresses,
+					pendingRequest.request,
+					pendingRequest.website,
+					publishRpcConnectionStatus,
+					pendingRequest,
+				),
+				replayRequestSocket: pendingRequest.request !== undefined && isAccountConnectionMethod(pendingRequest.request.method)
+					? pendingRequest.request.uniqueRequestIdentifier.requestSocket
+					: undefined,
+			}
+		})
+		if (resolution.promptForFollowUpAccesses) {
+			await updateWebsiteApprovalAccesses(
 				simulationServicesOwner,
 				websiteTabConnections,
-				replyWithPendingRequestAddresses,
-				pendingRequest.request,
-				pendingRequest.website,
-				publishRpcConnectionStatus,
-				pendingRequest,
-			),
-			replayRequestSocket: pendingRequest.request !== undefined && isAccountConnectionMethod(pendingRequest.request.method)
-				? pendingRequest.request.uniqueRequestIdentifier.requestSocket
-				: undefined,
+				await requireSettingsWithReadableNetwork(),
+				true,
+			)
 		}
-	})
-	if (resolution.promptForFollowUpAccesses) {
-		await updateWebsiteApprovalAccesses(
-			simulationServicesOwner,
-			websiteTabConnections,
-			await requireSettingsWithReadableNetwork(),
-			true,
-		)
+		const replayPendingRequests = async () => await Promise.all(resolution.pendingRequestsToReplay.map((pendingRequest) => handleInterceptedRequest(
+				undefined,
+				pendingRequest.website.websiteOrigin,
+				pendingRequest.website,
+				simulationServicesOwner,
+				pendingRequest.socket,
+				pendingRequest.request,
+				websiteTabConnections,
+				publishRpcConnectionStatus,
+			)))
+		if (resolution.replayRequestSocket === undefined) {
+			await replayPendingRequests()
+			return
+		}
+		await withSuppressedUnscopedConnectionEventsForSocketAsync(resolution.replayRequestSocket, replayPendingRequests)
+	} finally {
+		releaseActiveRequests?.()
 	}
-	const replayPendingRequests = async () => await Promise.all(resolution.pendingRequestsToReplay.map((pendingRequest) => handleInterceptedRequest(
-			undefined,
-			pendingRequest.website.websiteOrigin,
-			pendingRequest.website,
-			simulationServicesOwner,
-			pendingRequest.socket,
-			pendingRequest.request,
-			websiteTabConnections,
-			publishRpcConnectionStatus,
-		)))
-	if (resolution.replayRequestSocket === undefined) {
-		await replayPendingRequests()
-		return
-	}
-	await withSuppressedUnscopedConnectionEventsForSocketAsync(resolution.replayRequestSocket, replayPendingRequests)
 }
 
 export async function getAddressMetadataForAccess(websiteAccess: WebsiteAccessArray, chainId: bigint): Promise<AddressBookEntries> {

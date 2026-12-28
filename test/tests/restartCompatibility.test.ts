@@ -12,7 +12,8 @@ import { getPendingTerminalReplies } from '../../app/ts/background/pendingTermin
 import { enableDeliveryReceipts } from '../../app/ts/background/messageSending.js'
 import { attemptQueuedTerminalReplyDelivery, flushPendingTerminalRepliesForSocket, queueTerminalReplyAndAttemptDelivery } from '../../app/ts/background/terminalReplyDelivery.js'
 import { websiteSocketToString } from '../../app/ts/background/backgroundUtils.js'
-import { runActiveBridgeRequest, recoverAcknowledgedRequest } from '../../app/ts/background/dialogRecovery.js'
+import { recoverAcknowledgedRequest } from '../../app/ts/background/dialogRecovery.js'
+import { runWithActiveBridgeRequest } from '../../app/ts/background/activeBridgeRequests.js'
 import { withSilencedConsole } from './consoleSilence.js'
 
 const installBrowserMock = createPerTestBrowserMockInstaller()
@@ -68,7 +69,7 @@ test('same-worker recovery waits for an active handler but reports a lost reply 
 	installBrowserMock()
 	const page = createMockPort()
 	const probe = async () => await recoverAcknowledgedRequest(connections(page.port), uniqueRequestIdentifier, 'eth_blockNumber')
-	await runActiveBridgeRequest(uniqueRequestIdentifier, probe)
+	await runWithActiveBridgeRequest(uniqueRequestIdentifier, probe)
 	assert.equal(page.postedMessages.length, 0)
 	await withSilencedConsole(probe)
 	assert.equal(page.postedMessages.length, 1)
@@ -111,4 +112,35 @@ test('a reconnect flush winning the MV2 delivery race owns the initial syncing n
 	const delivered = await attemptQueuedTerminalReplyDelivery(disconnected, { type: 'result', method: 'eth_subscribe', result: subscription.subscriptionId, uniqueRequestIdentifier })
 	if (delivered === true) subscription.sendInitialMessages(disconnected)
 	assert.deepEqual(page.postedMessages.map((item) => readProperty(item, 'method')), ['eth_subscribe', 'syncing'])
+})
+
+test('an unresponsive page costs one receipt timeout and does not hold back replies to other pages', async () => {
+	installBrowserMock()
+	const silent = createMockPort()
+	const healthy = createMockPort()
+	enableDeliveryReceipts(silent.port)
+	const healthySocket = { tabId: 8, connectionName: 3n }
+	const live = connections(silent.port)
+	live.set(healthySocket.tabId, { connections: {
+		[websiteSocketToString(healthySocket)]: { port: healthy.port, socket: healthySocket, websiteOrigin: 'healthy', approved: true, wantsToConnect: false },
+	} })
+	const reply = (requestId: number, requestSocket: typeof socket) => ({ type: 'result' as const, method: 'eth_getFilterChanges' as const, result: [], uniqueRequestIdentifier: { requestId, requestSocket } })
+	for (const requestId of [1, 2, 3]) await queueTerminalReplyAndAttemptDelivery(new Map(), reply(requestId, socket))
+	const receiptTimers = installManualTimers({ onlyDelayMs: 2000 })
+	try {
+		const flush = flushPendingTerminalRepliesForSocket(live, socket)
+		await waitFor(() => silent.postedMessages.length === 3)
+		assert.equal(receiptTimers.pendingCount(), 3)
+
+		assert.equal(await queueTerminalReplyAndAttemptDelivery(live, reply(4, healthySocket)), true)
+		assert.equal(healthy.postedMessages.length, 1)
+		assert.equal(receiptTimers.pendingCount(), 3, 'the other page must be answered before any receipt times out')
+
+		receiptTimers.runPending()
+		await assert.rejects(flush, /receipt timed out/)
+		assert.equal(receiptTimers.pendingCount(), 0)
+		assert.deepEqual((await getPendingTerminalReplies()).map((pending) => pending.uniqueRequestIdentifier.requestId), [1, 2, 3])
+	} finally {
+		receiptTimers.restore()
+	}
 })

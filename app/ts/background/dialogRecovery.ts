@@ -1,7 +1,8 @@
 import type { WebsiteTabConnections } from '../types/user-interface-types.js'
 import type { PopupOrTabId } from '../types/websiteAccessTypes.js'
 import { getPopupOrTabById } from '../utils/popupOrTab.js'
-import { getUniqueRequestIdentifierString, doesUniqueRequestIdentifiersMatch, type UniqueRequestIdentifier } from '../utils/requests.js'
+import { doesUniqueRequestIdentifiersMatch, type UniqueRequestIdentifier } from '../utils/requests.js'
+import { isBridgeRequestActive } from './activeBridgeRequests.js'
 import { reportLocalRecovery } from '../utils/errors.js'
 import { replyToInterceptedRequest } from './messageSending.js'
 import { getPendingTerminalReplies } from './pendingTerminalReplies.js'
@@ -14,27 +15,17 @@ const interrupted = (uniqueRequestIdentifier: UniqueRequestIdentifier, method: s
 	error: { code: -32603, message: 'Extension interrupted before the request finished. Check the current state before retrying.' },
 })
 
-const activeBridgeRequests = new Set<string>()
-
-export async function runActiveBridgeRequest(id: UniqueRequestIdentifier, handle: () => Promise<void>) {
-	const key = getUniqueRequestIdentifierString(id)
-	activeBridgeRequests.add(key)
-	try {
-		await handle()
-	} finally {
-		activeBridgeRequests.delete(key)
-	}
-}
-
 // Acknowledgement only confirms transport. Never resend an external operation whose outcome was lost. Pending dialogs and the outbox still own their replies.
 export async function recoverAcknowledgedRequest(connections: WebsiteTabConnections, id: UniqueRequestIdentifier, method: string) {
-	if (activeBridgeRequests.has(getUniqueRequestIdentifierString(id))) return
+	if (isBridgeRequestActive(id)) return
 	const matches = (other: UniqueRequestIdentifier | undefined) => other !== undefined && doesUniqueRequestIdentifiersMatch(id, other)
 	if ((await getPendingTransactionsAndMessages()).some((item) => matches(item.uniqueRequestIdentifier))) return
 	if ((await getPendingAccessRequests()).some((item) => matches(item.request?.uniqueRequestIdentifier))) return
 	if (matches((await getChainChangeConfirmationPromise())?.request.uniqueRequestIdentifier)) return
 	if (matches((await getFetchSimulationStackRequestPromise())?.uniqueRequestIdentifier)) return
 	if ((await getPendingTerminalReplies()).some((reply) => matches(reply.uniqueRequestIdentifier))) return
+	// Answering a dialog may have moved the request from storage into an active handler during the reads above.
+	if (isBridgeRequestActive(id)) return
 	const reply = interrupted(id, method)
 	// The listener retains the probe until it sees a terminal result. Never replace a concurrently committed outbox entry with this fallback.
 	replyToInterceptedRequest(connections, reply)

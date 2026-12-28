@@ -1,6 +1,6 @@
 import { commitSubscriptionReply } from './pendingTerminalReplies.js'
 import { isSamePendingRequestInstance } from '../utils/pendingRequestIdentity.js'
-import { DEFAULT_TAB_CONNECTION } from '../utils/constants.js'
+import { DEFAULT_TAB_CONNECTION, METAMASK_ERROR_BLANKET_ERROR } from '../utils/constants.js'
 import { Semaphore } from '../utils/semaphore.js'
 import type { PendingChainChangeConfirmationPromise, PendingFetchSimulationStackRequestPromise, RpcConnectionStatus, StoredWatchAssetRequest, TabState } from '../types/user-interface-types.js'
 import { quarantineQueueEntries, type PartialIdsOfOpenedTabs, browserStorageLocalGet, browserStorageLocalGet2Result, browserStorageLocalRemove, browserStorageLocalSet, browserStorageLocalSet2, getTabStateFromStorage, parseTabStateItems, removeTabStateFromStorage, setTabStateToStorage } from '../utils/storageUtils.js'
@@ -11,6 +11,7 @@ import { type UniqueRequestIdentifier, doesUniqueRequestIdentifiersMatch, getUni
 import { AddressBookEntry, doAddressBookChainIdsMatch, LegacyErc20TokenEntry, type AddressBookEntries, type ChainIdWithUniversal } from '../types/addressBookTypes.js'
 import type { SignerName } from '../types/signerTypes.js'
 import * as funtypes from 'funtypes'
+import { reportLocalRecovery } from '../utils/errors.js'
 import { EthereumBytes32 } from '../types/wire-types.js'
 import type { InterceptedRequestForward } from '../types/interceptor-messages.js'
 import { type PendingRequestInstance, type PendingAccessRequests, PendingTransactionOrSignableMessage } from '../types/accessRequest.js'
@@ -101,7 +102,7 @@ export async function updatePendingTransactionOrMessageInstance(instance: Pendin
 	return instanceIsPending
 }
 
-// The caller holds the terminal queue lock. Recheck ownership under the pending lock and publish both arrays in one browser storage commit.
+// The caller holds the pending reply lock. Recheck ownership under the pending lock and publish both arrays in one browser storage commit.
 export async function finishPendingConfirmation(instance: PendingRequestInstance, replies: readonly InterceptedRequestForward[], proposed: InterceptedRequestForward) {
 	return await pendingTransactionsSemaphore.execute(async () => {
 		const pending = await readPendingTransactionsAndMessagesWithRecovery()
@@ -109,8 +110,7 @@ export async function finishPendingConfirmation(instance: PendingRequestInstance
 		if (current === undefined) return undefined
 		const remaining = pending.filter((request) => !isSamePendingRequestInstance(request, instance))
 		const existing = replies.find((reply) => doesUniqueRequestIdentifiersMatch(reply.uniqueRequestIdentifier, instance.uniqueRequestIdentifier))
-		const receipt = await getConfirmationReceipt(current)
-		const outcome = receipt === undefined ? existing ?? proposed : stackResult(current, receipt)
+		const outcome = getConfirmationOutcome(current, await lookUpConfirmationReceipt(current), existing, proposed)
 		const others = replies.filter((reply) => reply !== existing)
 		await browserStorageLocalSet2({ pendingTransactionsAndMessages: remaining }, [...others, outcome])
 		return outcome
@@ -175,13 +175,14 @@ const popupRefreshGenerationRepository = createStoredValueRepository({
 export const getPopupRefreshGeneration = popupRefreshGenerationRepository.get
 export const setPopupRefreshGeneration = popupRefreshGenerationRepository.set
 
-// Large-state getters share getLargeStateValue's failure contract: defaults apply only to absent values. Invalid stored data is preserved and rejects the read. Rejections abort updates and reach the owning request/task boundary (e.g. catchAllErrorsAndCall in background-startup.ts), which reports the error; recovery is a later retry, never an empty-state write.
+// Large-state getters share getLargeStateValue's failure contract: defaults apply only to absent values. Invalid stored data is preserved and rejects the read, except for the rebuildable popup visualisation. Rejections abort updates and reach the owning request/task boundary (e.g. catchAllErrorsAndCall in background-startup.ts), which reports the error; recovery is a later retry, never an empty-state write.
 const simulationResultsSemaphore = new Semaphore(1)
 // Advanced by every committed write in updateStoredPopupVisualisation, the only writer of the popup visualisation, even when the written state equals the old one. Kept in memory because readers compare it within one background lifetime, and a restart discards both the counter and every in-flight reader.
 let popupVisualisationRevision = 0
 
 export async function getStoredPopupVisualisationState(): Promise<StoredCompleteVisualizedSimulation> {
-	const stored = await getLargeStateValue('popupVisualisation', StoredCompleteVisualizedSimulationCodec)
+	// The visualisation is derived from the transaction stack, so an unsupported format is replaced by the next refresh instead of blocking every update.
+	const stored = await getLargeStateValue('popupVisualisation', StoredCompleteVisualizedSimulationCodec, 'treatAsMissing')
 	return { ...(stored ?? createPassthroughCompleteVisualizedSimulation()), recordedVisualisationLookups: stored?.recordedVisualisationLookups }
 }
 
@@ -431,8 +432,30 @@ export function stackResult(request: PendingTransactionOrSignableMessage, result
 		: { ...original, ...common, result }
 }
 
-export async function getConfirmationReceipt(instance: PendingRequestInstance) {
-	return (await readReceipts())[receiptKey(instance)]
+type ConfirmationReceiptLookup = { readonly status: 'missing' | 'unreadable' } | { readonly status: 'found', readonly result: string }
+
+// Receipts live in the large state store, whose outage must not keep a request from being closed. Only the lookup is guarded, so every caught error means that the receipt could not be read.
+export async function lookUpConfirmationReceipt(instance: PendingRequestInstance): Promise<ConfirmationReceiptLookup> {
+	try {
+		const result = (await readReceipts())[receiptKey(instance)]
+		return result === undefined ? { status: 'missing' } : { status: 'found', result }
+	} catch (error) {
+		await reportLocalRecovery(error, { code: 'confirmation_receipt_unreadable', message: 'Could not check whether a pending request was already added to the simulation.' })
+		return { status: 'unreadable' }
+	}
+}
+
+// A committed receipt wins over any later decision. Without a readable receipt a success still stands, but an error must not claim that nothing was added to the simulation.
+function getConfirmationOutcome(request: PendingTransactionOrSignableMessage, receipt: ConfirmationReceiptLookup, existing: InterceptedRequestForward | undefined, proposed: InterceptedRequestForward): InterceptedRequestForward {
+	if (receipt.status === 'found') return stackResult(request, receipt.result)
+	if (existing !== undefined) return existing
+	if (receipt.status === 'missing' || !('error' in proposed) || proposed.error === undefined) return proposed
+	return {
+		...request.originalRequestParameters,
+		type: 'result',
+		uniqueRequestIdentifier: request.uniqueRequestIdentifier,
+		error: { code: METAMASK_ERROR_BLANKET_ERROR, message: 'Request closed, but The Interceptor could not check whether it was already added to the simulation. Check the simulation before retrying.' },
+	}
 }
 
 async function commitStackChange(writes: readonly ReturnType<typeof prepareLargeStateWrite>[], completion?: StackCompletion) {
