@@ -9,7 +9,7 @@ import { deliverDurableReply } from './messageSending.js'
 import { attemptDeliveryAfterManifestV2Reconnect } from './manifestV2Reconnect.js'
 import type { PendingRequestInstance } from '../types/accessRequest.js'
 import { finishPendingConfirmation, getEthereumSubscriptionsAndFilters } from './storageVariables.js'
-import { withPendingTerminalReplies, appendPendingTerminalReply, getPendingTerminalReplies, removePendingTerminalReply } from './pendingTerminalReplies.js'
+import { appendPendingTerminalReply, getPendingTerminalReplies, removePendingTerminalReply } from './pendingTerminalReplies.js'
 import { createBackoffRetryScheduler } from '../utils/retryScheduler.js'
 
 const terminalReplyProductions = new Map<string, Promise<boolean | undefined>>()
@@ -42,7 +42,7 @@ export async function queueTerminalReply(message: InterceptedRequestForward, ins
 			await appendPendingTerminalReply(message)
 			return message
 		}
-		const queued = await withPendingTerminalReplies(async (replies) => await finishPendingConfirmation(instance, replies, message))
+		const queued = await finishPendingConfirmation(instance, message)
 		if (queued === undefined) terminalReplyReservations.delete(identifier)
 		return queued
 	} catch (error) {

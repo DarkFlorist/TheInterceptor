@@ -18,7 +18,6 @@ import { getActiveAddress } from './backgroundUtils.js'
 import { assertNever, hasOwnKey } from '../utils/typescript.js'
 import { JsonRpcResponseError, reportUnexpectedError, isFailedToFetchError } from '../utils/errors.js'
 import { InterceptedRequest, type WebsiteSocket } from '../utils/requests.js'
-import { runWithActiveBridgeRequest } from './activeBridgeRequests.js'
 import { attemptQueuedTerminalReplyDelivery } from './terminalReplyDelivery.js'
 import { replyToInterceptedRequest } from './messageSending.js'
 import { EthereumJsonRpcRequest, type EthGetStorageAtParams, findEthereumJsonRpcRequestCodec, type SendRawTransactionParams, type SendTransactionParams, type WalletAddEthereumChain, WalletRevokePermissions } from '../types/JsonRpc-types.js'
@@ -410,7 +409,7 @@ function replyWithUnavailableRpcConfiguration(websiteTabConnections: WebsiteTabC
 
 export const handleInterceptedRequest = async (port: browser.runtime.Port | undefined, websiteOrigin: string, websitePromise: Promise<Website> | Website, simulationServicesOwner: SimulationServicesOwner, socket: WebsiteSocket, request: InterceptedRequest, websiteTabConnections: WebsiteTabConnections, publishRpcConnectionStatus: PublishRpcConnectionStatus): Promise<unknown> => {
 	try {
-		return await runWithActiveBridgeRequest(request.uniqueRequestIdentifier, async () => await handleInterceptedRequestWithSettings(port, websiteOrigin, websitePromise, simulationServicesOwner, socket, request, websiteTabConnections, publishRpcConnectionStatus))
+		return await handleInterceptedRequestWithSettings(port, websiteOrigin, websitePromise, simulationServicesOwner, socket, request, websiteTabConnections, publishRpcConnectionStatus)
 	} catch (error: unknown) {
 		if (isRpcConfigurationUnavailableError(error)) return replyWithUnavailableRpcConfiguration(websiteTabConnections, request, error.message)
 		const refusal = getConnectionGrantRefusalReply(error)

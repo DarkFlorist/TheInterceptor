@@ -230,10 +230,19 @@ export async function quarantineQueueEntries(queue: { pendingTransactionsAndMess
 	}
 }
 
-export async function browserStorageLocalSet2(items: LocalStorageItems2, replies?: readonly InterceptedRequestForward[]) {
-	const serialized = serialize(LocalStorageItems2, items)
-	if (replies === undefined) return await writeLocalStorage(serialized)
-	await writeLocalStorage({ ...serialized, pendingTerminalReplies: serialize(funtypes.ReadonlyArray(InterceptedRequestForward), replies) })
+export async function browserStorageLocalSet2(items: LocalStorageItems2) {
+	return await writeLocalStorage(serialize(LocalStorageItems2, items))
+}
+
+export type TerminalReplyCompanionState =
+	| Required<Pick<LocalStorageItems2, 'pendingTransactionsAndMessages'>>
+	| Required<Pick<LocalStorageItems, 'ethereumSubscriptionsAndFilters'>>
+
+export async function browserStorageLocalSetWithTerminalReplies(companionState: TerminalReplyCompanionState, pendingTerminalReplies: readonly InterceptedRequestForward[]) {
+	const serializedState = 'pendingTransactionsAndMessages' in companionState
+		? serialize<LocalStorageItems2, typeof LocalStorageItems2>(LocalStorageItems2, companionState)
+		: serialize<LocalStorageItems, typeof LocalStorageItems>(LocalStorageItems, companionState)
+	await writeLocalStorage({ ...serializedState, ...serialize<LocalStorageItems, typeof LocalStorageItems>(LocalStorageItems, { pendingTerminalReplies }) })
 }
 
 export async function browserStorageLocalGet(keys: LocalStorageKey | LocalStorageKey[]): Promise<LocalStorageItems> {

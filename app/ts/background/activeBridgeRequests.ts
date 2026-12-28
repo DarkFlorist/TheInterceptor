@@ -1,6 +1,10 @@
 import { getUniqueRequestIdentifierString, type UniqueRequestIdentifier } from '../utils/requests.js'
 
-// Handling can nest for the same request, for example when the access resolution replays it, so each request counts its running handlers.
+// A request this worker still has to answer is owned either by storage (a pending dialog or a queued reply) or by a running handler listed here. It enters memory in only two ways, and each marks it once:
+// - The port listener receives it from the page and keeps it marked until its handler returns.
+// - Answering a dialog takes it out of storage. The dialog keeps it marked until it is replied to, replayed or saved as a queued reply.
+// Code that runs inside a handler therefore needs no marking of its own.
+// Both can overlap, for example while the original handler still waits for its dialog, so each request counts its marks.
 const activeHandlerCounts = new Map<string, number>()
 
 export const isBridgeRequestActive = (id: UniqueRequestIdentifier) => activeHandlerCounts.has(getUniqueRequestIdentifierString(id))

@@ -119,7 +119,7 @@ describe('resolving an access request while another request stays queued', () =>
 		assert.equal(browserMock.removedWindowIds.length, closedDialogsBeforeAnswering + 1)
 	})
 
-	test('a page reconnecting while its approved request is replayed is not told that the request was interrupted', async () => {
+	for (const userReply of ['Approved', 'Rejected'] as const) test(`a page reconnecting while its ${ userReply } request is answered is not told that the request was interrupted`, async () => {
 		const { answerAccessRequest, requestingPort, sendFromWebsite, websiteTabConnections } = await setupTwoWebsites()
 		const { recoverAcknowledgedRequest } = await import('../../app/ts/background/dialogRecovery.js')
 		const { getPendingAccessRequests } = await import('../../app/ts/background/storageVariables.js')
@@ -144,12 +144,13 @@ describe('resolving an access request while another request stays queued', () =>
 			return await readStorage.call(browser.storage.local, keys)
 		})
 		try {
-			await answerAccessRequest(REQUESTING_WEBSITE, 'Approved')
+			await answerAccessRequest(REQUESTING_WEBSITE, userReply)
 		} finally {
 			restoreGet()
 		}
 		assert.ok(probes > 0)
-		assert.deepEqual(getWebsiteReplies(requestingPort.messages, REQUESTING_REQUEST_ID), [{ result: [addressString(ACTIVE_ACCOUNT)] }])
+		const expectedReply = userReply === 'Approved' ? { result: [addressString(ACTIVE_ACCOUNT)] } : { errorCode: METAMASK_ERROR_NOT_AUTHORIZED }
+		assert.deepEqual(getWebsiteReplies(requestingPort.messages, REQUESTING_REQUEST_ID), [expectedReply])
 	})
 
 	const expectedRejectionReplies = [

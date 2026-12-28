@@ -1,4 +1,4 @@
-import { commitSubscriptionReply } from './pendingTerminalReplies.js'
+import { commitWithTerminalReply } from './pendingTerminalReplies.js'
 import { isSamePendingRequestInstance } from '../utils/pendingRequestIdentity.js'
 import { DEFAULT_TAB_CONNECTION, METAMASK_ERROR_BLANKET_ERROR } from '../utils/constants.js'
 import { Semaphore } from '../utils/semaphore.js'
@@ -102,19 +102,16 @@ export async function updatePendingTransactionOrMessageInstance(instance: Pendin
 	return instanceIsPending
 }
 
-// The caller holds the pending reply lock. Recheck ownership under the pending lock and publish both arrays in one browser storage commit.
-export async function finishPendingConfirmation(instance: PendingRequestInstance, replies: readonly InterceptedRequestForward[], proposed: InterceptedRequestForward) {
-	return await pendingTransactionsSemaphore.execute(async () => {
+// Rechecks ownership under the pending lock, then removes the request and saves its reply in one browser storage commit.
+export async function finishPendingConfirmation(instance: PendingRequestInstance, proposed: InterceptedRequestForward) {
+	return await commitWithTerminalReply(instance.uniqueRequestIdentifier, async (existingReply, commit) => await pendingTransactionsSemaphore.execute(async () => {
 		const pending = await readPendingTransactionsAndMessagesWithRecovery()
 		const current = pending.find((request) => isSamePendingRequestInstance(request, instance))
 		if (current === undefined) return undefined
-		const remaining = pending.filter((request) => !isSamePendingRequestInstance(request, instance))
-		const existing = replies.find((reply) => doesUniqueRequestIdentifiersMatch(reply.uniqueRequestIdentifier, instance.uniqueRequestIdentifier))
-		const outcome = getConfirmationOutcome(current, await lookUpConfirmationReceipt(current), existing, proposed)
-		const others = replies.filter((reply) => reply !== existing)
-		await browserStorageLocalSet2({ pendingTransactionsAndMessages: remaining }, [...others, outcome])
+		const outcome = getConfirmationOutcome(current, await lookUpConfirmationReceipt(current), existingReply, proposed)
+		await commit(outcome, { pendingTransactionsAndMessages: pending.filter((request) => !isSamePendingRequestInstance(request, instance)) })
 		return outcome
-	})
+	}))
 }
 
 export async function appendPendingTransactionOrMessage(pendingTransactionOrMessage: PendingTransactionOrSignableMessage) {
@@ -283,7 +280,7 @@ export async function updateEthereumSubscriptionsAndFilters(updateFunc: (prevSta
 		const current = updateFunc(previous)
 		// If a worker stops after consuming a log range or allocating an id, the website's original request must still be answerable on reconnect.
 		if (reply === undefined) await browserStorageLocalSet({ ethereumSubscriptionsAndFilters: current })
-		else await commitSubscriptionReply(current, reply)
+		else await commitWithTerminalReply(reply.uniqueRequestIdentifier, async (_existingReply, commit) => await commit(reply, { ethereumSubscriptionsAndFilters: current }))
 		return { oldSubscriptions: previous, newSubscriptions: current }
 	})
 }

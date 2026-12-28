@@ -1,5 +1,7 @@
 import { createEthereumWithGetBlockCounter } from './backgroundEthAccountsTestHarness.js'
 import * as assert from 'assert'
+import { createMockPort } from '../harness/browserMock.js'
+import { readProperty } from '../harness/assertions.js'
 import { describe, test } from 'bun:test'
 import type { Settings } from '../../app/ts/types/interceptor-messages.js'
 import type { WebsiteTabConnections } from '../../app/ts/types/user-interface-types.js'
@@ -252,6 +254,53 @@ describe('interceptor access close handling', () => {
 		assert.equal(pendingRequests.length, 1)
 		assert.equal(pendingRequests[0]?.request?.method, 'eth_accounts')
 		await browserMock.closeAccessDialog()
+	})
+
+	test('a page reconnecting while its closed access dialog is cleaned up is not told that the request was interrupted', async () => {
+		const browserMock = installBrowserMock()
+		const { requestAccessFromUser, websiteSocketToString } = await loadModules()
+		const website = { websiteOrigin: 'https://example.test', icon: undefined, title: undefined }
+		const socket: WebsiteSocket = { tabId: 1, connectionName: 0n }
+		const page = createMockPort()
+		const websiteTabConnections: WebsiteTabConnections = new Map([[socket.tabId, { connections: {
+			[websiteSocketToString(socket)]: { port: page.port, socket, websiteOrigin: website.websiteOrigin, approved: false, wantsToConnect: true },
+		} }]])
+		const settings: Settings = {
+			activeSimulationAddress: undefined,
+			activeSigningAddress: undefined,
+			openedPage: { page: 'Home' },
+			useSignersAddressAsActiveAddress: false,
+			websiteAccess: [],
+			simulationMode: true,
+			activeRpcNetwork: {
+				name: 'Test RPC',
+				chainId: 1n,
+				httpsRpc: 'https://example.invalid',
+				currencyName: 'Ether',
+				currencyTicker: 'ETH',
+				primary: true,
+				minimized: true,
+			},
+		}
+		const { simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
+
+		const request: InterceptedRequest = {
+			interceptorRequest: true,
+			usingInterceptorWithoutSigner: false,
+			uniqueRequestIdentifier: { requestId: 1, requestSocket: socket },
+			method: 'eth_requestAccounts',
+		}
+		await requestAccessFromUser(simulationServicesOwner, websiteTabConnections, socket, website, request, undefined, settings, undefined, async () => undefined)
+		const { recoverAcknowledgedRequest } = await import('../../app/ts/background/dialogRecovery.js')
+		let recovery: Promise<void> | undefined
+		browserMock.onPendingAccessClear(() => { recovery = recoverAcknowledgedRequest(websiteTabConnections, request.uniqueRequestIdentifier, request.method) })
+
+		await browserMock.closeAccessDialog()
+		if (recovery === undefined) throw new Error('The page did not reconnect')
+		await recovery
+
+		const errorCodes = page.postedMessages.flatMap((message) => readProperty(message, 'requestId') === 1 ? [readProperty(readProperty(message, 'error'), 'code')] : [])
+		assert.deepEqual(errorCodes, [4100])
 	})
 
 	test('serializes dialog close cleanup with popup resolution', async () => {

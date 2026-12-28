@@ -1,9 +1,8 @@
-import type { EthereumSubscriptionsAndFilters } from '../types/visualizer-types.js'
 import { InterceptedRequestForward } from '../types/interceptor-messages.js'
 import { reportLocalRecovery } from '../utils/errors.js'
 import { doesTabExist, doesUniqueRequestIdentifiersMatch, type UniqueRequestIdentifier } from '../utils/requests.js'
 import { Semaphore } from '../utils/semaphore.js'
-import { quarantineQueueEntries, browserStorageLocalSafeParseGet, browserStorageLocalSet } from '../utils/storageUtils.js'
+import { type TerminalReplyCompanionState, quarantineQueueEntries, browserStorageLocalSafeParseGet, browserStorageLocalSet, browserStorageLocalSetWithTerminalReplies } from '../utils/storageUtils.js'
 
 const pendingTerminalRepliesSemaphore = new Semaphore(1)
 
@@ -40,14 +39,14 @@ async function updatePendingTerminalReplies(update: (pendingReplies: readonly In
 	})
 }
 
-export async function withPendingTerminalReplies<T>(commit: (replies: readonly InterceptedRequestForward[]) => Promise<T>) {
-	return await pendingTerminalRepliesSemaphore.execute(async () => await commit(await readPendingTerminalReplies()))
-}
-
-export async function commitSubscriptionReply(ethereumSubscriptionsAndFilters: EthereumSubscriptionsAndFilters, reply: InterceptedRequestForward) {
-	await withPendingTerminalReplies(async (replies) => {
-		const otherReplies = replies.filter((item) => !doesUniqueRequestIdentifiersMatch(item.uniqueRequestIdentifier, reply.uniqueRequestIdentifier))
-		await browserStorageLocalSet({ ethereumSubscriptionsAndFilters, pendingTerminalReplies: [...otherReplies, reply] })
+// The only way to save a terminal reply together with the state it concludes, in one storage write. It owns the outbox lock, so callers have no lock to hold beforehand. `prepare` may take the lock of the companion state, which must therefore never be held while calling this function.
+export async function commitWithTerminalReply<T>(id: UniqueRequestIdentifier, prepare: (existingReply: InterceptedRequestForward | undefined, commit: (reply: InterceptedRequestForward, companionState: TerminalReplyCompanionState) => Promise<void>) => Promise<T>) {
+	return await pendingTerminalRepliesSemaphore.execute(async () => {
+		const replies = await readPendingTerminalReplies()
+		const isForRequest = (reply: InterceptedRequestForward) => doesUniqueRequestIdentifiersMatch(reply.uniqueRequestIdentifier, id)
+		return await prepare(replies.find(isForRequest), async (reply, companionState) => {
+			await browserStorageLocalSetWithTerminalReplies(companionState, [...replies.filter((other) => !isForRequest(other)), reply])
+		})
 	})
 }
 
