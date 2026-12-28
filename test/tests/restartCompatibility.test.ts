@@ -76,6 +76,23 @@ test('an acknowledged request without a durable owner gets an explicit interrupt
 	assert.equal(readProperty(readProperty(page.postedMessages[0], 'error'), 'code'), -32603)
 })
 
+test('a reconnect probe does not report an interruption when the flush of the same reconnect delivers the saved reply', async () => {
+	installBrowserMock()
+	const page = createMockPort()
+	const live = connections(page.port, true)
+	await queueTerminalReplyAndAttemptDelivery(new Map(), { type: 'result', method: 'eth_chainId', result: 1n, uniqueRequestIdentifier })
+	const connectionReady = Promise.withResolvers<void>()
+	const probe = recoverAcknowledgedRequest(live, uniqueRequestIdentifier, 'eth_chainId', connectionReady.promise)
+	const flush = flushPendingTerminalRepliesForSocket(live, socket)
+	await waitFor(() => page.postedMessages.length === 1)
+	page.receiveMessage({ type: INTERCEPTOR_BRIDGE_RECEIPT, deliveryId: readProperty(page.postedMessages[0], 'deliveryId') })
+	assert.equal(await flush, 1)
+	assert.deepEqual(await getPendingTerminalReplies(), [])
+	connectionReady.resolve()
+	await probe
+	assert.deepEqual(page.postedMessages.map((message) => readProperty(message, 'error')), [undefined])
+})
+
 // Frozen wire examples from before f817bd770 (instance ids) and 98db50ca7 (reviewed confirmation). Do not regenerate them from the current serializer.
 test('legacy pending ids remain readable, while an old popup cannot accept an unreviewed result', () => {
 	assert.equal(PendingRequestInstanceId.parse(undefined), 'legacy')

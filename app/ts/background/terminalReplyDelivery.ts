@@ -2,7 +2,7 @@ import type { InterceptedRequestForward } from '../types/interceptor-messages.js
 import type { WebsiteTabConnections } from '../types/user-interface-types.js'
 import { surfaceFailures } from '../utils/errors.js'
 import { reportLocalRecovery } from '../utils/errorReports.js'
-import { getUniqueRequestIdentifierString, type UniqueRequestIdentifier, type WebsiteSocket } from '../utils/requests.js'
+import { doesUniqueRequestIdentifiersMatch, getUniqueRequestIdentifierString, type UniqueRequestIdentifier, type WebsiteSocket } from '../utils/requests.js'
 import { createScopedKeyedSerialExecutor } from '../utils/semaphore.js'
 import { websiteSocketToString } from './backgroundUtils.js'
 import { runTerminalReplyFollowUp } from './terminalReplyFollowUps.js'
@@ -20,6 +20,16 @@ const terminalReplyDeliveryScope = {}
 const runTerminalReplyDeliverySerially = createScopedKeyedSerialExecutor<typeof terminalReplyDeliveryScope, string>()
 const terminalReplyFlushRetries = new Map<string, { port: browser.runtime.Port, scheduler: ReturnType<typeof createBackoffRetryScheduler> }>()
 
+const deliveryWatchers = new Set<(id: UniqueRequestIdentifier) => void>()
+
+// Tells whether a reply to the request was delivered since the watch began. A delivered reply leaves the outbox, so the outbox alone cannot tell an answered request from a lost one.
+export function watchTerminalReplyDelivery(id: UniqueRequestIdentifier) {
+	let delivered = false
+	const watcher = (deliveredId: UniqueRequestIdentifier) => { if (doesUniqueRequestIdentifiersMatch(deliveredId, id)) delivered = true }
+	deliveryWatchers.add(watcher)
+	return { wasDelivered: () => delivered, stop: () => { deliveryWatchers.delete(watcher) } }
+}
+
 async function finishPreviouslyDeliveredTerminalReply(id: UniqueRequestIdentifier, savedGeneration: number | undefined) {
 	const identifier = getUniqueRequestIdentifierString(id)
 	const completedGeneration = completedTerminalReplies.get(identifier)
@@ -33,6 +43,7 @@ async function recordSuccessfulTerminalReplyDelivery(websiteTabConnections: Webs
 	const id = reply.uniqueRequestIdentifier
 	const identifier = getUniqueRequestIdentifierString(id)
 	completedTerminalReplies.set(identifier, generation)
+	for (const watcher of deliveryWatchers) watcher(id)
 	try {
 		await removeDeliveredTerminalReply(id, generation)
 		if (!keepCompletionMarker) completedTerminalReplies.delete(identifier)

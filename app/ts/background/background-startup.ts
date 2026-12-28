@@ -182,8 +182,7 @@ async function onContentScriptConnected(waitForStartup: () => Promise<{ simulati
 				if (typeof payload === 'object' && payload !== null && 'type' in payload && payload.type === INTERCEPTOR_BRIDGE_RECOVER) {
 					newConnection.supportsDeliveryReceipts = true
 					if (!('worker' in payload) || typeof payload.worker !== 'string' || !('requestId' in payload) || typeof payload.requestId !== 'number' || !('method' in payload) || typeof payload.method !== 'string') return
-					await getConnectionInitializationPromise()
-					await recoverAcknowledgedRequest(websiteTabConnections, { requestId: payload.requestId, requestSocket: socket }, payload.method)
+					await recoverAcknowledgedRequest(websiteTabConnections, { requestId: payload.requestId, requestSocket: socket }, payload.method, getConnectionInitializationPromise())
 					return
 				}
 				if (!(

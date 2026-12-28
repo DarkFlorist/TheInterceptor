@@ -9,7 +9,7 @@ import { isBridgeRequestActive } from './activeBridgeRequests.js'
 import { reportLocalRecovery } from '../utils/errorReports.js'
 import { replyToInterceptedRequest } from './messageSending.js'
 import { getPendingTerminalReplies } from './pendingTerminalReplies.js'
-import { attemptQueuedTerminalReplyDelivery, queueTerminalReply } from './terminalReplyDelivery.js'
+import { attemptQueuedTerminalReplyDelivery, queueTerminalReply, watchTerminalReplyDelivery } from './terminalReplyDelivery.js'
 import { clearChainChangeConfirmationPromiseIfOwnedBy, clearFetchSimulationStackRequestPromiseIfOwnedBy, getChainChangeConfirmationPromise, getFetchSimulationStackRequestPromise, getPendingAccessRequests, getPendingTransactionsAndMessages, updatePendingAccessRequests } from './storageVariables.js'
 import { Semaphore } from '../utils/semaphore.js'
 
@@ -50,21 +50,32 @@ const dialogRequestReaders = {
 } satisfies Record<DialogRequestStorageKey, () => Promise<readonly StoredDialogRequest[]>>
 const dialogRequestStorageKeys = Object.keys(dialogRequestReaders).filter((key) => hasOwnKey(dialogRequestReaders, key))
 
-// Acknowledgement only confirms transport. Never resend an external operation whose outcome was lost. Pending dialogs and the outbox still own their replies.
-export async function recoverAcknowledgedRequest(connections: WebsiteTabConnections, id: UniqueRequestIdentifier, method: string) {
-	if (isBridgeRequestActive(id)) return
-	const matches = (other: UniqueRequestIdentifier | undefined) => other !== undefined && doesUniqueRequestIdentifiersMatch(id, other)
-	if ((await getPendingTransactionsAndMessages()).some((item) => matches(item.uniqueRequestIdentifier))) return
-	for (const storageKey of dialogRequestStorageKeys) {
-		if ((await dialogRequestReaders[storageKey]()).some((item) => matches(item.uniqueRequestIdentifier))) return
+// Acknowledgement only confirms transport. Never resend an external operation whose outcome was lost. Pending dialogs and the outbox still own their replies. Call this as soon as the probe arrives: the saved replies are flushed once the connection is ready, and one delivered from then on answers the probe.
+export async function recoverAcknowledgedRequest(connections: WebsiteTabConnections, id: UniqueRequestIdentifier, method: string, connectionReady: Promise<unknown> = Promise.resolve()) {
+	const delivery = watchTerminalReplyDelivery(id)
+	try {
+		await connectionReady
+		if (await isRequestStillOwned(id) || delivery.wasDelivered()) return
+		const reply = interrupted(id, method)
+		// The listener retains the probe until it sees a terminal result. Never replace a concurrently committed outbox entry with this fallback.
+		replyToInterceptedRequest(connections, reply)
+		await reportLocalRecovery(new Error('Unsettled bridge request'), { code: 'bridge_request_interrupted', message: reply.error.message })
+	} finally {
+		delivery.stop()
 	}
-	if ((await getPendingTerminalReplies()).some((reply) => matches(reply.uniqueRequestIdentifier))) return
+}
+
+// Whether a running handler, a pending dialog or the outbox will still answer the request.
+async function isRequestStillOwned(id: UniqueRequestIdentifier) {
+	if (isBridgeRequestActive(id)) return true
+	const matches = (other: UniqueRequestIdentifier | undefined) => other !== undefined && doesUniqueRequestIdentifiersMatch(id, other)
+	if ((await getPendingTransactionsAndMessages()).some((item) => matches(item.uniqueRequestIdentifier))) return true
+	for (const storageKey of dialogRequestStorageKeys) {
+		if ((await dialogRequestReaders[storageKey]()).some((item) => matches(item.uniqueRequestIdentifier))) return true
+	}
+	if ((await getPendingTerminalReplies()).some((reply) => matches(reply.uniqueRequestIdentifier))) return true
 	// Answering a dialog may have moved the request from storage into an active handler during the reads above.
-	if (isBridgeRequestActive(id)) return
-	const reply = interrupted(id, method)
-	// The listener retains the probe until it sees a terminal result. Never replace a concurrently committed outbox entry with this fallback.
-	replyToInterceptedRequest(connections, reply)
-	await reportLocalRecovery(new Error('Unsettled bridge request'), { code: 'bridge_request_interrupted', message: reply.error.message })
+	return isBridgeRequestActive(id)
 }
 
 // Dialogs an earlier worker opened that were still open when recovery looked. This worker has no close handler for them, so closing one runs the recovery again. This does not record ownership: openPopupOrTab registers every dialog this worker opens, and an owned dialog is never recovered here.
