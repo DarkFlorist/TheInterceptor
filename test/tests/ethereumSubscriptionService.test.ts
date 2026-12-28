@@ -255,15 +255,15 @@ describe('EthereumSubscriptionService', () => {
 		const { createNewFilter, getEthFilterChanges } = await loadModules()
 		const ethereum = createEthereum()
 		const socket = { tabId: 1, connectionName: 1n } as const
-		const filterId = await createNewFilter({ method: 'eth_newFilter', params: [{}] }, socket, ethereum, undefined, PASSTHROUGH_STATE)
+		const filterId = await createNewFilter({ method: 'eth_newFilter', params: [{}] }, socket, ethereum, undefined, PASSTHROUGH_STATE, saveChange)
 		const emptyState = await createExecutionSimulationState(ethereum, undefined, [])
 		const newBlockNumber = emptyState.blockNumber + 1n
 		const getBlockNumber = spyOn(ethereum, 'getBlockNumber').mockImplementation(async () => newBlockNumber)
 		const getLogs = spyOn(ethereum, 'getLogs').mockImplementation(async () => [])
 		try {
-			await getEthFilterChanges(socket, filterId, ethereum, undefined, toResolvedExecutionSimulationState(emptyState))
+			await getEthFilterChanges(socket, filterId, ethereum, undefined, toResolvedExecutionSimulationState(emptyState), saveChange)
 			assert.equal(getLogs.mock.calls.length, 0)
-			await getEthFilterChanges(socket, filterId, ethereum, undefined, toResolvedExecutionSimulationState({ ...emptyState, blockNumber: newBlockNumber }))
+			await getEthFilterChanges(socket, filterId, ethereum, undefined, toResolvedExecutionSimulationState({ ...emptyState, blockNumber: newBlockNumber }), saveChange)
 			const [firstLogRead] = getLogs.mock.calls
 			assert.deepEqual([firstLogRead?.[0].fromBlock, firstLogRead?.[0].toBlock], [newBlockNumber, newBlockNumber])
 		} finally {
