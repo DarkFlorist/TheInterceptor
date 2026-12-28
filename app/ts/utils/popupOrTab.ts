@@ -13,7 +13,7 @@ export type PopupOrTab = {
 	id: number
 }
 
-// Dialogs this worker answers itself when they close: it opened them, or took them over from an earlier worker.
+// Dialogs this worker answers itself when they close: it opened them, or took them over from an earlier worker. Entries are kept after the dialog closes, because a recovery can still run before the dialog's own close handler has answered. They cannot come to mean another live dialog: tab and window ids are unique within a browser session, and this set does not outlive one. Only a request left over from an earlier browser session can share an id with a dialog in this set, and the page that waited for it is gone.
 const dialogsOwnedByThisWorker = new Set<string>()
 
 export const getPopupOrTabKey = ({ type, id }: PopupOrTabId) => `${ type }:${ id }`

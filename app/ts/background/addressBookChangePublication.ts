@@ -1,4 +1,4 @@
-import { browserStorageLocalGet, browserStorageLocalSet } from '../utils/storageUtils.js'
+import { getAddressBookRevision, isAddressBookPublicationUnfinished, recordPublishedAddressBookRevision } from './addressBookRevision.js'
 import type { SimulationServicesOwner } from '../simulation/serviceLifecycle.js'
 import type { RpcNetwork } from '../types/rpc.js'
 import { backgroundTaskSupervisor } from './backgroundTasks.js'
@@ -11,21 +11,20 @@ export function createAddressBookChangePublisher(owner: SimulationServicesOwner)
 	return () => scheduleAddressBookChangePublication(owner.getCurrent().ethereum.getRpcEntry())
 }
 
-// Call after persistence. The supervisor owns the notification and replay so the edit reply need not wait for popup listeners.
 export async function resumeAddressBookPublication(rpcNetwork: RpcNetwork) {
-	const { addressBookRevision, publishedAddressBookRevision } = await browserStorageLocalGet(['addressBookRevision', 'publishedAddressBookRevision'])
-	if (addressBookRevision === undefined || addressBookRevision === publishedAddressBookRevision) return
+	if (!await isAddressBookPublicationUnfinished()) return
 	scheduleAddressBookChangePublication(rpcNetwork)
 	await reportLocalRecovery(new Error('Unpublished address book revision'), { code: 'visualisation_metadata_revision_behind', message: 'Resuming an interrupted address book refresh.' })
 }
 
+// Call after persistence. The supervisor owns the notification and replay so the edit reply need not wait for popup listeners.
 export function scheduleAddressBookChangePublication(rpcNetwork: RpcNetwork): void {
 	backgroundTaskSupervisor.start({ source: 'address_book_change_publication' }, async () => {
 		await sendPopupMessageToOpenWindows({ method: 'popup_addressBookEntriesChanged' })
-		const { addressBookRevision } = await browserStorageLocalGet('addressBookRevision')
+		const revision = await getAddressBookRevision()
 		try {
 			await relabelPopupVisualisation(rpcNetwork)
-			if (addressBookRevision !== undefined) await browserStorageLocalSet({ publishedAddressBookRevision: addressBookRevision })
+			await recordPublishedAddressBookRevision(revision)
 		} catch (error) {
 			if (!isExpectedInfrastructureError(error)) throw error
 		} finally {

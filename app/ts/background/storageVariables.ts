@@ -22,6 +22,7 @@ import { createStoredValueRepository, reportCorruptStoredValue } from '../utils/
 import { isValidErc20Decimals } from '../utils/erc20.js'
 import { getAddressBookEntriesForChainIdMorePreciseFirst } from '../utils/addressBook.js'
 import { runSettingsStorageTransaction, type StorageWrite } from './settingsStorageTransaction.js'
+import { newAddressBookRevisionStorageWrite } from './addressBookRevision.js'
 
 const idsOfOpenedTabsRepository = createStoredValueRepository({
 	read: async () => (await browserStorageLocalGet('idsOfOpenedTabs')).idsOfOpenedTabs,
@@ -163,7 +164,7 @@ export async function commitWatchedAsset(id: UniqueRequestIdentifier, add: (entr
 		const remaining = requests.filter((request) => !doesUniqueRequestIdentifiersMatch(request.request.uniqueRequestIdentifier, id))
 		if (remaining.length === requests.length) return { writes: [], result: false }
 		const entries = add(await getUserAddressBookEntries())
-		return { writes: [userAddressBookEntriesStorageWrite(entries), { pendingWatchAssetRequests: refresh(remaining, entries) }], result: true }
+		return { writes: [addressBookEditStorageWrite(entries), { pendingWatchAssetRequests: refresh(remaining, entries) }], result: true }
 	}))
 }
 
@@ -323,28 +324,30 @@ export async function getUserAddressBookEntries(): Promise<AddressBookEntries> {
 export const getUserAddressBookEntriesForChainId = async (chainId: ChainIdWithUniversal) => (await getUserAddressBookEntries()).filter((entry) => entry.chainId === chainId || (entry.chainId === undefined && chainId === 1n) || entry.chainId === 'AllChains')
 export const getUserAddressBookEntriesForChainIdMorePreciseFirst = async (chainId: ChainIdWithUniversal) => getAddressBookEntriesForChainIdMorePreciseFirst(await getUserAddressBookEntries(), chainId)
 
-// For changes that stored results have to be relabelled for. The new revision stays unpublished until that relabel has finished, so a restart in between resumes it.
-export const userAddressBookEntriesStorageWrite = (userAddressBookEntriesV3: AddressBookEntries): StorageWrite => ({ userAddressBookEntriesV3, addressBookRevision: crypto.randomUUID() })
+// A write that changes which entries are stored is one of the following two, so its caller has to say whether stored results need relabelling. Repairs that only bring stored entries into a readable form are not changes in this sense.
+export const addressBookEditStorageWrite = (userAddressBookEntriesV3: AddressBookEntries): StorageWrite => ({ userAddressBookEntriesV3, ...newAddressBookRevisionStorageWrite() })
+
+// Keeps the revision, because no publication follows a cached on-chain lookup: the simulation that looked the address up already carries the name in its own result. A new revision would make the next startup resume a publication that was never interrupted.
+const addressBookLookupCacheStorageWrite = (userAddressBookEntriesV3: AddressBookEntries): StorageWrite => ({ userAddressBookEntriesV3 })
 
 export async function updateUserAddressBookEntries(updateFunc: (prevState: AddressBookEntries) => AddressBookEntries) {
-	await runSettingsStorageTransaction(async () => ({ writes: [userAddressBookEntriesStorageWrite(updateFunc(await getUserAddressBookEntries()))], result: undefined }))
+	await runSettingsStorageTransaction(async () => ({ writes: [addressBookEditStorageWrite(updateFunc(await getUserAddressBookEntries()))], result: undefined }))
 }
 
 // Empty the migration source in the destination commit so a crash before removing the old key cannot replay old labels over subsequent edits.
 export async function commitAddressBookMigration(source: 'v1' | 'v2', updateFunc: (prevState: AddressBookEntries) => AddressBookEntries) {
 	await runSettingsStorageTransaction(async () => {
-		if (source === 'v2') return { writes: [{ ...userAddressBookEntriesStorageWrite(updateFunc(await getUserAddressBookEntries())), userAddressBookEntriesV2: [] }], result: undefined }
+		if (source === 'v2') return { writes: [{ ...addressBookEditStorageWrite(updateFunc(await getUserAddressBookEntries())), userAddressBookEntriesV2: [] }], result: undefined }
 		const entries = (await browserStorageLocalGet('userAddressBookEntriesV2')).userAddressBookEntriesV2 ?? DEFAULT_ACTIVE_ADDRESSES
 		return { writes: [{ userAddressBookEntries: [], userAddressBookEntriesV2: updateFunc(entries) }], result: undefined }
 	})
 }
 
-// Caches an on-chain lookup. It keeps the revision, because no relabel follows it: the simulation that looked the address up already carries the name in its own result. A new revision would never be published, and every startup would resume a refresh that was never interrupted.
 export async function addUserAddressBookEntryIfItDoesNotExist(newEntry: AddressBookEntry) {
 	await runSettingsStorageTransaction(async () => {
 		const entries = await getUserAddressBookEntries()
 		const existingEntry = entries.find((entry) => entry.address === newEntry.address && doAddressBookChainIdsMatch(entry.chainId, newEntry.chainId))
-		return { writes: existingEntry === undefined ? [{ userAddressBookEntriesV3: entries.concat(newEntry) }] : [], result: undefined }
+		return { writes: existingEntry === undefined ? [addressBookLookupCacheStorageWrite(entries.concat(newEntry))] : [], result: undefined }
 	})
 }
 

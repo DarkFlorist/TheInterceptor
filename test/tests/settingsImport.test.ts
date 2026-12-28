@@ -122,6 +122,7 @@ const storageVariablesModulePromise = import('../../app/ts/background/storageVar
 const settingsStorageModulePaths = {
 	settings: 'app/ts/background/settings.ts',
 	storageVariables: 'app/ts/background/storageVariables.ts',
+	addressBookRevision: 'app/ts/background/addressBookRevision.ts',
 	settingsImport: 'app/ts/background/settingsImport.ts',
 	settingsStorageTransaction: 'app/ts/background/settingsStorageTransaction.ts',
 }

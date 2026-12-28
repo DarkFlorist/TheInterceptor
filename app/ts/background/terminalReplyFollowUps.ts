@@ -3,7 +3,7 @@ import type { WebsiteTabConnections } from '../types/user-interface-types.js'
 import { sendInitialSubscriptionMessages } from '../simulation/services/EthereumSubscriptionService.js'
 import { reportUnexpectedError } from '../utils/errors.js'
 
-// Work that may only run once the page has a saved reply, by method. The delivery runs it exactly where it records a reply as delivered, so it does not matter whether the request's own handler or a reconnect delivered the reply.
+// The registry of work that may only run once the page has a saved reply. It is looked up by the method in the saved reply and not passed in by the request's handler, because the handler and its callbacks are gone when a restarted worker delivers the reply. The delivery itself knows no methods.
 async function runFollowUp(websiteTabConnections: WebsiteTabConnections, reply: InterceptedRequestForward) {
 	if (reply.type !== 'result' || !('result' in reply)) return
 	switch (reply.method) {
