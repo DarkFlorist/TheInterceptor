@@ -91,9 +91,12 @@ async function resolveStoredRequest(snapshot: SimulationStackSnapshot, websiteTa
 	const terminal = { ...reply, uniqueRequestIdentifier }
 	await queueTerminalReply(terminal)
 	await clearFetchSimulationStackRequestPromiseIfOwnedBy(uniqueRequestIdentifier)
-	await attemptQueuedTerminalReplyDelivery(websiteTabConnections, uniqueRequestIdentifier)
-	// Do not reset openedDialog here: it never refers to this restarted request's dialog, and a new request may have opened its own dialog while this one closes
-	await closePopupOrTabById(popupOrTabId)
+	try {
+		await attemptQueuedTerminalReplyDelivery(websiteTabConnections, uniqueRequestIdentifier)
+	} finally {
+		// The request is answered and no longer stored, so its dialog has nothing left to confirm even when the delivery fails. Do not reset openedDialog here: it never refers to this restarted request's dialog, and a new request may have opened its own dialog while this one closes
+		await closePopupOrTabById(popupOrTabId)
+	}
 }
 
 function getRejectMessage(uniqueRequestIdentifier: UniqueRequestIdentifier, simulationStackVersion: SimulationStackVersion) {

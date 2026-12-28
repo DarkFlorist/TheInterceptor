@@ -2,7 +2,7 @@ import { isSamePendingRequestInstance } from '../utils/pendingRequestIdentity.js
 import { DEFAULT_TAB_CONNECTION } from '../utils/constants.js'
 import { Semaphore } from '../utils/semaphore.js'
 import type { PendingChainChangeConfirmationPromise, PendingFetchSimulationStackRequestPromise, RpcConnectionStatus, StoredWatchAssetRequest, TabState } from '../types/user-interface-types.js'
-import { quarantineQueueEntries, type PartialIdsOfOpenedTabs, browserStorageLocalGet, browserStorageLocalGet2Result, browserStorageLocalRemove, browserStorageLocalSet, browserStorageLocalSet2, getTabStateFromStorage, parseTabStateItems, removeTabStateFromStorage, setTabStateToStorage } from '../utils/storageUtils.js'
+import { type PartialIdsOfOpenedTabs, browserStorageLocalGet, browserStorageLocalGet2Result, browserStorageLocalRemove, browserStorageLocalSet, browserStorageLocalSet2, browserStorageLocalSetTogether, getTabStateFromStorage, parseTabStateItems, removeTabStateFromStorage, serializeLocalStorageItems2, setTabStateToStorage } from '../utils/storageUtils.js'
 import { type EthereumSubscriptionsAndFilters, InterceptorTransactionStack, type StoredCompleteVisualizedSimulation, StoredCompleteVisualizedSimulationCodec, createPassthroughCompleteVisualizedSimulation, toPopupVisualisation } from '../types/visualizer-types.js'
 import { browserStorageLocalSafeParseGet } from '../utils/storageUtils.js'
 import { DEFAULT_ACTIVE_ADDRESSES } from '../config/defaults.js'
@@ -51,7 +51,8 @@ async function readPendingTransactionsAndMessagesWithRecovery(): Promise<readonl
 		else unsupported.push(item)
 	}
 	console.warn('Quarantined unsupported pending requests', unsupported.length)
-	await quarantineQueueEntries({ pendingTransactionsAndMessages: recovered }, unsupported)
+	// One write, so a restart cannot copy the same unreadable requests again.
+	await browserStorageLocalSetTogether([serializeLocalStorageItems2({ pendingTransactionsAndMessages: recovered }), { serializedItems: { [`unsupportedPendingRequests:${ crypto.randomUUID() }`]: unsupported } }])
 	return recovered
 }
 
@@ -322,6 +323,7 @@ export async function getUserAddressBookEntries(): Promise<AddressBookEntries> {
 export const getUserAddressBookEntriesForChainId = async (chainId: ChainIdWithUniversal) => (await getUserAddressBookEntries()).filter((entry) => entry.chainId === chainId || (entry.chainId === undefined && chainId === 1n) || entry.chainId === 'AllChains')
 export const getUserAddressBookEntriesForChainIdMorePreciseFirst = async (chainId: ChainIdWithUniversal) => getAddressBookEntriesForChainIdMorePreciseFirst(await getUserAddressBookEntries(), chainId)
 
+// For changes that stored results have to be relabelled for. The new revision stays unpublished until that relabel has finished, so a restart in between resumes it.
 export const userAddressBookEntriesStorageWrite = (userAddressBookEntriesV3: AddressBookEntries): StorageWrite => ({ userAddressBookEntriesV3, addressBookRevision: crypto.randomUUID() })
 
 export async function updateUserAddressBookEntries(updateFunc: (prevState: AddressBookEntries) => AddressBookEntries) {
@@ -337,6 +339,7 @@ export async function commitAddressBookMigration(source: 'v1' | 'v2', updateFunc
 	})
 }
 
+// Caches an on-chain lookup. It keeps the revision, because no relabel follows it: the simulation that looked the address up already carries the name in its own result. A new revision would never be published, and every startup would resume a refresh that was never interrupted.
 export async function addUserAddressBookEntryIfItDoesNotExist(newEntry: AddressBookEntry) {
 	await runSettingsStorageTransaction(async () => {
 		const entries = await getUserAddressBookEntries()

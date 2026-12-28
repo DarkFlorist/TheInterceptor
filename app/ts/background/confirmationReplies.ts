@@ -3,7 +3,8 @@ import type { InterceptedRequestForward } from '../types/interceptor-messages.js
 import { EthereumBytes32 } from '../types/wire-types.js'
 import { METAMASK_ERROR_BLANKET_ERROR } from '../utils/constants.js'
 import { reportLocalRecovery } from '../utils/errors.js'
-import { commitWithTerminalReply } from './pendingTerminalReplies.js'
+import { serializeLocalStorageItems2 } from '../utils/storageUtils.js'
+import { saveTerminalReplyWithState } from './pendingTerminalReplies.js'
 import { finishPendingRequestInstance, getConfirmationReceipt } from './storageVariables.js'
 
 type ConfirmationReceiptLookup = { readonly status: 'missing' | 'unreadable' } | { readonly status: 'found', readonly result: string }
@@ -42,9 +43,9 @@ function chooseConfirmationReply(request: PendingTransactionOrSignableMessage, r
 
 // Removes the pending request and saves its reply in one storage write. Returns the saved reply, or undefined when the instance is no longer pending. A reply already saved under the same page request id belongs to an earlier instance, because this write is what ends an instance, so it is replaced and never consulted.
 export async function finishPendingConfirmation(instance: PendingRequestInstance, proposed: InterceptedRequestForward) {
-	return await commitWithTerminalReply(instance.uniqueRequestIdentifier, async (commit) => await finishPendingRequestInstance(instance, async (request, remainingRequests) => {
+	return await finishPendingRequestInstance(instance, async (request, remainingRequests) => {
 		const reply = chooseConfirmationReply(request, await lookUpConfirmationReceipt(request), proposed)
-		await commit(reply, { pendingTransactionsAndMessages: remainingRequests })
+		await saveTerminalReplyWithState(reply, serializeLocalStorageItems2({ pendingTransactionsAndMessages: remainingRequests }))
 		return reply
-	}))
+	})
 }

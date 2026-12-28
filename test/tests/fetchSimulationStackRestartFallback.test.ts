@@ -320,6 +320,24 @@ describe('fetch simulation stack confirmation after a background restart', () =>
 		assert.equal(openWindowIds.has(dialogWindowId), false)
 	})
 
+	test('a failed outbox cleanup after answering still closes the dialog', async () => {
+		const postedMessages: unknown[] = []
+		const websiteTabConnections = await setUpStoredRequestWithoutPendingWaiter(postedMessages)
+		const { resolveFetchSimulationStackRequest } = await fetchSimulationStackPromise
+		const { getFetchSimulationStackRequestPromise } = await storageVariablesPromise
+		const saveItems = browser.storage.local.set
+		browser.storage.local.set = async (items: Record<string, unknown>) => {
+			if (Array.isArray(items.pendingTerminalReplies) && items.pendingTerminalReplies.length === 0) throw new Error('Outbox cleanup unavailable')
+			await saveItems(items)
+		}
+
+		await assert.rejects(resolveFetchSimulationStackRequest(createSnapshot(), websiteTabConnections, createConfirmation(false)), /Outbox cleanup unavailable/)
+
+		assertUserRejectedReply(getOnlyPostedMessage(postedMessages))
+		assert.equal(await getFetchSimulationStackRequestPromise(), undefined)
+		assert.equal(openWindowIds.has(dialogWindowId), false)
+	})
+
 	test('a failed stack extraction keeps the request retryable and a successful retry replies once', async () => {
 		const postedMessages: unknown[] = []
 		const websiteTabConnections = await setUpStoredRequestWithoutPendingWaiter(postedMessages)

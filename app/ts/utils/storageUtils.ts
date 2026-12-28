@@ -221,28 +221,18 @@ export async function browserStorageLocalGet2Result(keys: LocalStorageKey2 | Loc
 	}
 }
 
-// Replace the active queue and preserve unreadable entries in a single write so a restart cannot repeatedly copy the same corrupt records.
-export async function quarantineQueueEntries(queue: { pendingTransactionsAndMessages: NonNullable<LocalStorageItems2['pendingTransactionsAndMessages']> } | { pendingTerminalReplies: readonly InterceptedRequestForward[] }, unsupported: readonly unknown[]) {
-	if ('pendingTransactionsAndMessages' in queue) {
-		await writeLocalStorage({ ...serialize<LocalStorageItems2, typeof LocalStorageItems2>(LocalStorageItems2, queue), [`unsupportedPendingRequests:${ crypto.randomUUID() }`]: unsupported })
-	} else {
-		await writeLocalStorage({ ...serialize<LocalStorageItems, typeof LocalStorageItems>(LocalStorageItems, queue), [`unsupportedTerminalReplies:${ crypto.randomUUID() }`]: unsupported })
-	}
-}
-
 export async function browserStorageLocalSet2(items: LocalStorageItems2) {
 	return await writeLocalStorage(serialize(LocalStorageItems2, items))
 }
 
-export type TerminalReplyCompanionState =
-	| Required<Pick<LocalStorageItems2, 'pendingTransactionsAndMessages'>>
-	| Required<Pick<LocalStorageItems, 'ethereumSubscriptionsAndFilters'>>
+// Items already in their stored form. Features serialize the state they own, so state from either schema can share one storage write without this module knowing which features combine it.
+export type SerializedStorageItems = { readonly serializedItems: Readonly<Record<string, unknown>> }
+export const serializeLocalStorageItems = (items: LocalStorageItems): SerializedStorageItems => ({ serializedItems: serialize<LocalStorageItems, typeof LocalStorageItems>(LocalStorageItems, items) })
+export const serializeLocalStorageItems2 = (items: LocalStorageItems2): SerializedStorageItems => ({ serializedItems: serialize<LocalStorageItems2, typeof LocalStorageItems2>(LocalStorageItems2, items) })
 
-export async function browserStorageLocalSetWithTerminalReplies(companionState: TerminalReplyCompanionState, pendingTerminalReplies: readonly InterceptedRequestForward[]) {
-	const serializedState = 'pendingTransactionsAndMessages' in companionState
-		? serialize<LocalStorageItems2, typeof LocalStorageItems2>(LocalStorageItems2, companionState)
-		: serialize<LocalStorageItems, typeof LocalStorageItems>(LocalStorageItems, companionState)
-	await writeLocalStorage({ ...serializedState, ...serialize<LocalStorageItems, typeof LocalStorageItems>(LocalStorageItems, { pendingTerminalReplies }) })
+// Saves all the given items in one storage write, so either all of them are stored or none.
+export async function browserStorageLocalSetTogether(parts: readonly SerializedStorageItems[]) {
+	await writeLocalStorage(Object.assign({}, ...parts.map(({ serializedItems }) => serializedItems)))
 }
 
 export async function browserStorageLocalGet(keys: LocalStorageKey | LocalStorageKey[]): Promise<LocalStorageItems> {
