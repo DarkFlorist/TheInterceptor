@@ -1145,6 +1145,35 @@ test('wallet result settles a request even if its gas simulation is stale', asyn
 	assert.equal((await modules.getPendingTerminalReplies())[0]?.result, signedTransaction.hash)
 })
 
+// A page can reuse a request id after a restart, while the reply of the request that used it before is still undelivered.
+const undeliveredReplyOfEarlierInstance = {
+	...pendingTransaction.originalRequestParameters,
+	type: 'result' as const,
+	error: { code: METAMASK_ERROR_USER_REJECTED_REQUEST, message: 'User denied transaction signature' },
+	uniqueRequestIdentifier,
+}
+
+test('a wallet result is not replaced by the undelivered reply of an earlier request with the same id', async () => {
+	await modules.queueTerminalReplyAndAttemptDelivery(new Map(), undeliveredReplyOfEarlierInstance)
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [{ ...pendingTransaction, simulationMode: false, approvalStatus: { status: 'WaitingForSigner' } }] })
+	await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, new Map(), {
+		method: 'popup_confirmDialog', data: { action: 'signerIncluded', signerReply: modules.EthereumBytes32.serialize(signedTransaction.hash), uniqueRequestIdentifier },
+	})
+	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
+	const replies = await modules.getPendingTerminalReplies()
+	assert.equal(replies.length, 1)
+	assert.equal(replies[0]?.result, signedTransaction.hash)
+})
+
+test('startup does not close a request with the undelivered reply of an earlier request with the same id', async () => {
+	await modules.queueTerminalReplyAndAttemptDelivery(new Map(), undeliveredReplyOfEarlierInstance)
+	browserMock.setLiveWindowIds([pendingTransaction.popupOrTabId.id])
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [pendingTransaction] })
+	await modules.resolvePendingRequestsForMissingConfirmationWindows(simulator.ethereum, simulator.tokenPriceService, new Map())
+	const pending = await modules.getPendingTransactionsAndMessages()
+	assert.deepEqual(pending.map(({ instanceId }) => instanceId), [pendingTransaction.instanceId])
+})
+
 test('startup recovers the success committed with a simulation even when the confirmation window is gone', async () => {
 	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [withSimulatedTransactionResult(pendingTransaction)] })
 	browserMock.setStorageSetHandler(async (items, write) => {

@@ -1,7 +1,7 @@
 import type { EthNewFilter, EthSubscribeParams } from '../../types/JsonRpc-types.js'
 import { hasOwnKey } from '../../utils/typescript.js'
 import type { EthereumClientService } from './EthereumClientService.js'
-import { getEthereumSubscriptionsAndFilters, updateEthereumSubscriptionsAndFilters } from '../../background/storageVariables.js'
+import { getEthereumSubscriptionsAndFilters, updateEthereumSubscriptionsAndFilters, updateEthereumSubscriptionsAndFiltersWithReply } from '../../background/storageVariables.js'
 import type { EthereumSubscriptionsAndFilters, ResolvedExecutionSimulationState, ResolvedSimulationInput } from '../../types/visualizer-types.js'
 import type { WebsiteTabConnections } from '../../types/user-interface-types.js'
 import { getSimulatedBlockFromInput, getSimulatedBlockNumber, getSimulatedBlockNumberFromInput, getSimulatedLogs } from './SimulationModeEthereumClientService.js'
@@ -191,7 +191,7 @@ export function sendInitialSubscriptionMessages(connections: WebsiteTabConnectio
 	ethSubscriptionTypes[subscription.type].sendInitialMessages(connections, subscription)
 }
 
-export async function createEthereumSubscription(params: EthSubscribeParams, subscriptionCreatorSocket: WebsiteSocket, uniqueRequestIdentifier?: UniqueRequestIdentifier) {
+export async function createEthereumSubscription(params: EthSubscribeParams, subscriptionCreatorSocket: WebsiteSocket, uniqueRequestIdentifier: UniqueRequestIdentifier) {
 	const type = params.params[0]
 	if (!hasOwnKey(ethSubscriptionTypes, type)) {
 		throw new JsonRpcResponseError({
@@ -205,25 +205,25 @@ export async function createEthereumSubscription(params: EthSubscribeParams, sub
 	}
 	// TypeScript checks an object whose discriminant is a union of literals against each member of the discriminated union, so `type` narrowed to 'newHeads' | 'syncing' is accepted here, and `bun run typecheck` verifies it.
 	const subscription: StoredEthSubscription = { type, subscriptionOrFilterId: generateId(40), params, subscriptionCreatorSocket }
-	await updateEthereumSubscriptionsAndFilters((subscriptionsAndfilters: EthereumSubscriptionsAndFilters) => {
+	await updateEthereumSubscriptionsAndFiltersWithReply((subscriptionsAndfilters: EthereumSubscriptionsAndFilters) => {
 		return subscriptionsAndfilters.concat(subscription)
-	}, uniqueRequestIdentifier === undefined ? undefined : { uniqueRequestIdentifier, type: 'result', method: 'eth_subscribe', result: subscription.subscriptionOrFilterId })
+	}, { uniqueRequestIdentifier, type: 'result', method: 'eth_subscribe', result: subscription.subscriptionOrFilterId })
 	return {
 		subscriptionId: subscription.subscriptionOrFilterId,
 		sendInitialMessages: (websiteTabConnections: WebsiteTabConnections) => sendInitialSubscriptionMessages(websiteTabConnections, subscription),
 	}
 }
 
-export async function createNewFilter(params: EthNewFilter, subscriptionCreatorSocket: WebsiteSocket, ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationInput: ResolvedSimulationInput, uniqueRequestIdentifier?: UniqueRequestIdentifier) {
+export async function createNewFilter(params: EthNewFilter, subscriptionCreatorSocket: WebsiteSocket, ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationInput: ResolvedSimulationInput, uniqueRequestIdentifier: UniqueRequestIdentifier) {
 	const calledInlastBlock = await getSimulatedBlockNumberFromInput(ethereumClientService, requestAbortController, simulationInput)
 	const subscriptionOrFilterId = generateId(40)
-	await updateEthereumSubscriptionsAndFilters((subscriptionsAndfilters: EthereumSubscriptionsAndFilters) => {
+	await updateEthereumSubscriptionsAndFiltersWithReply((subscriptionsAndfilters: EthereumSubscriptionsAndFilters) => {
 		return subscriptionsAndfilters.concat({ type: 'eth_newFilter', subscriptionOrFilterId, params, subscriptionCreatorSocket, calledInlastBlock })
-	}, uniqueRequestIdentifier === undefined ? undefined : { uniqueRequestIdentifier, type: 'result', method: 'eth_newFilter', result: subscriptionOrFilterId })
+	}, { uniqueRequestIdentifier, type: 'result', method: 'eth_newFilter', result: subscriptionOrFilterId })
 	return subscriptionOrFilterId
 }
 
-export async function getEthFilterChanges(socket: WebsiteSocket, filterId: string, ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationState: ResolvedExecutionSimulationState, uniqueRequestIdentifier?: UniqueRequestIdentifier) {
+export async function getEthFilterChanges(socket: WebsiteSocket, filterId: string, ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationState: ResolvedExecutionSimulationState, uniqueRequestIdentifier: UniqueRequestIdentifier) {
 	return await runFilterChangeSerially(filterChangesScope, `${ websiteSocketToString(socket) }:${ filterId }`, async () => {
 		const filtersAndSubscriptions = await getEthereumSubscriptionsAndFilters()
 		const filter = filtersAndSubscriptions.find((subscriptionOrfilter) => subscriptionOrfilter.subscriptionOrFilterId === filterId && isSameWebsiteSocket(subscriptionOrfilter.subscriptionCreatorSocket, socket))
@@ -233,14 +233,14 @@ export async function getEthFilterChanges(socket: WebsiteSocket, filterId: strin
 		const logs = calledInlastBlock > filter.calledInlastBlock
 			? await getSimulatedLogs(ethereumClientService, requestAbortController, simulationState, { ...filter.params.params[0], fromBlock: filter.calledInlastBlock + 1n, toBlock: calledInlastBlock })
 			: []
-		await updateEthereumSubscriptionsAndFilters((subscriptionsAndfilters) => {
+		await updateEthereumSubscriptionsAndFiltersWithReply((subscriptionsAndfilters) => {
 			return subscriptionsAndfilters.map((subscriptionOrfilter) => subscriptionOrfilter.subscriptionOrFilterId === filterId
 				&& isSameWebsiteSocket(subscriptionOrfilter.subscriptionCreatorSocket, socket)
 				&& subscriptionOrfilter.type === 'eth_newFilter'
 				&& calledInlastBlock > subscriptionOrfilter.calledInlastBlock
 				? { ...subscriptionOrfilter, calledInlastBlock }
 				: subscriptionOrfilter)
-		}, uniqueRequestIdentifier === undefined ? undefined : { uniqueRequestIdentifier, type: 'result', method: 'eth_getFilterChanges', result: logs })
+		}, { uniqueRequestIdentifier, type: 'result', method: 'eth_getFilterChanges', result: logs })
 		return logs
 	})
 }

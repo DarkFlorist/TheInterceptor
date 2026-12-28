@@ -1,10 +1,24 @@
 import { InterceptedRequestForward } from '../types/interceptor-messages.js'
 import { reportLocalRecovery } from '../utils/errors.js'
-import { doesTabExist, doesUniqueRequestIdentifiersMatch, type UniqueRequestIdentifier } from '../utils/requests.js'
+import { serialize } from '../types/wire-types.js'
+import { doesTabExist, doesUniqueRequestIdentifiersMatch, getUniqueRequestIdentifierString, type UniqueRequestIdentifier } from '../utils/requests.js'
 import { Semaphore } from '../utils/semaphore.js'
 import { type TerminalReplyCompanionState, quarantineQueueEntries, browserStorageLocalSafeParseGet, browserStorageLocalSet, browserStorageLocalSetWithTerminalReplies } from '../utils/storageUtils.js'
 
 const pendingTerminalRepliesSemaphore = new Semaphore(1)
+
+// A reply can be replaced under its request identifier while it is being delivered. Each saved reply gets its own generation, so finishing the older delivery cannot remove the newer reply. Deliveries end with this background lifetime, so generations are not persisted; a reply saved by an earlier lifetime has generation 0.
+const terminalReplyGenerations = new Map<string, number>()
+let lastTerminalReplyGeneration = 0
+
+export const getTerminalReplyGeneration = (id: UniqueRequestIdentifier) => terminalReplyGenerations.get(getUniqueRequestIdentifierString(id)) ?? 0
+
+function startTerminalReplyGeneration(id: UniqueRequestIdentifier) {
+	lastTerminalReplyGeneration += 1
+	terminalReplyGenerations.set(getUniqueRequestIdentifierString(id), lastTerminalReplyGeneration)
+}
+
+const isSameTerminalReply = (first: InterceptedRequestForward, second: InterceptedRequestForward) => JSON.stringify(serialize(InterceptedRequestForward, first)) === JSON.stringify(serialize(InterceptedRequestForward, second))
 
 export async function getPendingTerminalReplies() {
 	return await pendingTerminalRepliesSemaphore.execute(readPendingTerminalReplies)
@@ -33,32 +47,52 @@ async function readPendingTerminalReplies(): Promise<readonly InterceptedRequest
 
 async function updatePendingTerminalReplies(update: (pendingReplies: readonly InterceptedRequestForward[]) => readonly InterceptedRequestForward[]) {
 	return await pendingTerminalRepliesSemaphore.execute(async () => {
-		const pendingTerminalReplies = update(await readPendingTerminalReplies())
+		const previousReplies = await readPendingTerminalReplies()
+		const pendingTerminalReplies = update(previousReplies)
 		await browserStorageLocalSet({ pendingTerminalReplies })
+		const remaining = new Set(pendingTerminalReplies.map((reply) => getUniqueRequestIdentifierString(reply.uniqueRequestIdentifier)))
+		for (const { uniqueRequestIdentifier } of previousReplies) {
+			const identifier = getUniqueRequestIdentifierString(uniqueRequestIdentifier)
+			if (!remaining.has(identifier)) terminalReplyGenerations.delete(identifier)
+		}
 		return pendingTerminalReplies
 	})
 }
 
 // The only way to save a terminal reply together with the state it concludes, in one storage write. It owns the outbox lock, so callers have no lock to hold beforehand. Two lock orders are in use and must not be reversed: subscription updates hold their lock before calling this function, and confirmations take the pending request lock inside `prepare`, so that lock must never be held by the caller.
-export async function commitWithTerminalReply<T>(id: UniqueRequestIdentifier, prepare: (existingReply: InterceptedRequestForward | undefined, commit: (reply: InterceptedRequestForward, companionState: TerminalReplyCompanionState) => Promise<void>) => Promise<T>) {
+export async function commitWithTerminalReply<T>(id: UniqueRequestIdentifier, prepare: (commit: (reply: InterceptedRequestForward, companionState: TerminalReplyCompanionState) => Promise<void>) => Promise<T>) {
 	return await pendingTerminalRepliesSemaphore.execute(async () => {
 		const replies = await readPendingTerminalReplies()
-		const isForRequest = (reply: InterceptedRequestForward) => doesUniqueRequestIdentifiersMatch(reply.uniqueRequestIdentifier, id)
-		return await prepare(replies.find(isForRequest), async (reply, companionState) => {
-			await browserStorageLocalSetWithTerminalReplies(companionState, [...replies.filter((other) => !isForRequest(other)), reply])
+		return await prepare(async (reply, companionState) => {
+			await browserStorageLocalSetWithTerminalReplies(companionState, [...replies.filter((other) => !doesUniqueRequestIdentifiersMatch(other.uniqueRequestIdentifier, id)), reply])
+			startTerminalReplyGeneration(id)
 		})
 	})
 }
 
+// Saving the same reply again keeps its generation, so producers that raced to answer one request share one delivery.
 export async function appendPendingTerminalReply(reply: InterceptedRequestForward) {
-	await updatePendingTerminalReplies((pendingReplies) => [
-		...pendingReplies.filter((pendingReply) => !doesUniqueRequestIdentifiersMatch(pendingReply.uniqueRequestIdentifier, reply.uniqueRequestIdentifier)),
-		reply,
-	])
+	await pendingTerminalRepliesSemaphore.execute(async () => {
+		const replies = await readPendingTerminalReplies()
+		const isForSameRequest = (other: InterceptedRequestForward) => doesUniqueRequestIdentifiersMatch(other.uniqueRequestIdentifier, reply.uniqueRequestIdentifier)
+		const saved = replies.find(isForSameRequest)
+		if (saved !== undefined && isSameTerminalReply(saved, reply)) return
+		await browserStorageLocalSet({ pendingTerminalReplies: [...replies.filter((other) => !isForSameRequest(other)), reply] })
+		startTerminalReplyGeneration(reply.uniqueRequestIdentifier)
+	})
 }
 
-export async function removePendingTerminalReply(uniqueRequestIdentifier: UniqueRequestIdentifier) {
-	await updatePendingTerminalReplies((pendingReplies) => pendingReplies.filter((reply) => !doesUniqueRequestIdentifiersMatch(reply.uniqueRequestIdentifier, uniqueRequestIdentifier)))
+export async function getSavedTerminalReply(id: UniqueRequestIdentifier) {
+	return await pendingTerminalRepliesSemaphore.execute(async () => {
+		const reply = (await readPendingTerminalReplies()).find((pendingReply) => doesUniqueRequestIdentifiersMatch(pendingReply.uniqueRequestIdentifier, id))
+		return reply === undefined ? undefined : { reply, generation: getTerminalReplyGeneration(id) }
+	})
+}
+
+export async function removeDeliveredTerminalReply(id: UniqueRequestIdentifier, deliveredGeneration: number) {
+	await updatePendingTerminalReplies((pendingReplies) => getTerminalReplyGeneration(id) === deliveredGeneration
+		? pendingReplies.filter((reply) => !doesUniqueRequestIdentifiersMatch(reply.uniqueRequestIdentifier, id))
+		: pendingReplies)
 }
 
 export async function removePendingTerminalRepliesForTab(tabId: number) {

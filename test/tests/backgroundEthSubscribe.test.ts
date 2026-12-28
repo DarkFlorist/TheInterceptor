@@ -83,7 +83,7 @@ describe('background eth_subscribe', () => {
 		const { messages, socket, websiteTabConnections } = await createApprovedSubscriberHarness()
 		const { subscribe } = await import('../../app/ts/background/simulationModeHandlers.js')
 
-		const { reply, afterReplyDelivered } = await subscribe(websiteTabConnections, socket, { method: 'eth_subscribe', params: ['syncing'] })
+		const { reply, afterReplyDelivered } = await subscribe(websiteTabConnections, socket, { method: 'eth_subscribe', params: ['syncing'] }, { requestId: 1, requestSocket: socket })
 		// structuredClone rejects functions the way postMessage does, so this fails if the reply ever carries a closure.
 		assert.deepEqual(structuredClone(reply), reply)
 		assert.deepEqual(messages, [])

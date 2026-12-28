@@ -45,6 +45,31 @@ test('a disconnected filter reply survives until a replacement listener acknowle
 	assert.deepEqual(await getPendingTerminalReplies(), [])
 })
 
+test.each(['flush', 'production'] as const)('a receipt for an older reply delivered by a %s does not remove the newer reply that replaced it', async (olderDelivery) => {
+	installBrowserMock()
+	const page = createMockPort()
+	enableDeliveryReceipts(page.port)
+	const live = connections(page.port)
+	const older = { type: 'result' as const, method: 'eth_getFilterChanges' as const, result: [], uniqueRequestIdentifier }
+	const newer = { type: 'result' as const, method: 'eth_chainId' as const, result: 1n, uniqueRequestIdentifier }
+	const acknowledge = (index: number) => page.receiveMessage({ type: INTERCEPTOR_BRIDGE_RECEIPT, deliveryId: requireDefined(readProperty(page.postedMessages[index], 'deliveryId'), 'delivery id') })
+	if (olderDelivery === 'flush') await queueTerminalReplyAndAttemptDelivery(new Map(), older)
+	const olderDelivered = olderDelivery === 'flush' ? flushPendingTerminalRepliesForSocket(live, socket) : queueTerminalReplyAndAttemptDelivery(live, older)
+	await waitFor(() => page.postedMessages.length === 1)
+
+	const newerDelivered = queueTerminalReplyAndAttemptDelivery(live, newer)
+	await waitFor(async () => (await getPendingTerminalReplies())[0]?.method === 'eth_chainId')
+	acknowledge(0)
+	await olderDelivered
+	assert.deepEqual((await getPendingTerminalReplies()).map(({ method }) => method), ['eth_chainId'])
+
+	await waitFor(() => page.postedMessages.length === 2)
+	assert.equal(readProperty(page.postedMessages[1], 'method'), 'eth_chainId')
+	acknowledge(1)
+	assert.equal(await newerDelivered, true)
+	assert.deepEqual(await getPendingTerminalReplies(), [])
+})
+
 test('an acknowledged request without a durable owner gets an explicit interruption instead of a replay', async () => {
 	installBrowserMock()
 	const page = createMockPort()

@@ -18,11 +18,11 @@ import type { SendRawTransactionParams, SendTransactionParams } from '../../type
 import { createInterruptedConfirmTransactionSimulation, refreshConfirmTransactionSimulation } from '../confirmTransactionSimulation.js'
 import { buildCurrentSimulationInput, getExecutedCallFormation, getUpdatedSimulationState } from '../simulationUpdating.js'
 import { getHtmlFile, getWebsiteSocketRequestOrigin, sendPopupMessageToOpenWindows } from '../backgroundUtils.js'
-import { lookUpConfirmationReceipt, stackResult, appendPendingTransactionOrMessage, getInterceptorTransactionStack, getPendingTransactionsAndMessages, getPopupVisualisationForDisplay, getRpcConnectionStatus, getTabState, getUserAddressBookEntriesForChainIdMorePreciseFirst, removePendingTransactionOrMessage, updateInterceptorTransactionStack, updatePendingTransactionOrMessageInstance } from '../storageVariables.js'
+import { createReplyFromReceipt } from '../confirmationReplies.js'
+import { lookUpConfirmationReceipt, appendPendingTransactionOrMessage, getInterceptorTransactionStack, getPendingTransactionsAndMessages, getPopupVisualisationForDisplay, getRpcConnectionStatus, getTabState, getUserAddressBookEntriesForChainIdMorePreciseFirst, removePendingTransactionOrMessage, updateInterceptorTransactionStack, updatePendingTransactionOrMessageInstance } from '../storageVariables.js'
 import { type InterceptedRequest, type UniqueRequestIdentifier, doesUniqueRequestIdentifiersMatch, getUniqueRequestIdentifierString, silenceChromeUnCaughtPromise } from '../../utils/requests.js'
 import { replyToInterceptedRequest } from '../messageSending.js'
 import { attemptDeliveryAfterManifestV2Reconnect } from '../manifestV2Reconnect.js'
-import { getPendingTerminalReplies } from '../pendingTerminalReplies.js'
 import { flushPendingTerminalRepliesForSocket, attemptQueuedTerminalReplyDelivery, queueTerminalReply } from '../terminalReplyDelivery.js'
 import { EthereumBytes32, EthereumQuantity, serialize } from '../../types/wire-types.js'
 import type { PopupOrTabId, Website } from '../../types/websiteAccessTypes.js'
@@ -614,14 +614,11 @@ export async function resolvePendingRequestsForMissingConfirmationWindows(ethere
 	const pendingTransactions = await getPendingTransactionsAndMessages()
 	const missingConfirmationWindows = new Map<string, boolean>()
 	const orphanedTransactions: PendingTransactionOrSignableMessage[] = []
-	const terminalReplies = pendingTransactions.length === 0 ? [] : await getPendingTerminalReplies()
 	for (const transaction of pendingTransactions) {
 		const receipt = await lookUpConfirmationReceipt(transaction)
-		const prior = terminalReplies.find((reply) => doesUniqueRequestIdentifiersMatch(reply.uniqueRequestIdentifier, transaction.uniqueRequestIdentifier))
-		const outcome = receipt.status === 'found' ? stackResult(transaction, receipt.result) : prior
-		if (outcome !== undefined) {
+		if (receipt.status === 'found') {
 			await reportLocalRecovery(new Error('Recovered a committed request'), { code: 'confirmation_completion_recovered', message: 'Restored a saved result after interrupted confirmation cleanup.' })
-			const queued = await queueTerminalReply(outcome, transaction)
+			const queued = await queueTerminalReply(createReplyFromReceipt(transaction, receipt.result), transaction)
 			if (queued !== undefined) await attemptQueuedTerminalReplyDelivery(websiteTabConnections, queued)
 			continue
 		}

@@ -1,6 +1,6 @@
 import { commitWithTerminalReply } from './pendingTerminalReplies.js'
 import { isSamePendingRequestInstance } from '../utils/pendingRequestIdentity.js'
-import { DEFAULT_TAB_CONNECTION, METAMASK_ERROR_BLANKET_ERROR } from '../utils/constants.js'
+import { DEFAULT_TAB_CONNECTION } from '../utils/constants.js'
 import { Semaphore } from '../utils/semaphore.js'
 import type { PendingChainChangeConfirmationPromise, PendingFetchSimulationStackRequestPromise, RpcConnectionStatus, StoredWatchAssetRequest, TabState } from '../types/user-interface-types.js'
 import { quarantineQueueEntries, type PartialIdsOfOpenedTabs, browserStorageLocalGet, browserStorageLocalGet2Result, browserStorageLocalRemove, browserStorageLocalSet, browserStorageLocalSet2, getTabStateFromStorage, parseTabStateItems, removeTabStateFromStorage, setTabStateToStorage } from '../utils/storageUtils.js'
@@ -12,7 +12,6 @@ import { AddressBookEntry, doAddressBookChainIdsMatch, LegacyErc20TokenEntry, ty
 import type { SignerName } from '../types/signerTypes.js'
 import * as funtypes from 'funtypes'
 import { reportLocalRecovery } from '../utils/errors.js'
-import { EthereumBytes32 } from '../types/wire-types.js'
 import type { InterceptedRequestForward } from '../types/interceptor-messages.js'
 import { type PendingRequestInstance, type PendingAccessRequests, PendingTransactionOrSignableMessage } from '../types/accessRequest.js'
 import { replaceElementInReadonlyArray } from '../utils/typed-arrays.js'
@@ -102,15 +101,15 @@ export async function updatePendingTransactionOrMessageInstance(instance: Pendin
 	return instanceIsPending
 }
 
-// Rechecks ownership under the pending lock, then removes the request and saves its reply in one browser storage commit.
-export async function finishPendingConfirmation(instance: PendingRequestInstance, proposed: InterceptedRequestForward) {
-	return await commitWithTerminalReply(instance.uniqueRequestIdentifier, async (existingReply, commit) => await pendingTransactionsSemaphore.execute(async () => {
+// Rechecks ownership under the pending lock, then removes the request and saves the reply chosen for it in one browser storage commit. A reply already saved under the same page request id belongs to an earlier instance, because this commit is what ends an instance, so it is replaced and never consulted.
+export async function finishPendingRequestWithReply(instance: PendingRequestInstance, chooseReply: (request: PendingTransactionOrSignableMessage, receipt: ConfirmationReceiptLookup) => InterceptedRequestForward) {
+	return await commitWithTerminalReply(instance.uniqueRequestIdentifier, async (commit) => await pendingTransactionsSemaphore.execute(async () => {
 		const pending = await readPendingTransactionsAndMessagesWithRecovery()
 		const current = pending.find((request) => isSamePendingRequestInstance(request, instance))
 		if (current === undefined) return undefined
-		const outcome = getConfirmationOutcome(current, await lookUpConfirmationReceipt(current), existingReply, proposed)
-		await commit(outcome, { pendingTransactionsAndMessages: pending.filter((request) => !isSamePendingRequestInstance(request, instance)) })
-		return outcome
+		const reply = chooseReply(current, await lookUpConfirmationReceipt(current))
+		await commit(reply, { pendingTransactionsAndMessages: pending.filter((request) => !isSamePendingRequestInstance(request, instance)) })
+		return reply
 	}))
 }
 
@@ -274,14 +273,22 @@ export const getRpcConnectionStatus = rpcConnectionStatusRepository.get
 
 const subscriptionsLock = new Semaphore(1)
 export const getEthereumSubscriptionsAndFilters = async () => (await browserStorageLocalGet('ethereumSubscriptionsAndFilters')).ethereumSubscriptionsAndFilters ?? []
-export async function updateEthereumSubscriptionsAndFilters(updateFunc: (prevState: EthereumSubscriptionsAndFilters) => EthereumSubscriptionsAndFilters, reply?: InterceptedRequestForward) {
+type SubscriptionsUpdate = (previous: EthereumSubscriptionsAndFilters) => EthereumSubscriptionsAndFilters
+
+export async function updateEthereumSubscriptionsAndFilters(update: SubscriptionsUpdate) {
 	return await subscriptionsLock.execute(async () => {
-		const previous = await getEthereumSubscriptionsAndFilters()
-		const current = updateFunc(previous)
-		// If a worker stops after consuming a log range or allocating an id, the website's original request must still be answerable on reconnect.
-		if (reply === undefined) await browserStorageLocalSet({ ethereumSubscriptionsAndFilters: current })
-		else await commitWithTerminalReply(reply.uniqueRequestIdentifier, async (_existingReply, commit) => await commit(reply, { ethereumSubscriptionsAndFilters: current }))
-		return { oldSubscriptions: previous, newSubscriptions: current }
+		const oldSubscriptions = await getEthereumSubscriptionsAndFilters()
+		const newSubscriptions = update(oldSubscriptions)
+		await browserStorageLocalSet({ ethereumSubscriptionsAndFilters: newSubscriptions })
+		return { oldSubscriptions, newSubscriptions }
+	})
+}
+
+// If a worker stops after consuming a log range or allocating an id, the website's original request must still be answerable on reconnect, so the reply is saved with the change it reports.
+export async function updateEthereumSubscriptionsAndFiltersWithReply(update: SubscriptionsUpdate, reply: InterceptedRequestForward) {
+	await subscriptionsLock.execute(async () => {
+		const ethereumSubscriptionsAndFilters = update(await getEthereumSubscriptionsAndFilters())
+		await commitWithTerminalReply(reply.uniqueRequestIdentifier, async (commit) => await commit(reply, { ethereumSubscriptionsAndFilters }))
 	})
 }
 
@@ -421,15 +428,8 @@ const ConfirmationReceipts = funtypes.Record(funtypes.String, funtypes.String)
 type StackCompletion = { instance: PendingRequestInstance, result: string }
 const receiptKey = (instance: PendingRequestInstance) => JSON.stringify([instance.instanceId, getUniqueRequestIdentifierString(instance.uniqueRequestIdentifier)])
 const readReceipts = async () => await getLargeStateValue('confirmationReceipts', ConfirmationReceipts) ?? {}
-export function stackResult(request: PendingTransactionOrSignableMessage, result: string): InterceptedRequestForward {
-	const original = request.originalRequestParameters
-	const common = { type: 'result' as const, uniqueRequestIdentifier: request.uniqueRequestIdentifier }
-	return original.method === 'eth_sendRawTransaction' || original.method === 'eth_sendTransaction'
-		? { ...original, ...common, result: EthereumBytes32.parse(result) }
-		: { ...original, ...common, result }
-}
 
-type ConfirmationReceiptLookup = { readonly status: 'missing' | 'unreadable' } | { readonly status: 'found', readonly result: string }
+export type ConfirmationReceiptLookup = { readonly status: 'missing' | 'unreadable' } | { readonly status: 'found', readonly result: string }
 
 // Receipts live in the large state store, whose outage must not keep a request from being closed. Only the lookup is guarded, so every caught error means that the receipt could not be read.
 export async function lookUpConfirmationReceipt(instance: PendingRequestInstance): Promise<ConfirmationReceiptLookup> {
@@ -439,19 +439,6 @@ export async function lookUpConfirmationReceipt(instance: PendingRequestInstance
 	} catch (error) {
 		await reportLocalRecovery(error, { code: 'confirmation_receipt_unreadable', message: 'Could not check whether a pending request was already added to the simulation.' })
 		return { status: 'unreadable' }
-	}
-}
-
-// A committed receipt wins over any later decision. Without a readable receipt a success still stands, but an error must not claim that nothing was added to the simulation.
-function getConfirmationOutcome(request: PendingTransactionOrSignableMessage, receipt: ConfirmationReceiptLookup, existing: InterceptedRequestForward | undefined, proposed: InterceptedRequestForward): InterceptedRequestForward {
-	if (receipt.status === 'found') return stackResult(request, receipt.result)
-	if (existing !== undefined) return existing
-	if (receipt.status === 'missing' || !('error' in proposed) || proposed.error === undefined) return proposed
-	return {
-		...request.originalRequestParameters,
-		type: 'result',
-		uniqueRequestIdentifier: request.uniqueRequestIdentifier,
-		error: { code: METAMASK_ERROR_BLANKET_ERROR, message: 'Request closed, but The Interceptor could not check whether it was already added to the simulation. Check the simulation before retrying.' },
 	}
 }
 
