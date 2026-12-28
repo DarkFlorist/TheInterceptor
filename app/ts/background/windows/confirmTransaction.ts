@@ -379,6 +379,9 @@ const getStoredAcceptRefusal = (pending: PendingTransactionOrSignableMessage, ac
 
 // Requests this worker claimed for the wallet itself. Recovery can be retried while the worker already serves requests, and only a claim left by an earlier worker was interrupted. A claim stays listed after its request ends, because a request instance is never claimed for another purpose.
 const requestsClaimedForSignerByThisWorker = new Set<string>()
+const isUnmarkedSignerClaimOfEarlierWorker = (pending: PendingTransactionOrSignableMessage) => pending.approvalStatus.status === 'WaitingForSigner'
+	&& pending.approvalStatus.interrupted !== true
+	&& !requestsClaimedForSignerByThisWorker.has(getPendingRequestInstanceKey(pending))
 
 // Checks the accept against the stored request and claims it in the same locked storage update, so a refresh committed in between cannot become the accepted request. Signing-mode requests move to WaitingForSigner; simulation-mode ones are removed once added to the simulation. Returns the accepted snapshot, or undefined when the accept no longer matches.
 async function claimAcceptedRequest(accept: Extract<TransactionConfirmation['data'], { action: 'accept' }>, expected: PendingTransactionOrSignableMessage) {
@@ -633,11 +636,12 @@ export async function resolvePendingRequestsForMissingConfirmationWindows(ethere
 			missingConfirmationWindows.set(windowIdentifier, confirmationWindowIsMissing)
 		}
 		if (confirmationWindowIsMissing) orphanedTransactions.push(transaction)
-		else if (transaction.approvalStatus.status === 'WaitingForSigner' && !transaction.approvalStatus.interrupted && !requestsClaimedForSignerByThisWorker.has(getPendingRequestInstanceKey(transaction))) {
+		else if (isUnmarkedSignerClaimOfEarlierWorker(transaction)) {
 			let markedInterrupted = false
 			// A wallet may still reply. Keep the claim, block a second dispatch, and tell the user that delivery cannot be inferred from persisted intent.
 			await updatePendingTransactionOrMessageInstance(transaction, (current) => {
-				if (current.approvalStatus.status !== 'WaitingForSigner') return undefined
+				// This worker can claim the request while the update waits for the pending requests, so the check above is not enough.
+				if (!isUnmarkedSignerClaimOfEarlierWorker(current)) return undefined
 				markedInterrupted = true
 				return { ...current, approvalStatus: { status: 'WaitingForSigner', interrupted: true } }
 			})

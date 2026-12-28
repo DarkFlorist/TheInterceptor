@@ -1,6 +1,7 @@
 import * as assert from 'assert'
 import { beforeEach, describe, test } from 'bun:test'
-import { getLatestUnexpectedError } from '../../app/ts/background/storageVariables.js'
+import { getInterceptorErrorDiagnostics, getLatestUnexpectedError } from '../../app/ts/background/storageVariables.js'
+import { replaceProperty } from '../harness/globals.js'
 import { withSilencedConsole } from './consoleSilence.js'
 import { getReviewedResultId, stringifyCanonically } from '../../app/ts/background/reviewedResult.js'
 import { activeAddress, addressString, browserMock, createAcceptConfirmation, createGnosisSafeAddressBookEntry, createGnosisSafeTx, createWebsitePort, EIP712Message, fakeRpcNetwork, fakeGnosisSafeContract, getPopupReviewedResultId, getPendingGnosisSafeProposal, getGnosisSafeTxHash, isRecord, modules, pendingTransaction, popupVisualisation, recipientAddress, gnosisSafeTestOwnerAddress, gnosisSafeTxToTypedDataJson, type SimulatedTransactionOutcome, simulator, uniqueRequestIdentifier, withSimulatedTransactionResult } from './confirmTransactionTestHarness.js'
@@ -169,6 +170,22 @@ test('the background stamps the reviewed-result id of the stored request on the 
 	assert.notEqual(getReviewedResultId({ ...coSignRequest, safeMessageCoSignSnapshot: { ...coSignRequest.safeMessageCoSignSnapshot, safeSignerAddress: gnosisSafeTestOwnerAddress } }), getReviewedResultId(coSignRequest))
 })
 
+// Returns a wait for storage reads to stop, which is when started work is blocked, such as on the pending-request lock.
+function countStorageReads() {
+	let storageReads = 0
+	browserMock.setStorageGetHandler(async (_keys, readStoredItems) => {
+		storageReads += 1
+		return readStoredItems()
+	})
+	return async () => {
+		let observedReads = -1
+		while (observedReads !== storageReads) {
+			observedReads = storageReads
+			for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setTimeout(resolve, 0))
+		}
+	}
+}
+
 test('honours an accept across approval-status changes and refuses it after the reviewed result changes', async () => {
 	const { websiteTabConnections, wasForwardedToSigner } = createSignerConnection()
 	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
@@ -205,6 +222,54 @@ test('a retried recovery marks only wallet requests left by an earlier worker as
 	])
 })
 
+test('a recovery does not mark a request that this worker claims while the recovery waits for the pending requests', async () => {
+	const { websiteTabConnections, wasForwardedToSigner } = createSignerConnection()
+	const reviewed = { ...makeReviewedTransaction(succeeded, false), instanceId: 'claimed again during a recovery' }
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [{ ...reviewed, approvalStatus: { status: 'WaitingForSigner' } }] })
+	browserMock.setLiveWindowIds([pendingTransaction.popupOrTabId.id])
+	const waitForStorageReadsToSettle = countStorageReads()
+	const windowLookupReached = Promise.withResolvers<void>()
+	const continueWindowLookup = Promise.withResolvers<void>()
+	const getWindow = browser.windows.get
+	const restoreGetWindow = replaceProperty(browser.windows, 'get', async (...parameters: Parameters<typeof getWindow>) => {
+		windowLookupReached.resolve()
+		await continueWindowLookup.promise
+		return await getWindow(...parameters)
+	})
+	const continueWrite = Promise.withResolvers<void>()
+	const diagnosticsBefore = (await getInterceptorErrorDiagnostics()).length
+	try {
+		// The recovery has read the claim of the earlier worker, which the wallet then declined.
+		const recovery = modules.resolvePendingRequestsForMissingConfirmationWindows(simulator.ethereum, simulator.tokenPriceService, websiteTabConnections)
+		await windowLookupReached.promise
+		await modules.updateStoredPendingRequest(uniqueRequestIdentifier, () => reviewed)
+		restoreGetWindow()
+
+		// A write that is held back keeps the lock, so the new claim and then the recovery line up behind it.
+		const accept = await createAcceptConfirmation()
+		browserMock.setStorageSetHandler(async (_items, writeStoredItems) => {
+			await continueWrite.promise
+			return writeStoredItems()
+		})
+		const lockHolder = modules.updateStoredPendingRequest(uniqueRequestIdentifier, (pending) => pending)
+		await waitForStorageReadsToSettle()
+		const acceptance = resolveAccept(websiteTabConnections, accept)
+		await waitForStorageReadsToSettle()
+		continueWindowLookup.resolve()
+		await waitForStorageReadsToSettle()
+		continueWrite.resolve()
+		await Promise.all([lockHolder, recovery])
+		assert.equal(await acceptance, true)
+	} finally {
+		restoreGetWindow()
+		browserMock.setStorageSetHandler(undefined)
+		browserMock.setStorageGetHandler(undefined)
+	}
+	assert.equal(wasForwardedToSigner(), true)
+	assert.deepEqual((await getStoredRequest()).approvalStatus, { status: 'WaitingForSigner' })
+	assert.equal((await getInterceptorErrorDiagnostics()).length, diagnosticsBefore)
+})
+
 test('refuses an accept that names stale reviewed content and keeps the request pending', async () => {
 	const { websiteTabConnections, wasForwardedToSigner } = createSignerConnection()
 	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
@@ -223,19 +288,7 @@ test('refuses an accept that names stale reviewed content and keeps the request 
 test('refuses an accept when a refresh holding the pending-request lock commits a quarantined result before the accept claims the request', async () => {
 	const { websiteTabConnections, wasForwardedToSigner } = createSignerConnection()
 	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
-	let storageReads = 0
-	browserMock.setStorageGetHandler(async (_keys, readStoredItems) => {
-		storageReads += 1
-		return readStoredItems()
-	})
-	// Lets the accept run until it is blocked on the pending-request lock, which is when it stops reading storage.
-	const waitForStorageReadsToSettle = async () => {
-		let observedReads = -1
-		while (observedReads !== storageReads) {
-			observedReads = storageReads
-			for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setTimeout(resolve, 0))
-		}
-	}
+	const waitForStorageReadsToSettle = countStorageReads()
 	const acceptForReviewedResult = await createAcceptConfirmation()
 	const refreshEntered = Promise.withResolvers<void>()
 	const refreshReleased = Promise.withResolvers<void>()
