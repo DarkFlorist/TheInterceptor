@@ -1,5 +1,6 @@
 import { checkAndThrowRuntimeLastError, getHostWithPort, getTabIfExists, isMissingBrowserTargetError } from './requests.js'
-import { reportLocalRecoveryBestEffort, reportUnexpectedError } from './errors.js'
+import { reportUnexpectedError } from './errors.js'
+import { reportLocalRecoveryBestEffort } from './errorReports.js'
 import { getManifestV2IsolatedWorldInjections, getPageWorldScriptPaths } from './contentScriptInjectionArtifacts.js'
 import type { ContentScriptRegistrationConfiguration } from './contentScriptInjectionConfiguration.js'
 

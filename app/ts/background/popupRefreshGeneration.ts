@@ -1,5 +1,5 @@
 import { getPopupRefreshGeneration as getPopupRefreshGenerationFromStorage, setPopupRefreshGeneration } from './storageVariables.js'
-import { reportLocalRecoveryAtAsyncBoundary } from '../utils/errors.js'
+import { reportLocalRecoveryAtAsyncBoundary } from '../utils/errorReports.js'
 
 let popupRefreshGeneration = 0
 

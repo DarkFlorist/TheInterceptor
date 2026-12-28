@@ -1,4 +1,4 @@
-import { getPendingRequestInstanceKey, isSamePendingRequestInstance } from '../utils/pendingRequestIdentity.js'
+import { isSamePendingRequestInstance } from '../utils/pendingRequestIdentity.js'
 import { DEFAULT_TAB_CONNECTION } from '../utils/constants.js'
 import { Semaphore } from '../utils/semaphore.js'
 import type { PendingChainChangeConfirmationPromise, PendingFetchSimulationStackRequestPromise, RpcConnectionStatus, StoredWatchAssetRequest, TabState } from '../types/user-interface-types.js'
@@ -9,7 +9,6 @@ import { DEFAULT_ACTIVE_ADDRESSES } from '../config/defaults.js'
 import { type UniqueRequestIdentifier, doesUniqueRequestIdentifiersMatch } from '../utils/requests.js'
 import { AddressBookEntry, doAddressBookChainIdsMatch, LegacyErc20TokenEntry, type AddressBookEntries, type ChainIdWithUniversal } from '../types/addressBookTypes.js'
 import type { SignerName } from '../types/signerTypes.js'
-import * as funtypes from 'funtypes'
 import { type PendingRequestInstance, type PendingAccessRequests, PendingTransactionOrSignableMessage } from '../types/accessRequest.js'
 import { replaceElementInReadonlyArray } from '../utils/typed-arrays.js'
 import { keccak256, namehash, stringToBytes } from '../utils/ethereumPrimitives.js'
@@ -23,7 +22,7 @@ import { getAddressBookEntriesForChainIdMorePreciseFirst } from '../utils/addres
 import { runSettingsStorageTransaction, type StorageWrite } from './settingsStorageTransaction.js'
 import { saveTerminalReplyWithState } from './pendingTerminalReplies.js'
 import type { InterceptedRequestForward } from '../types/interceptor-messages.js'
-import { reportLocalRecovery } from '../utils/errorReports.js'
+import { type ConfirmationReceiptLookup, lookUpConfirmationReceipt, prepareConfirmationReceiptWrite } from './confirmationReceipts.js'
 import { newAddressBookRevisionStorageWrite } from './addressBookRevision.js'
 export { clearInterceptorErrorDiagnostics, getInterceptorErrorDiagnostics } from './errorDiagnosticsStorage.js'
 
@@ -407,23 +406,7 @@ export async function addEnsLabelHash(label: string) {
 // See pendingTransactionsSemaphore for the lock order.
 const transactionStateSemaphore = new Semaphore(1)
 
-// Receipt and operation share the same IndexedDB transaction (or local fallback). Retain only receipts that can still be needed by a pending request.
-const ConfirmationReceipts = funtypes.Record(funtypes.String, funtypes.String)
 type StackConfirmation = { readonly instance: PendingRequestInstance, readonly result: string }
-export type ConfirmationReceiptLookup = { readonly status: 'missing' | 'unreadable' } | { readonly status: 'found', readonly result: string }
-const readReceipts = async () => await getLargeStateValue('confirmationReceipts', ConfirmationReceipts) ?? {}
-
-// Receipts live in the large state store, whose outage must not keep a request from being closed. Only the lookup is guarded, so every caught error means that the receipt could not be read.
-export async function lookUpConfirmationReceipt(instance: PendingRequestInstance): Promise<ConfirmationReceiptLookup> {
-	try {
-		const result = (await readReceipts())[getPendingRequestInstanceKey(instance)]
-		return result === undefined ? { status: 'missing' } : { status: 'found', result }
-	} catch (error) {
-		await reportLocalRecovery(error, { code: 'confirmation_receipt_unreadable', message: 'Could not check whether a pending request was already added to the simulation.' })
-		return { status: 'unreadable' }
-	}
-}
-
 type StackWrites = readonly ReturnType<typeof prepareLargeStateWrite>[]
 type CommitStackWrites = (writes: StackWrites) => Promise<void>
 
@@ -431,13 +414,11 @@ type CommitStackWrites = (writes: StackWrites) => Promise<void>
 const commitWithConfirmationReceipt = ({ instance, result }: StackConfirmation): CommitStackWrites => async (writes) => {
 	await pendingTransactionsSemaphore.execute(async () => {
 		const pending = await readPendingTransactionsAndMessagesWithRecovery()
-		const keys = new Set(pending.map(getPendingRequestInstanceKey))
-		const key = getPendingRequestInstanceKey(instance)
-		if (!keys.has(key)) throw new Error('Confirmation closed before stack commit.')
-		const previous = await readReceipts()
-		if (previous[key] !== undefined) return
-		const retained = Object.fromEntries(Object.entries(previous).filter(([id]) => keys.has(id)))
-		await setLargeStateValues([...writes, prepareLargeStateWrite('confirmationReceipts', ConfirmationReceipts, { ...retained, [key]: result })])
+		if (!pending.some((request) => isSamePendingRequestInstance(request, instance))) throw new Error('Confirmation closed before stack commit.')
+		const receiptWrite = await prepareConfirmationReceiptWrite(instance, result, pending)
+		// The operation is already on the stack when its receipt exists.
+		if (receiptWrite === undefined) return
+		await setLargeStateValues([...writes, receiptWrite])
 	})
 }
 export const getInterceptorTransactionStack = async () => await getLargeStateValue('interceptorTransactionStack', InterceptorTransactionStack) ?? { operations: [] }

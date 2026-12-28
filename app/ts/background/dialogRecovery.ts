@@ -6,7 +6,7 @@ import type { InterceptedRequestForward } from '../types/interceptor-messages.js
 import { type DialogRequestStorageKey, runWithDialogRequestLock } from './dialogRequestLock.js'
 import { hasOwnKey } from '../utils/typescript.js'
 import { isBridgeRequestActive } from './activeBridgeRequests.js'
-import { reportLocalRecovery } from '../utils/errors.js'
+import { reportLocalRecovery } from '../utils/errorReports.js'
 import { replyToInterceptedRequest } from './messageSending.js'
 import { getPendingTerminalReplies } from './pendingTerminalReplies.js'
 import { attemptQueuedTerminalReplyDelivery, queueTerminalReply } from './terminalReplyDelivery.js'

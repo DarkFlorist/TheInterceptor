@@ -1,6 +1,7 @@
 import type { InterceptedRequestForward } from '../types/interceptor-messages.js'
 import type { WebsiteTabConnections } from '../types/user-interface-types.js'
-import { reportLocalRecovery, surfaceFailures } from '../utils/errors.js'
+import { surfaceFailures } from '../utils/errors.js'
+import { reportLocalRecovery } from '../utils/errorReports.js'
 import { getUniqueRequestIdentifierString, type UniqueRequestIdentifier, type WebsiteSocket } from '../utils/requests.js'
 import { createScopedKeyedSerialExecutor } from '../utils/semaphore.js'
 import { websiteSocketToString } from './backgroundUtils.js'

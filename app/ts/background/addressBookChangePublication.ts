@@ -4,7 +4,8 @@ import type { RpcNetwork } from '../types/rpc.js'
 import { backgroundTaskSupervisor } from './backgroundTasks.js'
 import { sendPopupMessageToOpenWindows } from './backgroundUtils.js'
 import { relabelPopupVisualisation } from './popupVisualisationUpdater.js'
-import { isExpectedInfrastructureError, reportLocalRecovery } from '../utils/errors.js'
+import { isExpectedInfrastructureError } from '../utils/errors.js'
+import { reportLocalRecovery } from '../utils/errorReports.js'
 
 // Popup command boundaries bind the live network once per mutation. The callback reads it when the write has committed.
 export function createAddressBookChangePublisher(owner: SimulationServicesOwner): () => void {

@@ -345,9 +345,10 @@ function listenContentScript(connectionName: string | undefined, diagnosticsSour
 				checkAndThrowRuntimeLastError()
 				const settledBridgeRequestId = getSettledBridgeRequestId(messageEvent)
 				if (settledBridgeRequestId !== undefined) {
-					if (deliveryId !== undefined) connectedExtensionPort.postMessage({ type: INTERCEPTOR_BRIDGE_RECEIPT, deliveryId })
+					// The page has the reply, so the request is settled even when the receipt cannot be sent.
 					acknowledged.delete(settledBridgeRequestId)
 					settleReplayableRequest(settledBridgeRequestId)
+					if (deliveryId !== undefined) connectedExtensionPort.postMessage({ type: INTERCEPTOR_BRIDGE_RECEIPT, deliveryId })
 				}
 				const handedOverBridgeRequestId = getHandedOverBridgeRequestId(messageEvent)
 				if (handedOverBridgeRequestId !== undefined) acknowledged.delete(handedOverBridgeRequestId)

@@ -11,7 +11,8 @@ import { assertNever } from '../utils/typescript.js'
 import type { EthereumEvent } from '../types/ethSimulate-types.js'
 import type { EnrichedEthereumEvent, EnrichedEthereumInputData, ParsedEvent, TokenVisualizerResult } from '../types/EnrichedEthereumData.js'
 import { promiseAllMapAbortSafe } from '../utils/requests.js'
-import { isNewBlockAbort, reportLocalRecoveryBestEffort } from '../utils/errors.js'
+import { isNewBlockAbort } from '../utils/errors.js'
+import { reportLocalRecoveryBestEffort } from '../utils/errorReports.js'
 
 type TokenLogHandler = (event: EthereumEvent) => TokenVisualizerResult[]
 

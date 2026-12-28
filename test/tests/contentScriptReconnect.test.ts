@@ -557,6 +557,22 @@ if (process.env.INTERCEPTOR_CONTENT_SCRIPT_RECONNECT_TEST_CHILD === 'true') {
 		})
 	})
 
+	test.each([
+		{ request: 'a replayable request', replayOnDisconnect: true },
+		{ request: 'an acknowledged operation', replayOnDisconnect: false },
+	])('reconnect does not resend $request whose reply reached the page but whose receipt could not be sent', async ({ replayOnDisconnect }) => {
+		await withContentScriptMock('standalone-listener', async ({ eventListeners, disconnectListeners, backgroundMessageListeners, postedMessages, failNextPost }) => {
+			const inpageBridge = await dispatchBridgeRequest(eventListeners, 'eth_sendTransaction', replayOnDisconnect, true)
+			backgroundMessageListeners[0]?.({ type: INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE, worker: 'previous', requestId: 1 })
+			failNextPost()
+			backgroundMessageListeners[0]?.({ interceptorApproved: true, type: 'result', method: 'eth_sendTransaction', result: '0x1', requestId: 1, bridgeRequestSettled: true, deliveryId: 'delivery' })
+			disconnectListeners[0]?.()
+			assert.equal(postedMessages.length, 1)
+			await waitFor(() => inpageBridge.receivedMessages.length === 1)
+			inpageBridge.close()
+		})
+	})
+
 	test('does not redefine a non-configurable legacy content script listener', async () => {
 		const legacyListener = () => undefined
 		await withContentScriptMock('standalone-listener', async ({ getConnectionCount }) => {

@@ -7,7 +7,6 @@ import { NEW_BLOCK_ABORT } from './constants.js'
 import { type ErrorReportMetadata, type InterceptorErrorReport, ERROR_REPORTING_POLICY, appendErrorDiagnostic, createErrorReport, formatErrorReportConsoleMetadata, printError } from './errorReports.js'
 import { createUnexpectedErrorPopupMessage } from './unexpectedErrorPopupMessage.js'
 export { createInterceptorInternalError, getErrorMessage, hasInterceptorInternalErrorCode } from './caughtErrors.js'
-export { ERROR_REPORTING_POLICY, printError, reportLocalRecovery, reportLocalRecoveryAtAsyncBoundary, reportLocalRecoveryBestEffort } from './errorReports.js'
 
 export const GENERIC_UNEXPECTED_ERROR_MESSAGE = 'An internal Interceptor error occurred. Please see The Interceptor console for technical details.'
 

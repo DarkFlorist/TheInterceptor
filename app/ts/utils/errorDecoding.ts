@@ -1,5 +1,5 @@
 import type { Abi, AbiItem } from './ethereumPrimitives.js'
-import { reportLocalRecoveryBestEffort } from './errors.js'
+import { reportLocalRecoveryBestEffort } from './errorReports.js'
 import type { ErrorWithCodeAndOptionalData } from '../types/error.js'
 import { decodeAbiValues, decodeErrorLoose, normalizeAbi, type AbiLike } from './abiRuntime.js'
 
