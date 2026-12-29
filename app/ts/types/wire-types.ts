@@ -575,6 +575,9 @@ const EthereumBlockHeaderWithoutTransactions = funtypes.Intersect(
 			excessBlobGas: EthereumQuantity,
 			blobGasUsed: EthereumQuantity,
 			parentBeaconBlockRoot: EthereumBytes32,
+			requestsHash: EthereumBytes32, // EIP-7685, missing from old blocks
+			blockAccessListHash: EthereumBytes32, // EIP-7928, missing from old blocks
+			slotNumber: EthereumQuantity, // EIP-7843, missing from old blocks
 			withdrawalsRoot: EthereumBytes32, // missing from old block
 			withdrawals: funtypes.ReadonlyArray(EthereumWithdrawal), // missing from old block
 			totalDifficulty: EthereumQuantity, // missing from new blocks
