@@ -484,11 +484,11 @@ describe('UI mutation completion', () => {
 
 	test('metadata refresh preserves gas edits made while visualization is pending', async () => {
 		installLegacyBackgroundBrowserMock()
-		const { browserStorageLocalSet2 } = await import('../../app/ts/utils/storageUtils.js')
+		const { browserStorageLocalSet } = await import('../../app/ts/utils/storageUtils.js')
 		const modules = await loadModules()
 		const { setGasLimitForTransaction } = await import('../../app/ts/background/windows/confirmTransaction.js')
 		const { refreshPopupConfirmTransactionMetadata } = await import('../../app/ts/background/popupMessageHandlers.js')
-		await browserStorageLocalSet2({ pendingTransactionsAndMessages: [pendingTransaction] })
+		await browserStorageLocalSet({ pendingTransactionsAndMessages: [pendingTransaction] })
 		const started = createDeferredSignal()
 		const release = createDeferredSignal()
 		const { ethereum, tokenPriceService } = createEthereumWithGetBlockCounter({ count: 0 })
@@ -513,10 +513,10 @@ describe('UI mutation completion', () => {
 
 	test('gas edits invalidate approval until matching simulation results arrive', async () => {
 		installLegacyBackgroundBrowserMock()
-		const { browserStorageLocalSet2 } = await import('../../app/ts/utils/storageUtils.js')
+		const { browserStorageLocalSet } = await import('../../app/ts/utils/storageUtils.js')
 		const modules = await loadModules()
 		const { setGasLimitForTransaction, resolvePendingTransactionOrMessage } = await import('../../app/ts/background/windows/confirmTransaction.js')
-		await browserStorageLocalSet2({ pendingTransactionsAndMessages: [pendingTransaction] })
+		await browserStorageLocalSet({ pendingTransactionsAndMessages: [pendingTransaction] })
 		assert.equal(isPendingTransactionGasLimitCurrent(pendingTransaction), true)
 		await setGasLimitForTransaction(pendingTransaction.transactionIdentifier, 30_000n)
 		const [edited] = await modules.getPendingTransactionsAndMessages()

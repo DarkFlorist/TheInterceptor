@@ -26,9 +26,8 @@ Object.defineProperty(globalThis, 'browser', {
 	},
 })
 
-const { clearTabStates, getAllTabStates } = await import('../../app/ts/background/tabStorage.js')
+const { clearTabStates, getAllTabStates, updateTabState } = await import('../../app/ts/background/tabStorage.js')
 const { initializeTabStateStorage, keepTabStateCleanupAlive } = await import('../../app/ts/background/tabStateLifecycle.js')
-const { setTabStateToStorage } = await import('../../app/ts/utils/storageUtils.js')
 
 const tabState: TabState = {
 	tabId: 12,
@@ -51,14 +50,14 @@ describe('tab state storage key selection', () => {
 	})
 
 	test('reads exact tab state keys without parsing similarly prefixed storage', async () => {
-		await setTabStateToStorage(tabState.tabId, tabState)
+		await updateTabState(tabState.tabId, () => tabState)
 		storageState.tabState_12_backup = { corrupt: true }
 
 		assert.deepEqual(await getAllTabStates(), [tabState])
 	})
 
 	test('clears exact tab state keys without deleting similarly prefixed storage', async () => {
-		await setTabStateToStorage(tabState.tabId, tabState)
+		await updateTabState(tabState.tabId, () => tabState)
 		storageState.tabState_12_backup = { retained: true }
 
 		await clearTabStates()
@@ -74,7 +73,7 @@ describe('tab state startup lifecycle', () => {
 	})
 
 	test('waits for manifest v2 cleanup before background initialization completes', async () => {
-		await setTabStateToStorage(tabState.tabId, tabState)
+		await updateTabState(tabState.tabId, () => tabState)
 
 		await initializeTabStateStorage(2)
 
@@ -82,7 +81,7 @@ describe('tab state startup lifecycle', () => {
 	})
 
 	test('keeps manifest v3 activation alive until cleanup completes', async () => {
-		await setTabStateToStorage(tabState.tabId, tabState)
+		await updateTabState(tabState.tabId, () => tabState)
 		let activationLifetime: Promise<unknown> | undefined
 		const activationEvent = new Event('activate')
 		Object.defineProperty(activationEvent, 'waitUntil', {

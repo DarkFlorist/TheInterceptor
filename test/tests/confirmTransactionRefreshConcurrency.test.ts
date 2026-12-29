@@ -13,7 +13,7 @@ beforeEach(async () => {
 test('confirmation reset restores its browser after another test installs a different mock', async () => {
 	installLegacyBackgroundBrowserMock()
 	await resetConfirmTransactionTestState()
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	assert.equal((await modules.getPendingTransactionsAndMessages()).length, 0)
 	assert.deepEqual(browserMock.storageState.pendingTransactionsAndMessages, [])
 })
@@ -174,7 +174,7 @@ test.each(['Crafting', 'Simulating'] as const)('a no-op refresh leaves an initia
 		},
 	}, async () => undefined, async () => undefined, fakeRpcNetwork)
 	const tokenPriceService = new modules.TokenPriceService(ethereum, 60_000)
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [{ ...pendingTransaction, transactionOrMessageCreationStatus: status }] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [{ ...pendingTransaction, transactionOrMessageCreationStatus: status }] })
 	const initial = refreshConfirmTransactionSimulation(ethereum, tokenPriceService, pendingTransaction.activeAddress, pendingTransaction.simulationMode, pendingTransaction.uniqueRequestIdentifier, pendingTransaction.transactionToSimulate)
 	try {
 		await started.promise
@@ -192,7 +192,7 @@ test.each(['resolved', 'replaced'] as const)('gas edit does not publish a reques
 	browserMock.setStorageGetHandler(async (keys, readStoredItems) => {
 		if (!changed && Array.isArray(keys) && keys.includes('rpcConnectionStatus')) {
 			changed = true
-			await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: outcome === 'resolved' ? [] : [{ ...pendingTransaction, instanceId: 'replacement during dialog build' }] })
+			await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: outcome === 'resolved' ? [] : [{ ...pendingTransaction, instanceId: 'replacement during dialog build' }] })
 		}
 		return readStoredItems()
 	})

@@ -3,7 +3,10 @@ import { reportLocalRecovery } from '../utils/errorReports.js'
 import { serialize } from '../types/wire-types.js'
 import { doesTabExist, doesUniqueRequestIdentifiersMatch, getUniqueRequestIdentifierString, type UniqueRequestIdentifier } from '../utils/requests.js'
 import { Semaphore } from '../utils/semaphore.js'
-import { type CombinedLocalStorageItems, browserStorageLocalSafeParseGet, browserStorageLocalSet, browserStorageLocalSetTogether } from '../utils/storageUtils.js'
+import { type StorageWrite, claimStorageKeys, commitStorageWrites } from '../utils/ownedStorage.js'
+import { browserStorageLocalSafeParseGet } from '../utils/storageUtils.js'
+
+const storage = claimStorageKeys(['pendingTerminalReplies'])
 
 const pendingTerminalRepliesSemaphore = new Semaphore(1)
 
@@ -37,7 +40,7 @@ async function readPendingTerminalReplies(): Promise<readonly InterceptedRequest
 		else unsupported.push(item)
 	}
 	// One write, so a restart cannot copy the same unreadable replies again.
-	await browserStorageLocalSetTogether({ pendingTerminalReplies: recovered }, { kind: 'unsupportedTerminalReplies', entries: unsupported })
+	await storage.set({ pendingTerminalReplies: recovered }, { kind: 'unsupportedTerminalReplies', entries: unsupported })
 	await reportLocalRecovery(validationError, {
 		source: 'pending_terminal_replies',
 		code: 'pending_terminal_replies_corrupt',
@@ -50,7 +53,7 @@ async function updatePendingTerminalReplies(update: (pendingReplies: readonly In
 	return await pendingTerminalRepliesSemaphore.execute(async () => {
 		const previousReplies = await readPendingTerminalReplies()
 		const pendingTerminalReplies = update(previousReplies)
-		await browserStorageLocalSet({ pendingTerminalReplies })
+		await storage.set({ pendingTerminalReplies })
 		const remaining = new Set(pendingTerminalReplies.map((reply) => getUniqueRequestIdentifierString(reply.uniqueRequestIdentifier)))
 		for (const { uniqueRequestIdentifier } of previousReplies) {
 			const identifier = getUniqueRequestIdentifierString(uniqueRequestIdentifier)
@@ -60,15 +63,12 @@ async function updatePendingTerminalReplies(update: (pendingReplies: readonly In
 	})
 }
 
-// The states that end together with a reply. Listing a key here lets the module that owns it save it through the outbox, so other modules' keys cannot be written past their own locks.
-type ConcludedState = Required<Pick<CombinedLocalStorageItems, 'pendingTransactionsAndMessages'>> | Required<Pick<CombinedLocalStorageItems, 'ethereumSubscriptionsAndFilters'>>
-
 // The only way to save a terminal reply together with the state it concludes, in one storage write. Only the module that owns that state calls this, holding the state's lock while it prepares both. The outbox lock is only held for the write itself and runs no caller code, so it is always the last lock taken and cannot be part of a deadlock.
-export async function saveTerminalReplyWithState(reply: InterceptedRequestForward, concludedState: ConcludedState) {
+export async function saveTerminalReplyWithState(reply: InterceptedRequestForward, concludedState: StorageWrite) {
 	const id = reply.uniqueRequestIdentifier
 	await pendingTerminalRepliesSemaphore.execute(async () => {
 		const otherReplies = (await readPendingTerminalReplies()).filter((other) => !doesUniqueRequestIdentifiersMatch(other.uniqueRequestIdentifier, id))
-		await browserStorageLocalSetTogether({ ...concludedState, pendingTerminalReplies: [...otherReplies, reply] })
+		await commitStorageWrites([concludedState, storage.prepare({ pendingTerminalReplies: [...otherReplies, reply] })])
 		startTerminalReplyGeneration(id)
 	})
 }
@@ -80,7 +80,7 @@ export async function appendPendingTerminalReply(reply: InterceptedRequestForwar
 		const isForSameRequest = (other: InterceptedRequestForward) => doesUniqueRequestIdentifiersMatch(other.uniqueRequestIdentifier, reply.uniqueRequestIdentifier)
 		const saved = replies.find(isForSameRequest)
 		if (saved !== undefined && isSameTerminalReply(saved, reply)) return
-		await browserStorageLocalSet({ pendingTerminalReplies: [...replies.filter((other) => !isForSameRequest(other)), reply] })
+		await storage.set({ pendingTerminalReplies: [...replies.filter((other) => !isForSameRequest(other)), reply] })
 		startTerminalReplyGeneration(reply.uniqueRequestIdentifier)
 	})
 }

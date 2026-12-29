@@ -86,14 +86,14 @@ async function assertMetadataRefreshSendsNothingOnceRequestIsResolved() {
 }
 
 test('a metadata refresh sends nothing when the transaction is resolved during its awaits', async () => {
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
 	await assertMetadataRefreshSendsNothingOnceRequestIsResolved()
 })
 
 test('a metadata refresh sends nothing when the signature request is resolved during its awaits', async () => {
 	const { websiteTabConnections } = createSignerConnection()
 	const signRequest = { method: 'personal_sign' as const, params: ['0x68656c6c6f', activeAddress] as const }
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.openConfirmTransactionDialogForMessage(simulator.ethereum, simulator.tokenPriceService, { ...signRequest, interceptorRequest: true as const, usingInterceptorWithoutSigner: false, uniqueRequestIdentifier }, { kind: 'message', parameters: signRequest }, false, activeAddress, pendingTransaction.website, websiteTabConnections)
 	browserMock.sentMessages.length = 0
 	await assertMetadataRefreshSendsNothingOnceRequestIsResolved()
@@ -115,7 +115,7 @@ test('the reviewed-result id binds signing inputs even while the displayed visua
 	const { websiteTabConnections } = createSignerConnection()
 	const signRequest = { method: 'personal_sign' as const, params: ['0x6869', activeAddress] as const }
 	const request = { ...signRequest, interceptorRequest: true as const, usingInterceptorWithoutSigner: false, uniqueRequestIdentifier }
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.openConfirmTransactionDialogForMessage(simulator.ethereum, simulator.tokenPriceService, request, { kind: 'message', parameters: signRequest }, false, activeAddress, pendingTransaction.website, websiteTabConnections)
 	const pending = await getStoredRequest()
 	if (pending.type !== 'SignableMessage') throw new Error('Expected a signature request')
@@ -146,12 +146,12 @@ test('the background stamps the reviewed-result id of the stored request on the 
 		assert.equal(popupCopy.reviewedResultId, getReviewedResultId(stored), `${ kind }: the popup copy carries the stored request's id`)
 		assert.equal(getPopupReviewedResultId(stored), getReviewedResultId(stored), `${ kind }: the id survives the message round trip unchanged`)
 	}
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
 	assertPopupCopyCarriesStoredId(await getStoredRequest(), 'transaction')
 
 	const { websiteTabConnections } = createSignerConnection()
 	const personalSign = { method: 'personal_sign' as const, params: ['0x68656c6c6f', activeAddress] as const }
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.openConfirmTransactionDialogForMessage(simulator.ethereum, simulator.tokenPriceService, { ...personalSign, interceptorRequest: true as const, usingInterceptorWithoutSigner: false, uniqueRequestIdentifier }, { kind: 'message', parameters: personalSign }, false, activeAddress, pendingTransaction.website, websiteTabConnections)
 	const signatureRequest = await getStoredRequest()
 	assert.equal(signatureRequest.type, 'SignableMessage')
@@ -161,7 +161,7 @@ test('the background stamps the reviewed-result id of the stored request on the 
 	await modules.updateUserAddressBookEntries(() => [createGnosisSafeAddressBookEntry({ safeVersion: '1.4.1' })])
 	await modules.updateTabState(uniqueRequestIdentifier.requestSocket.tabId, (state) => ({ ...state, signerAccounts: [recipientAddress], activeSigningAddress: recipientAddress, signerChain: fakeRpcNetwork.chainId }))
 	const coSign = { method: 'eth_signTypedData_v4' as const, params: [activeAddress, EIP712Message.parse(gnosisSafeTxToTypedDataJson(safeTx))] as const }
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.openConfirmTransactionDialogForMessage(simulator.ethereum, simulator.tokenPriceService, { ...coSign, interceptorRequest: true as const, usingInterceptorWithoutSigner: false, uniqueRequestIdentifier }, { kind: 'message', parameters: coSign }, false, activeAddress, pendingTransaction.website, websiteTabConnections)
 	const coSignRequest = await getStoredRequest()
 	assert.notEqual(coSignRequest.type === 'SignableMessage' ? coSignRequest.safeMessageCoSignSnapshot : undefined, undefined, 'the stored request is a Gnosis Safe co-signing request')
@@ -189,7 +189,7 @@ function countStorageReads() {
 
 test('honours an accept across approval-status changes and refuses it after the reviewed result changes', async () => {
 	const { websiteTabConnections, wasForwardedToSigner } = createSignerConnection()
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
 	const acceptBeforeSignerRoundTrip = await createAcceptConfirmation()
 	// A failed signer round trip changes only the approval status, so the result the user reviewed is unchanged.
 	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, (pending) => ({ ...pending, approvalStatus: { status: 'SignerError' as const, code: 4001, message: 'User rejected' } }))
@@ -198,7 +198,7 @@ test('honours an accept across approval-status changes and refuses it after the 
 	assert.equal(wasForwardedToSigner(), true)
 
 	const second = createSignerConnection()
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
 	const acceptBeforeResultChange = await createAcceptConfirmation()
 	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, () => makeReviewedTransaction(succeeded, true))
 	assert.equal(await resolveAccept(second.websiteTabConnections, acceptBeforeResultChange), false)
@@ -210,7 +210,7 @@ test('a retried recovery marks only wallet requests left by an earlier worker as
 	const { websiteTabConnections, wasForwardedToSigner } = createSignerConnection()
 	const reviewed = makeReviewedTransaction(succeeded, false)
 	const leftByEarlierWorker = { ...reviewed, instanceId: 'claimed by an earlier worker', uniqueRequestIdentifier: { ...uniqueRequestIdentifier, requestId: uniqueRequestIdentifier.requestId + 1 }, approvalStatus: { status: 'WaitingForSigner' as const, claimedByWorker: 'earlier worker' } }
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [reviewed, leftByEarlierWorker] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [reviewed, leftByEarlierWorker] })
 	assert.equal(await resolveAccept(websiteTabConnections, await createAcceptConfirmation()), true)
 	assert.equal(wasForwardedToSigner(), true)
 
@@ -226,7 +226,7 @@ test('a retried recovery marks only wallet requests left by an earlier worker as
 test('a recovery does not mark a request that this worker claims while the recovery waits for the pending requests', async () => {
 	const { websiteTabConnections, wasForwardedToSigner } = createSignerConnection()
 	const reviewed = makeReviewedTransaction(succeeded, false)
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [{ ...reviewed, approvalStatus: { status: 'WaitingForSigner' } }] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [{ ...reviewed, approvalStatus: { status: 'WaitingForSigner' } }] })
 	browserMock.setLiveWindowIds([pendingTransaction.popupOrTabId.id])
 	const waitForStorageReadsToSettle = countStorageReads()
 	const windowLookupReached = Promise.withResolvers<void>()
@@ -273,7 +273,7 @@ test('a recovery does not mark a request that this worker claims while the recov
 
 test('refuses an accept that names stale reviewed content and keeps the request pending', async () => {
 	const { websiteTabConnections, wasForwardedToSigner } = createSignerConnection()
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
 	const acceptForReviewedResult = await createAcceptConfirmation()
 	// A new block re-simulates the request after the user clicked but before the background handled the accept.
 	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, () => makeReviewedTransaction(succeeded, false, new Date('2024-01-01T00:00:12.000Z')))
@@ -288,7 +288,7 @@ test('refuses an accept that names stale reviewed content and keeps the request 
 
 test('refuses an accept when a refresh holding the pending-request lock commits a quarantined result before the accept claims the request', async () => {
 	const { websiteTabConnections, wasForwardedToSigner } = createSignerConnection()
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
 	const waitForStorageReadsToSettle = countStorageReads()
 	const acceptForReviewedResult = await createAcceptConfirmation()
 	const refreshEntered = Promise.withResolvers<void>()
@@ -322,7 +322,7 @@ test('refuses an accept when a refresh holding the pending-request lock commits 
 test('requires the send-anyway override for failing and quarantined transactions', async () => {
 	for (const reviewed of [makeReviewedTransaction(reverted, false), makeReviewedTransaction(succeeded, true)]) {
 		const { websiteTabConnections, wasForwardedToSigner } = createSignerConnection()
-		await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [reviewed] })
+		await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [reviewed] })
 
 		assert.equal(await resolveAccept(websiteTabConnections, await createAcceptConfirmation()), false)
 		assert.equal(wasForwardedToSigner(), false)
@@ -342,7 +342,7 @@ test('refuses an accept for a transaction whose simulation failed or has no resu
 	for (const rejectOnly of [failedSimulation, failedSimulationState, missingResult]) {
 		for (const forceSend of [false, true]) {
 			const { websiteTabConnections, wasForwardedToSigner } = createSignerConnection()
-			await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [rejectOnly] })
+			await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [rejectOnly] })
 			browserMock.sentMessages.length = 0
 			const unexpectedErrorBeforeAccept = await getLatestUnexpectedError()
 
@@ -357,7 +357,7 @@ test('refuses an accept for a transaction whose simulation failed or has no resu
 
 test('forwards a successful, non-quarantined transaction without the send-anyway override', async () => {
 	const { websiteTabConnections, wasForwardedToSigner } = createSignerConnection()
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
 
 	assert.equal(await resolveAccept(websiteTabConnections, await createAcceptConfirmation()), true)
 	assert.equal(wasForwardedToSigner(), true)
@@ -367,7 +367,7 @@ test('requires the send-anyway override for a quarantined signature request', as
 	const { websiteTabConnections, wasForwardedToSigner } = createSignerConnection()
 	const signRequest = { method: 'personal_sign' as const, params: ['0x68656c6c6f', activeAddress] as const }
 	const request = { ...signRequest, interceptorRequest: true as const, usingInterceptorWithoutSigner: false, uniqueRequestIdentifier }
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	assert.deepEqual(await modules.openConfirmTransactionDialogForMessage(simulator.ethereum, simulator.tokenPriceService, request, { kind: 'message', parameters: signRequest }, false, activeAddress, pendingTransaction.website, websiteTabConnections), { type: 'doNotReply' })
 	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, (pending) => {
 		if (pending.type !== 'SignableMessage' || pending.transactionOrMessageCreationStatus !== 'Simulated') throw new Error('Expected a simulated signature request')
@@ -388,7 +388,7 @@ test('refuses a Gnosis Safe proposal accept when the signer refresh during resol
 	const safeTx = prepareGnosisSafeWithTwoOwners(reviewedOwner, selectedOwner)
 	await modules.updateUserAddressBookEntries(() => [createGnosisSafeAddressBookEntry({ safeVersion: '1.4.1' })])
 	await modules.updateSafeTransactionStacks(() => [])
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [{
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [{
 		...makeReviewedTransaction(succeeded, false),
 		safeFlow: { kind: 'proposal' as const, state: 'created' as const, safeTransaction: {
 			safeAddress: activeAddress,
@@ -420,7 +420,7 @@ test('refuses a Gnosis Safe co-signing accept when the signer refresh during res
 	const safeTx = prepareGnosisSafeWithTwoOwners(reviewedOwner, selectedOwner)
 	await modules.updateUserAddressBookEntries(() => [createGnosisSafeAddressBookEntry({ safeVersion: '1.4.1' })])
 	await modules.updateSafeTransactionStacks(() => [])
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.updateTabState(uniqueRequestIdentifier.requestSocket.tabId, (state) => ({ ...state, signerAccounts: [reviewedOwner], activeSigningAddress: reviewedOwner, signerChain: fakeRpcNetwork.chainId }))
 	const { websiteTabConnections, wasForwardedToSigner, getForwardedSigner } = createSignerConnection()
 	const signRequest = { method: 'eth_signTypedData_v4' as const, params: [activeAddress, EIP712Message.parse(gnosisSafeTxToTypedDataJson(safeTx))] as const }
@@ -443,10 +443,10 @@ test('refuses a Gnosis Safe co-signing accept when the signer refresh during res
 test('an identical replacement request instance needs a new reviewed approval', async () => {
 	const { websiteTabConnections, wasForwardedToSigner } = createSignerConnection()
 	const reviewed = { ...makeReviewedTransaction(succeeded, false), instanceId: 'reviewed instance' }
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [reviewed] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [reviewed] })
 	const previousAccept = await createAcceptConfirmation()
 	const replacement = { ...reviewed, instanceId: 'replacement instance' }
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [replacement] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [replacement] })
 	assert.equal(await resolveAccept(websiteTabConnections, previousAccept), false)
 	assert.equal(wasForwardedToSigner(), false)
 	assert.equal((await getStoredRequest()).instanceId, replacement.instanceId)

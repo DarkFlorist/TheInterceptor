@@ -14,7 +14,7 @@ import { waitForBackgroundTasks } from './backgroundTasksTestHarness.js'
 
 // These races append an accepted transaction, so provide a successful reviewed result rather than the shared fixture's empty visualisation.
 async function createAcceptForRefreshRace() {
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [withSimulatedTransactionResult(pendingTransaction)] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [withSimulatedTransactionResult(pendingTransaction)] })
 	return await createAcceptConfirmation(uniqueRequestIdentifier)
 }
 

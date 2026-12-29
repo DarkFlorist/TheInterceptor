@@ -2,7 +2,7 @@ import { captureStorageWritesTo, writeLocalStorage } from './localStorageWrites.
 import type { StorageWriteValue } from './storageWriteTracking.js'
 import * as funtypes from 'funtypes'
 import { EthereumAddress, EthereumAddressOrMissing, LiteralConverterParserFactory, serialize } from '../types/wire-types.js'
-import { PendingChainChangeConfirmationPromise, PendingFetchSimulationStackRequestPromise, RpcConnectionStatus, StoredWatchAssetRequest, TabState } from '../types/user-interface-types.js'
+import { PendingChainChangeConfirmationPromise, PendingFetchSimulationStackRequestPromise, RpcConnectionStatus, StoredWatchAssetRequest } from '../types/user-interface-types.js'
 import { BlockTimeManipulation, EthereumSubscriptionsAndFilters, InterceptorTransactionStack, StoredCompleteVisualizedSimulationCodec } from '../types/visualizer-types.js'
 import { AddressBookEntries, AddressBookEntry, EntrySource } from '../types/addressBookTypes.js'
 import { Page } from '../types/exportedSettingsTypes.js'
@@ -14,7 +14,6 @@ import { ENSLabelHashes, ENSNameHashes } from '../types/ens.js'
 import { UnexpectedErrorOccured } from '../types/interceptor-reply-messages.js'
 import { InterceptorErrorDiagnostic } from '../types/errorDiagnostics.js'
 import { InterceptedRequestForward } from '../types/interceptor-messages.js'
-import { ICON_ACCESS_DENIED } from './constants.js'
 import { hasOwnKey } from './typescript.js'
 
 type IdsOfOpenedTabs = funtypes.Static<typeof IdsOfOpenedTabs>
@@ -68,39 +67,11 @@ const startupStorageCodecs = {
 }
 
 export type StartupStorageValues = { [Key in keyof typeof startupStorageCodecs]: funtypes.Static<typeof startupStorageCodecs[Key]> }
-const startupStorageValueCodecs: { [Key in keyof StartupStorageValues]: funtypes.Codec<StartupStorageValues[Key]> } = startupStorageCodecs
+export const startupStorageValueCodecs: { [Key in keyof StartupStorageValues]: funtypes.Codec<StartupStorageValues[Key]> } = startupStorageCodecs
 
 // Tracked keys have one write owner: the tracked local-storage facade. Other storage schemas and read-time repair exclude them, so a stale read cannot overwrite an explicit mode change.
 type TrackedLocalStorageValues = Pick<StartupStorageValues, 'simulationMode'>
-type TrackedLocalStorageKey = keyof TrackedLocalStorageValues
-type StartupStorageRepairWriters = { [Key in keyof StartupStorageValues]: ((value: StartupStorageValues[Key]) => Promise<void>) | undefined }
-type RequiredStartupStorageRepairs = { [Key in Exclude<keyof StartupStorageValues, TrackedLocalStorageKey>]: (value: StartupStorageValues[Key]) => Promise<void> } & { readonly [Key in TrackedLocalStorageKey]: undefined }
-// Every startup key declares its repair policy; only tracked keys may explicitly decline repair.
-const startupStorageDefaultWriters: StartupStorageRepairWriters = {
-	simulationMode: undefined,
-	independentActiveSimulationAddress: async (value) => await browserStorageLocalSet({ independentActiveSimulationAddress: value }),
-	activeSigningSafeAddress: async (value) => await browserStorageLocalSet({ activeSigningSafeAddress: value }),
-	openedPageV2: async (value) => await browserStorageLocalSet({ openedPageV2: value }),
-	useSignersAddressAsActiveAddress: async (value) => await browserStorageLocalSet({ useSignersAddressAsActiveAddress: value }),
-	websiteAccess: async (value) => await browserStorageLocalSet({ websiteAccess: value }),
-	activeRpcNetwork: async (value) => await browserStorageLocalSet({ activeRpcNetwork: value }),
-	makeCurrentAddressRich: async (value) => await browserStorageLocalSet({ makeCurrentAddressRich: value }),
-	fixedAddressRichList: async (value) => await browserStorageLocalSet({ fixedAddressRichList: value }),
-	signingAddressPreferences: async (value) => await browserStorageLocalSet({ signingAddressPreferences: value }),
-} satisfies RequiredStartupStorageRepairs
-
-export async function getStartupStorageValueOrDefault<Key extends keyof StartupStorageValues>(storedItems: Readonly<Record<string, unknown>>, key: Key, defaultValue: StartupStorageValues[Key]): Promise<StartupStorageValues[Key]> {
-	const rawValue = storedItems[key]
-	// Check presence before decoding: the stored 'missing' marker decodes to undefined, but represents an explicitly cleared address and must not select the default.
-	if (!hasOwnKey(storedItems, key) || rawValue === undefined) return defaultValue
-	const parsedValue = startupStorageValueCodecs[key].safeParse(rawValue)
-	if (parsedValue.success) return parsedValue.value
-	console.warn(`${ key } was corrupt:`)
-	console.warn(rawValue)
-	await startupStorageDefaultWriters[key]?.(defaultValue)
-	return defaultValue
-}
-
+export type TrackedLocalStorageKey = keyof TrackedLocalStorageValues
 const { independentActiveSimulationAddress, activeSigningSafeAddress, ...startupStoragePartialCodecs } = startupStorageCodecs
 
 // ReadonlyPartial drops a property whose serialized value represents `undefined`. These presence-aware alternatives preserve the distinction between "not stored" and "explicitly cleared", which independent address update paths rely on.
@@ -148,7 +119,7 @@ const LocalStorageItemsRuntype = funtypes.Intersect(funtypes.ReadonlyPartial({
 export type LocalStorageItems = funtypes.Static<typeof LocalStorageItemsRuntype>
 const LocalStorageItems: typeof LocalStorageItemsRuntype = LocalStorageItemsRuntype
 
-type LocalStorageKey = funtypes.Static<typeof LocalStorageKey>
+export type LocalStorageKey = funtypes.Static<typeof LocalStorageKey>
 const LocalStorageKey = funtypes.Union(
 	funtypes.Literal('activeSigningAddress'),
 	funtypes.Literal('activeSigningSafeAddress'),
@@ -221,16 +192,12 @@ export async function browserStorageLocalGet2Result(keys: LocalStorageKey2 | Loc
 	}
 }
 
-export async function browserStorageLocalSet2(items: LocalStorageItems2) {
-	return await writeLocalStorage(serialize(LocalStorageItems2, items))
-}
-
 // Stored entries that could not be read. They are kept under a key of their own, which nothing reads back.
-type UnsupportedStorageEntries = { readonly kind: 'unsupportedPendingRequests' | 'unsupportedTerminalReplies', readonly entries: readonly unknown[] }
+export type UnsupportedStorageEntries = { readonly kind: 'unsupportedPendingRequests' | 'unsupportedTerminalReplies', readonly entries: readonly unknown[] }
 export type CombinedLocalStorageItems = LocalStorageItems & LocalStorageItems2
 
-// Saves items of both schemas in one storage write, so either all of them are stored or none. Only the module that owns a key may pass it, like for the single-schema setters.
-export async function browserStorageLocalSetTogether({ pendingTransactionsAndMessages, ...items }: CombinedLocalStorageItems, unsupported?: UnsupportedStorageEntries) {
+// Saves items of both schemas in one storage write, so either all of them are stored or none. Extension code writes through claimStorageKeys in ownedStorage.ts instead, so only the owner of a key can write it.
+export async function browserStorageLocalSet({ pendingTransactionsAndMessages, ...items }: CombinedLocalStorageItems, unsupported?: UnsupportedStorageEntries) {
 	await writeLocalStorage({
 		...serialize<LocalStorageItems, typeof LocalStorageItems>(LocalStorageItems, items),
 		...pendingTransactionsAndMessages === undefined ? {} : serialize<LocalStorageItems2, typeof LocalStorageItems2>(LocalStorageItems2, { pendingTransactionsAndMessages }),
@@ -257,35 +224,3 @@ export async function browserStorageLocalRemove(keys: LocalStorageKey | LocalSto
 }
 // One storage owner records all writes. Higher-level consumers capture only the typed key/value relevant to their decision; the writer knows no domain-specific policy.
 export const captureLocalStorageWritesTo = <Key extends TrackedLocalStorageKey>(key: Key, value: TrackedLocalStorageValues[Key] & StorageWriteValue) => captureStorageWritesTo(key, value)
-
-export async function browserStorageLocalSet(items: LocalStorageItems) {
-	const serialized = serialize(LocalStorageItems, items)
-	return await writeLocalStorage(serialized)
-}
-
-const getTabStateKey = (tabId: number): `tabState_${ number }` => `tabState_${ tabId }`
-
-type TabStateItems = funtypes.Static<typeof TabStateItems>
-export const TabStateItems = funtypes.Record(funtypes.String, TabState)
-const LEGACY_ACCESS_DENIED_SHIELD_ICON = '../img/head-access-denied-shield.png'
-
-function normalizeLegacyTabStateIcons(items: unknown) {
-	if (typeof items !== 'object' || items === null) return items
-	return Object.fromEntries(Object.entries(items).map(([key, value]) => {
-		if (typeof value !== 'object' || value === null || !('tabIconDetails' in value)) return [key, value]
-		const tabIconDetails = value.tabIconDetails
-		if (typeof tabIconDetails !== 'object' || tabIconDetails === null || !('icon' in tabIconDetails)) return [key, value]
-		if (tabIconDetails.icon !== LEGACY_ACCESS_DENIED_SHIELD_ICON) return [key, value]
-		return [key, { ...value, tabIconDetails: { ...tabIconDetails, icon: ICON_ACCESS_DENIED } }]
-	}))
-}
-
-export const parseTabStateItems = (items: unknown) => TabStateItems.parse(normalizeLegacyTabStateIcons(items))
-
-export async function getTabStateFromStorage(tabId: number) {
-	return parseTabStateItems(await browser.storage.local.get(getTabStateKey(tabId)))?.[getTabStateKey(tabId)] ?? undefined
-}
-export async function setTabStateToStorage(tabId: number, tabState: TabState) {
-	await writeLocalStorage({ [getTabStateKey(tabId)]: serialize(TabState, tabState) })
-}
-export const removeTabStateFromStorage = async (tabId: number) => await browser.storage.local.remove(getTabStateKey(tabId))

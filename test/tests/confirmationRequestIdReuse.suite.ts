@@ -15,7 +15,7 @@ const FIRST_MESSAGE = '0x6669727374'
 const REPLACEMENT_MESSAGE = '0x7265706c6163656d656e74'
 
 async function startPageConnection(messagesPostedToPage: unknown[] = []) {
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	browserMock.setLiveWindowIds([99])
 	browserMock.setLiveTabIds([99])
 	const socket = pageRequestIdentifier.requestSocket
@@ -571,7 +571,7 @@ test('an orphan-window lookup cannot reject a replacement that arrived during th
 	browserMock.setWindowGetHandler(async () => {
 		if (replacedDuringLookup) return
 		replacedDuringLookup = true
-		await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [replacement] })
+		await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [replacement] })
 		browserMock.setLiveWindowIds([100])
 	})
 	try {
@@ -594,7 +594,7 @@ test('a scheduled popup-close retry cannot reject a replacement under the same p
 	await modules.onCloseWindowOrTab(original.popupOrTabId, simulator.ethereum, simulator.tokenPriceService, connections)
 	browserMock.setStorageSetHandler(undefined)
 	const replacement = { ...original, instanceId: crypto.randomUUID() }
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [replacement] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [replacement] })
 	let retryReadTheQueue = false
 	browserMock.setStorageGetHandler(async (keys, readStoredItems) => {
 		if (Array.isArray(keys) && keys.includes('pendingTransactionsAndMessages')) retryReadTheQueue = true
@@ -632,7 +632,7 @@ test('a scheduled popup-close retry delivers the saved reply when a replacement 
 	}
 	assert.equal((await modules.getPendingTerminalReplies()).length, 1)
 	const replacement = { ...original, instanceId: crypto.randomUUID() }
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [replacement] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [replacement] })
 	await waitFor(async () => (await modules.getPendingTerminalReplies()).length === 0)
 	const rejections = messagesPostedToPage.filter((message) => isRecord(message) && message.requestId === pageRequestIdentifier.requestId && isRecord(message.error))
 	assert.equal(rejections.length, 1)
@@ -657,7 +657,7 @@ test('a scheduled popup-close retry delivers a reply that another handler saved 
 		if (!finishedByAnotherHandler && Array.isArray(keys) && keys.includes('pendingTransactionsAndMessages')) {
 			finishedByAnotherHandler = true
 			await modules.queueTerminalReply({ type: 'result', method: 'personal_sign', error: { code: 4001, message: 'Rejected by another handler' }, uniqueRequestIdentifier: pageRequestIdentifier })
-			await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [replacement] })
+			await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [replacement] })
 		}
 		return storedItems
 	})

@@ -5,7 +5,7 @@ import { GNOSIS_SAFE_EXECUTION_SIMULATION_EXECUTOR } from '../../app/ts/gnosisSa
 import { getCreatedGnosisSafeProposal } from '../../app/ts/gnosisSafe/gnosisSafePendingFlow.js'
 
 test('rejects EIP-7702 authorization lists before creating a Gnosis Safe proposal', async () => {
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.updateSafeTransactionStacks(() => [])
 	await modules.updateUserAddressBookEntries(() => [createGnosisSafeAddressBookEntry({
 		safeSimulationSignerAddress: recipientAddress,
@@ -71,7 +71,7 @@ test('rejects EIP-7702 authorization lists before creating a Gnosis Safe proposa
 
 test('shows stale local Gnosis Safe stack failures in the transaction confirmation', async () => {
 	fakeGnosisSafeContract.nonce = 1n
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.updateSafeTransactionStacks(() => [{
 		chainId: fakeRpcNetwork.chainId,
 		safeAddress: activeAddress,
@@ -137,7 +137,7 @@ test('shows stale local Gnosis Safe stack failures in the transaction confirmati
 	assert.equal(postedMessages.some((message) => isRecord(message) && message.type === 'forwardToSigner'), false)
 	assert.equal((await modules.getPendingTransactionsAndMessages())[0]?.transactionOrMessageCreationStatus, 'FailedToSimulate')
 
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.updateSafeTransactionStacks(() => [])
 	await modules.updateUserAddressBookEntries(() => modules.defaultActiveAddresses)
 })
@@ -168,7 +168,7 @@ test('reconciles executed Gnosis Safe operations before simulating the next prop
 		transactionIdentifier: 80n + BigInt(index),
 		signatures: [],
 	}))
-	await modules.browserStorageLocalSet2({
+	await modules.browserStorageLocalSet({
 		pendingTransactionsAndMessages: [{
 			...pendingTransaction,
 			uniqueRequestIdentifier: { requestId: 404, requestSocket: uniqueRequestIdentifier.requestSocket },
@@ -373,7 +373,7 @@ test('does not show simulation-mode stack setup in a Gnosis Safe signing confirm
 		makeCurrentAddressRich: true,
 		independentActiveSimulationAddress: activeAddress,
 	})
-	await modules.browserStorageLocalSet2({
+	await modules.browserStorageLocalSet({
 		pendingTransactionsAndMessages: [{
 			...pendingTransaction,
 			simulationMode: false,
@@ -618,7 +618,7 @@ test('reserves proposal nonces without counting overlapping direct Gnosis Safe e
 		safeTx,
 		executionGasLimit: 21_000n,
 	})
-	await modules.browserStorageLocalSet2({
+	await modules.browserStorageLocalSet({
 		pendingTransactionsAndMessages: [{
 			...pendingTransaction,
 			uniqueRequestIdentifier: { ...uniqueRequestIdentifier, requestId: 401 },
@@ -666,7 +666,7 @@ test('refreshes pending Gnosis Safe intent without charging gas to the Gnosis Sa
 		input: hexToBytes('0xa9059cbb'),
 	}, 0n)
 	const safeTxHash = BigInt(getGnosisSafeTxHash(safeTx))
-	await modules.browserStorageLocalSet2({
+	await modules.browserStorageLocalSet({
 		pendingTransactionsAndMessages: [{
 			...pendingTransaction,
 			originalRequestParameters: transactionParams,
@@ -725,7 +725,7 @@ test('refreshes direct Gnosis Safe execution without charging gas to the signer'
 			maxPriorityFeePerGas: '0x42',
 		}],
 	})
-	await modules.browserStorageLocalSet2({
+	await modules.browserStorageLocalSet({
 		pendingTransactionsAndMessages: [{
 			...pendingTransaction,
 			activeAddress: recipientAddress,
@@ -762,7 +762,7 @@ test('atomic Gnosis Safe batch preparation and simulation preserve one nonce and
 	const { dataStringWith0xStart } = await import('../../app/ts/utils/bigint.js')
 	const { SendTransactionParams } = await import('../../app/ts/types/JsonRpc-types.js')
 	await modules.updateSafeTransactionStacks(() => [])
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.updateUserAddressBookEntries(() => [createGnosisSafeAddressBookEntry({ safeVersion: '1.4.1' })])
 	fakeGnosisSafeContract.owners = [recipientAddress]
 	const input = encodeGnosisSafeBatch([{ to: recipientAddress, value: 0n, data: new Uint8Array([1]) }, { to: recipientAddress, value: 5n, data: new Uint8Array([2]) }])
@@ -799,7 +799,7 @@ test('on-chain Gnosis Safe message review context is bound to calldata and stays
 	const { SendTransactionParams } = await import('../../app/ts/types/JsonRpc-types.js')
 	const { prepareGnosisSafeTransactionConfirmation } = await import('../../app/ts/background/gnosisSafeTransactionConfirmation.js')
 	await modules.updateSafeTransactionStacks(() => [])
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.updateUserAddressBookEntries(() => [createGnosisSafeAddressBookEntry({ safeVersion: '1.4.1' })])
 	fakeGnosisSafeContract.owners = [recipientAddress]
 	const review = { text: 'Approve this Gnosis Safe message', isTypedData: false }

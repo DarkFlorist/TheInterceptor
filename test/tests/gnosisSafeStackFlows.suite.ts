@@ -64,7 +64,7 @@ test('extension Gnosis Safe stack import merges owner signatures into proposal a
 			},
 		}],
 	}))
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	const importedStack = {
 		...localStack,
 		transactions: [{

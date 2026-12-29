@@ -158,7 +158,6 @@ async function loadModules() {
 		TokenPriceService: priceEstimator.TokenPriceService,
 		defaultActiveAddresses: settings.defaultActiveAddresses,
 		browserStorageLocalSet: storageUtils.browserStorageLocalSet,
-		browserStorageLocalSet2: storageUtils.browserStorageLocalSet2,
 		getPopupVisualisationForDisplay: popupVisualisationStorage.getPopupVisualisationForDisplay,
 		refreshPopupVisualisationForOpenConsumer: popupVisualisationUpdater.refreshPopupVisualisationForOpenConsumer,
 		serialize: wireTypes.serialize,
@@ -452,7 +451,7 @@ describe('SafeTx confirm transaction metadata', () => {
 			activeRpcNetwork: fakeRpcNetwork,
 			userAddressBookEntriesV3: modules.defaultActiveAddresses,
 		})
-		await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [createPendingGnosisSafeTxMessage(modules, fakeRpcNetwork)] })
+		await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [createPendingGnosisSafeTxMessage(modules, fakeRpcNetwork)] })
 		const storedVisualisation = { ...await modules.getPopupVisualisationForDisplay(), simulationId: 77 }
 		const refreshError = new Error('Unexpected visualizer failure')
 		let reportedError: unknown
@@ -517,7 +516,7 @@ describe('SafeTx confirm transaction metadata', () => {
 			activeRpcNetwork: fakeRpcNetwork,
 			userAddressBookEntriesV3: modules.defaultActiveAddresses,
 		})
-		await modules.browserStorageLocalSet2({
+		await modules.browserStorageLocalSet({
 			pendingTransactionsAndMessages: [createPendingGnosisSafeTxMessage(modules, fakeRpcNetwork)],
 		})
 
@@ -566,7 +565,7 @@ describe('SafeTx confirm transaction metadata', () => {
 			activeRpcNetwork: fakeRpcNetwork,
 			userAddressBookEntriesV3: modules.defaultActiveAddresses,
 		})
-		await modules.browserStorageLocalSet2({
+		await modules.browserStorageLocalSet({
 			pendingTransactionsAndMessages: [createPendingGnosisSafeTxMessage(modules, fakeRpcNetwork)],
 		})
 

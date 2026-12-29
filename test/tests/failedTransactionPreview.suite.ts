@@ -126,7 +126,7 @@ function supersedeDuringAddressLookup(ethereum: InstanceType<typeof modules.Ethe
 
 // Opens the confirmation dialog the way a website's eth_sendTransaction does, and checks that the website's request is left waiting for the user instead of being rejected.
 async function openTransactionConfirmation(confirmationSimulator: ReturnType<typeof createFeeValidatingSimulator>, transactionParams: SendTransactionParams) {
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await (await import('../../app/ts/background/settings.js')).changeSimulationMode({ simulationMode: true, rpcNetwork: fakeRpcNetwork, activeSimulationAddress: activeAddress })
 	const websiteTabConnections = new Map([[uniqueRequestIdentifier.requestSocket.tabId, {
 		connections: {
@@ -350,7 +350,7 @@ test('stores the names of a metadata refresh on a successful run from before a b
 		simulateWithZeroBaseFee: false,
 		transactions: [{ signedTransaction, website, created, originalRequestParameters, transactionIdentifier }],
 	}]
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [{
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [{
 		...pendingTransaction,
 		popupVisualisation: { ...successfulPopupVisualisation, data: { ...successfulRun, confirmationRunId: runBeforeRestart, simulationState: { ...successfulRun.simulationState, simulationStateInput } } },
 	}] })

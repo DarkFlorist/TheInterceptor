@@ -2,9 +2,12 @@ import { DEFAULT_ACTIVE_ADDRESSES } from '../config/defaults.js'
 import { type AddressBookEntries, AddressBookEntry, type ChainIdWithUniversal, LegacyErc20TokenEntry, doAddressBookChainIdsMatch } from '../types/addressBookTypes.js'
 import { getAddressBookEntriesForChainIdMorePreciseFirst } from '../utils/addressBook.js'
 import { isValidErc20Decimals } from '../utils/erc20.js'
-import { browserStorageLocalGet, browserStorageLocalSafeParseGet, browserStorageLocalSet } from '../utils/storageUtils.js'
+import { type StorageWrite, claimStorageKeys, mergeStorageWrites } from '../utils/ownedStorage.js'
+import { browserStorageLocalGet, browserStorageLocalSafeParseGet } from '../utils/storageUtils.js'
 import { newAddressBookRevisionStorageWrite } from './addressBookRevision.js'
-import { type StorageWrite, runSettingsStorageTransaction } from './settingsStorageTransaction.js'
+import { runSettingsStorageTransaction } from './settingsStorageTransaction.js'
+
+const storage = claimStorageKeys(['userAddressBookEntries', 'userAddressBookEntriesV2', 'userAddressBookEntriesV3'])
 
 export function repairLegacyAddressBookEntry(rawEntry: unknown): AddressBookEntry | undefined {
 	const parsedEntry = AddressBookEntry.safeParse(rawEntry)
@@ -29,22 +32,22 @@ export async function getUserAddressBookEntries(): Promise<AddressBookEntries> {
 	if (rawEntries === undefined) return DEFAULT_ACTIVE_ADDRESSES
 	const repairedEntries = repairLegacyAddressBookEntries(rawEntries)
 	if (repairedEntries !== undefined) {
-		await browserStorageLocalSet({ userAddressBookEntriesV3: repairedEntries })
+		await storage.set({ userAddressBookEntriesV3: repairedEntries })
 		return repairedEntries
 	}
 	console.warn('userAddressBookEntriesV3 was corrupt:')
 	console.warn(rawEntries)
-	await browserStorageLocalSet({ userAddressBookEntriesV3: DEFAULT_ACTIVE_ADDRESSES })
+	await storage.set({ userAddressBookEntriesV3: DEFAULT_ACTIVE_ADDRESSES })
 	return DEFAULT_ACTIVE_ADDRESSES
 }
 export const getUserAddressBookEntriesForChainId = async (chainId: ChainIdWithUniversal) => (await getUserAddressBookEntries()).filter((entry) => entry.chainId === chainId || (entry.chainId === undefined && chainId === 1n) || entry.chainId === 'AllChains')
 export const getUserAddressBookEntriesForChainIdMorePreciseFirst = async (chainId: ChainIdWithUniversal) => getAddressBookEntriesForChainIdMorePreciseFirst(await getUserAddressBookEntries(), chainId)
 
 // A write that changes which entries are stored is one of the following two, so its caller has to say whether stored results need relabelling. Repairs that only bring stored entries into a readable form are not changes in this sense.
-export const addressBookEditStorageWrite = (userAddressBookEntriesV3: AddressBookEntries): StorageWrite => ({ userAddressBookEntriesV3, ...newAddressBookRevisionStorageWrite() })
+export const addressBookEditStorageWrite = (userAddressBookEntriesV3: AddressBookEntries): StorageWrite => mergeStorageWrites(storage.prepare({ userAddressBookEntriesV3 }), newAddressBookRevisionStorageWrite())
 
 // Keeps the revision, because no publication follows a cached on-chain lookup: the simulation that looked the address up already carries the name in its own result. A new revision would make the next startup resume a publication that was never interrupted.
-const addressBookLookupCacheStorageWrite = (userAddressBookEntriesV3: AddressBookEntries): StorageWrite => ({ userAddressBookEntriesV3 })
+const addressBookLookupCacheStorageWrite = (userAddressBookEntriesV3: AddressBookEntries): StorageWrite => storage.prepare({ userAddressBookEntriesV3 })
 
 export async function updateUserAddressBookEntries(updateFunc: (prevState: AddressBookEntries) => AddressBookEntries) {
 	await runSettingsStorageTransaction(async () => ({ writes: [addressBookEditStorageWrite(updateFunc(await getUserAddressBookEntries()))], result: undefined }))
@@ -53,9 +56,20 @@ export async function updateUserAddressBookEntries(updateFunc: (prevState: Addre
 // Empty the migration source in the destination commit so a crash before removing the old key cannot replay old labels over subsequent edits.
 export async function commitAddressBookMigration(source: 'v1' | 'v2', updateFunc: (prevState: AddressBookEntries) => AddressBookEntries) {
 	await runSettingsStorageTransaction(async () => {
-		if (source === 'v2') return { writes: [{ ...addressBookEditStorageWrite(updateFunc(await getUserAddressBookEntries())), userAddressBookEntriesV2: [] }], result: undefined }
+		if (source === 'v2') return { writes: [addressBookEditStorageWrite(updateFunc(await getUserAddressBookEntries())), storage.prepare({ userAddressBookEntriesV2: [] })], result: undefined }
 		const entries = (await browserStorageLocalGet('userAddressBookEntriesV2')).userAddressBookEntriesV2 ?? DEFAULT_ACTIVE_ADDRESSES
-		return { writes: [{ userAddressBookEntries: [], userAddressBookEntriesV2: updateFunc(entries) }], result: undefined }
+		return { writes: [storage.prepare({ userAddressBookEntries: [], userAddressBookEntriesV2: updateFunc(entries) })], result: undefined }
+	})
+}
+
+export const removeLegacyAddressBook = async (key: 'userAddressBookEntries' | 'userAddressBookEntriesV2') => await storage.remove(key)
+
+// Stores the entries in a newer format, or nothing when migrate returns undefined. Keeps the revision, because the same entries stay stored.
+export async function migrateUserAddressBookEntryFormat(migrate: (rawEntries: unknown) => AddressBookEntries | undefined) {
+	await runSettingsStorageTransaction(async () => {
+		const { userAddressBookEntriesV3: rawEntries } = await browser.storage.local.get('userAddressBookEntriesV3')
+		const migratedEntries = migrate(rawEntries)
+		return { writes: migratedEntries === undefined ? [] : [storage.prepare({ userAddressBookEntriesV3: migratedEntries })], result: undefined }
 	})
 }
 

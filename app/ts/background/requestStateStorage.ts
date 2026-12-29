@@ -8,11 +8,16 @@ import { getLargeStateValue, prepareLargeStateWrite, setLargeStateValues } from 
 import { getPendingRequestInstanceKey, isSamePendingRequestInstance } from '../utils/pendingRequestIdentity.js'
 import { type UniqueRequestIdentifier, doesUniqueRequestIdentifiersMatch } from '../utils/requests.js'
 import { Semaphore } from '../utils/semaphore.js'
-import { browserStorageLocalGet2Result, browserStorageLocalSet2, browserStorageLocalSetTogether } from '../utils/storageUtils.js'
+import { claimStorageKeys } from '../utils/ownedStorage.js'
+import { browserStorageLocalGet2Result } from '../utils/storageUtils.js'
 import { replaceElementInReadonlyArray } from '../utils/typed-arrays.js'
 import { saveTerminalReplyWithState } from './pendingTerminalReplies.js'
 
-// Lock order: transactionStateSemaphore, pendingTransactionsSemaphore, then the locks inside largeStateStore.ts and pendingTerminalReplies.ts. Those two are private to their modules, which take none of the others while holding them, so they always come last. Only this module takes the first two, and the callbacks it accepts from callers are synchronous, so no caller can take a lock out of order. A request is checked and concluded under the pending lock even though that reads its receipt, because it could otherwise be reported as denied after it was added to the stack.
+const storage = claimStorageKeys(['pendingTransactionsAndMessages'])
+
+// These are the only two locks of this module. A confirmation takes both, transactionStateSemaphore first. Callbacks from other modules are synchronous, so they cannot take a lock while one of these is held, and largeStateStore.ts and pendingTerminalReplies.ts call nothing that takes these while holding their own.
+const transactionStateSemaphore = new Semaphore(1)
+// A request is checked and concluded under this lock even though that reads its receipt, because it could otherwise be reported as denied after it was added to the stack.
 const pendingTransactionsSemaphore = new Semaphore(1)
 async function readPendingTransactionsAndMessages() {
 	const result = await browserStorageLocalGet2Result('pendingTransactionsAndMessages')
@@ -33,7 +38,7 @@ async function readPendingTransactionsAndMessagesWithRecovery(): Promise<readonl
 	}
 	console.warn('Quarantined unsupported pending requests', unsupported.length)
 	// One write, so a restart cannot copy the same unreadable requests again.
-	await browserStorageLocalSetTogether({ pendingTransactionsAndMessages: recovered }, { kind: 'unsupportedPendingRequests', entries: unsupported })
+	await storage.set({ pendingTransactionsAndMessages: recovered }, { kind: 'unsupportedPendingRequests', entries: unsupported })
 	return recovered
 }
 
@@ -47,7 +52,7 @@ export const clearPendingTransactions = async () => await updatePendingTransacti
 async function updatePendingTransactionOrMessages(update: (pendingTransactionsOrMessages: readonly PendingTransactionOrSignableMessage[]) => readonly PendingTransactionOrSignableMessage[]) {
 	return await pendingTransactionsSemaphore.execute(async () => {
 		const pendingTransactionsAndMessages = update(await readPendingTransactionsAndMessagesWithRecovery())
-		await browserStorageLocalSet2({ pendingTransactionsAndMessages })
+		await storage.set({ pendingTransactionsAndMessages })
 	})
 }
 
@@ -113,7 +118,7 @@ export async function finishPendingRequestInstance<Reply extends InterceptedRequ
 		const request = pending.find((other) => isSamePendingRequestInstance(other, instance))
 		if (request === undefined) return undefined
 		const reply = createReply(request, await lookUpConfirmationReceipt(request))
-		await saveTerminalReplyWithState(reply, { pendingTransactionsAndMessages: pending.filter((other) => other !== request) })
+		await saveTerminalReplyWithState(reply, storage.prepare({ pendingTransactionsAndMessages: pending.filter((other) => other !== request) }))
 		return reply
 	})
 }
@@ -128,9 +133,6 @@ export async function removePendingTransactionOrMessage(instance: PendingRequest
 }
 
 // Large-state getters share getLargeStateValue's failure contract: defaults apply only to absent values. Invalid stored data is preserved and rejects the read, except for the rebuildable popup visualisation. Rejections abort updates and reach the owning request/task boundary (e.g. catchAllErrorsAndCall in background-startup.ts), which reports the error; recovery is a later retry, never an empty-state write.
-// See pendingTransactionsSemaphore for the lock order.
-const transactionStateSemaphore = new Semaphore(1)
-
 type StackConfirmation = { readonly instance: PendingRequestInstance, readonly result: string }
 type StackWrites = readonly ReturnType<typeof prepareLargeStateWrite>[]
 type CommitStackWrites = (writes: StackWrites) => Promise<void>

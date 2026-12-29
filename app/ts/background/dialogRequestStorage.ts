@@ -3,16 +3,19 @@ import type { AddressBookEntries } from '../types/addressBookTypes.js'
 import type { PendingChainChangeConfirmationPromise, PendingFetchSimulationStackRequestPromise, StoredWatchAssetRequest } from '../types/user-interface-types.js'
 import { type UniqueRequestIdentifier, doesUniqueRequestIdentifiersMatch } from '../utils/requests.js'
 import { Semaphore } from '../utils/semaphore.js'
-import { browserStorageLocalGet, browserStorageLocalRemove, browserStorageLocalSet } from '../utils/storageUtils.js'
+import { claimStorageKeys } from '../utils/ownedStorage.js'
+import { browserStorageLocalGet } from '../utils/storageUtils.js'
 import { createStoredValueRepository } from '../utils/storedValue.js'
 import { addressBookEditStorageWrite, getUserAddressBookEntries } from './addressBookStorage.js'
 import { runSettingsStorageTransaction } from './settingsStorageTransaction.js'
 
+const storage = claimStorageKeys(['chainChangeConfirmationPromise', 'fetchSimulationStackRequestPromise', 'pendingInterceptorAccessRequests', 'pendingWatchAssetRequests'])
+
 const chainChangeConfirmationRepository = createStoredValueRepository<PendingChainChangeConfirmationPromise | undefined>({
 	read: async () => (await browserStorageLocalGet('chainChangeConfirmationPromise'))?.chainChangeConfirmationPromise ?? undefined,
 	write: async (chainChangeConfirmationPromise) => {
-		if (chainChangeConfirmationPromise === undefined) return await browserStorageLocalRemove('chainChangeConfirmationPromise')
-		await browserStorageLocalSet({ chainChangeConfirmationPromise })
+		if (chainChangeConfirmationPromise === undefined) return await storage.remove('chainChangeConfirmationPromise')
+		await storage.set({ chainChangeConfirmationPromise })
 	},
 	getDefault: () => undefined,
 })
@@ -25,8 +28,8 @@ export async function clearChainChangeConfirmationPromiseIfOwnedBy(uniqueRequest
 const fetchSimulationStackRequestRepository = createStoredValueRepository<PendingFetchSimulationStackRequestPromise | undefined>({
 	read: async () => (await browserStorageLocalGet('fetchSimulationStackRequestPromise'))?.fetchSimulationStackRequestPromise ?? undefined,
 	write: async (fetchSimulationStackRequestPromise) => {
-		if (fetchSimulationStackRequestPromise === undefined) return await browserStorageLocalRemove('fetchSimulationStackRequestPromise')
-		await browserStorageLocalSet({ fetchSimulationStackRequestPromise })
+		if (fetchSimulationStackRequestPromise === undefined) return await storage.remove('fetchSimulationStackRequestPromise')
+		await storage.set({ fetchSimulationStackRequestPromise })
 	},
 	getDefault: () => undefined,
 })
@@ -38,7 +41,7 @@ export async function clearFetchSimulationStackRequestPromiseIfOwnedBy(uniqueReq
 
 const pendingAccessRequestsRepository = createStoredValueRepository<PendingAccessRequests>({
 	read: async () => (await browserStorageLocalGet('pendingInterceptorAccessRequests')).pendingInterceptorAccessRequests,
-	write: async (pendingInterceptorAccessRequests) => { await browserStorageLocalSet({ pendingInterceptorAccessRequests }) },
+	write: async (pendingInterceptorAccessRequests) => { await storage.set({ pendingInterceptorAccessRequests }) },
 	getDefault: () => [],
 })
 export const getPendingAccessRequests = pendingAccessRequestsRepository.get
@@ -53,7 +56,7 @@ export async function clearPendingAccessRequests() {
 const watchAssetLock = new Semaphore(1)
 const pendingWatchAssetRequestsRepository = createStoredValueRepository<readonly StoredWatchAssetRequest[]>({
 	read: async () => (await browserStorageLocalGet('pendingWatchAssetRequests')).pendingWatchAssetRequests,
-	write: async (pendingWatchAssetRequests) => { await browserStorageLocalSet({ pendingWatchAssetRequests }) },
+	write: async (pendingWatchAssetRequests) => { await storage.set({ pendingWatchAssetRequests }) },
 	getDefault: () => [],
 })
 export const getPendingWatchAssetRequests = pendingWatchAssetRequestsRepository.get
@@ -67,6 +70,6 @@ export async function commitWatchedAsset(id: UniqueRequestIdentifier, add: (entr
 		const remaining = requests.filter((request) => !doesUniqueRequestIdentifiersMatch(request.request.uniqueRequestIdentifier, id))
 		if (remaining.length === requests.length) return { writes: [], result: false }
 		const entries = add(await getUserAddressBookEntries())
-		return { writes: [addressBookEditStorageWrite(entries), { pendingWatchAssetRequests: refresh(remaining, entries) }], result: true }
+		return { writes: [addressBookEditStorageWrite(entries), storage.prepare({ pendingWatchAssetRequests: refresh(remaining, entries) })], result: true }
 	}))
 }

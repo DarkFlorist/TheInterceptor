@@ -1,7 +1,10 @@
 import type { InterceptorErrorDiagnostic } from '../types/errorDiagnostics.js'
 import type { UnexpectedErrorOccured } from '../types/interceptor-reply-messages.js'
 import { Semaphore } from '../utils/semaphore.js'
-import { browserStorageLocalGet, browserStorageLocalRemove, browserStorageLocalSafeParseGet, browserStorageLocalSet } from '../utils/storageUtils.js'
+import { claimStorageKeys } from '../utils/ownedStorage.js'
+import { browserStorageLocalGet, browserStorageLocalSafeParseGet } from '../utils/storageUtils.js'
+
+const storage = claimStorageKeys(['interceptorErrorDiagnostics', 'latestUnexpectedError'])
 
 const MAX_INTERCEPTOR_ERROR_DIAGNOSTICS = 50
 const interceptorErrorDiagnosticsSemaphore = new Semaphore(1)
@@ -12,7 +15,7 @@ export async function getInterceptorErrorDiagnostics(): Promise<readonly Interce
 	} catch (error) {
 		console.warn('interceptorErrorDiagnostics were corrupt:')
 		console.warn(error)
-		await browserStorageLocalRemove('interceptorErrorDiagnostics')
+		await storage.remove('interceptorErrorDiagnostics')
 		return []
 	}
 }
@@ -20,19 +23,19 @@ export async function getInterceptorErrorDiagnostics(): Promise<readonly Interce
 export async function appendInterceptorErrorDiagnostic(diagnostic: InterceptorErrorDiagnostic) {
 	await interceptorErrorDiagnosticsSemaphore.execute(async () => {
 		const diagnostics = await getInterceptorErrorDiagnostics()
-		await browserStorageLocalSet({
+		await storage.set({
 			interceptorErrorDiagnostics: [...diagnostics, diagnostic].slice(-MAX_INTERCEPTOR_ERROR_DIAGNOSTICS),
 		})
 	})
 }
 
 export async function clearInterceptorErrorDiagnostics() {
-	await browserStorageLocalRemove('interceptorErrorDiagnostics')
+	await storage.remove('interceptorErrorDiagnostics')
 }
 
 export async function setLatestUnexpectedError(latestUnexpectedError: UnexpectedErrorOccured | undefined) {
-	if (latestUnexpectedError === undefined) return await browserStorageLocalRemove('latestUnexpectedError')
-	return await browserStorageLocalSet({ latestUnexpectedError })
+	if (latestUnexpectedError === undefined) return await storage.remove('latestUnexpectedError')
+	return await storage.set({ latestUnexpectedError })
 }
 
 export async function getLatestUnexpectedError(): Promise<UnexpectedErrorOccured | undefined> {
@@ -42,6 +45,6 @@ export async function getLatestUnexpectedError(): Promise<UnexpectedErrorOccured
 	if (rawError === undefined) return undefined
 	console.warn('latestUnexpectedError was corrupt:')
 	console.warn(rawError)
-	await browserStorageLocalRemove('latestUnexpectedError')
+	await storage.remove('latestUnexpectedError')
 	return undefined
 }

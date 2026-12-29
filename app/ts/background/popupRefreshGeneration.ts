@@ -1,10 +1,13 @@
 import { reportLocalRecoveryAtAsyncBoundary } from '../utils/errorReports.js'
-import { browserStorageLocalGet, browserStorageLocalSet } from '../utils/storageUtils.js'
+import { claimStorageKeys } from '../utils/ownedStorage.js'
+import { browserStorageLocalGet } from '../utils/storageUtils.js'
 import { createStoredValueRepository } from '../utils/storedValue.js'
+
+const storage = claimStorageKeys(['popupRefreshGeneration'])
 
 const popupRefreshGenerationRepository = createStoredValueRepository({
 	read: async () => (await browserStorageLocalGet('popupRefreshGeneration')).popupRefreshGeneration,
-	write: async (popupRefreshGeneration) => { await browserStorageLocalSet({ popupRefreshGeneration }) },
+	write: async (popupRefreshGeneration) => { await storage.set({ popupRefreshGeneration }) },
 	getDefault: () => 0,
 })
 

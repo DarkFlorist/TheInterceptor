@@ -4,10 +4,12 @@ import { Semaphore } from '../utils/semaphore.js'
 import type { EthereumAddress } from '../types/wire-types.js'
 import type { Website, WebsiteAccessArray } from '../types/websiteAccessTypes.js'
 import type { BlockExplorer, RpcNetwork } from '../types/rpc.js'
-import { type LocalStorageItems, type RichListElement, browserStorageLocalGet, browserStorageLocalSafeParse, browserStorageLocalSet, getStartupStorageValueOrDefault, type StartupStorageValues } from '../utils/storageUtils.js'
-import { getRpcConfigurationStateWithStorageSnapshot } from './rpcConfigurationStorage.js'
+import { type RichListElement, type StartupStorageValues, type TrackedLocalStorageKey, browserStorageLocalGet, browserStorageLocalSafeParse, startupStorageValueCodecs } from '../utils/storageUtils.js'
+import { type StorageWrite, claimStorageKeys, commitStorageWrites, mergeStorageWrites } from '../utils/ownedStorage.js'
+import { hasOwnKey } from '../utils/typescript.js'
+import { activeRpcNetworkStorageWrite, getRpcConfigurationStateWithStorageSnapshot } from './rpcConfigurationStorage.js'
 import { getUserAddressBookEntries } from './addressBookStorage.js'
-import { runSettingsStorageTransaction, type StorageWrite } from './settingsStorageTransaction.js'
+import { runSettingsStorageTransaction } from './settingsStorageTransaction.js'
 
 import type { BlockTimeManipulation } from '../types/visualizer-types.js'
 import { DEFAULT_ACTIVE_ADDRESSES, DEFAULT_BLOCK_MANIPULATION, DEFAULT_RPCS } from '../config/defaults.js'
@@ -16,6 +18,8 @@ import { mergeStoredWebsiteMetadata, sanitizeWebsiteAccess } from '../utils/webs
 import type { SigningAddressPreference, SigningAddressPreferences } from '../types/signerTypes.js'
 import type { RpcConfigurationState } from './rpcConfigurationStorage.js'
 import { createRpcConfigurationUnavailableError } from '../utils/rpcConfigurationError.js'
+
+const storage = claimStorageKeys(['independentActiveSimulationAddress', 'activeSigningAddress', 'activeSigningSafeAddress', 'openedPageV2', 'useSignersAddressAsActiveAddress', 'websiteAccess', 'simulationMode', 'makeCurrentAddressRich', 'fixedAddressRichList', 'signingAddressPreferences', 'useTabsInsteadOfPopup', 'metamaskCompatibilityMode', 'safeAppsCompatibilityMode', 'preSimulationBlockTimeManipulation'])
 
 export const defaultActiveAddresses = DEFAULT_ACTIVE_ADDRESSES
 
@@ -43,6 +47,34 @@ const wethForChainId = new Map<string, EthereumAddress>([
 export const getDefaultBlockExplorer = (): BlockExplorer => ({ apiUrl: 'https://api.etherscan.io/v2/api', apiKey: 'PSW8C433Q667DVEX5BCRMGNAH9FSGFZ7Q8' })
 
 export const getWethForChainId = (chainId: bigint) => wethForChainId.get(chainId.toString())
+
+type StartupStorageRepairWriters = { [Key in keyof StartupStorageValues]: ((value: StartupStorageValues[Key]) => Promise<void>) | undefined }
+type RequiredStartupStorageRepairs = { [Key in Exclude<keyof StartupStorageValues, TrackedLocalStorageKey>]: (value: StartupStorageValues[Key]) => Promise<void> } & { readonly [Key in TrackedLocalStorageKey]: undefined }
+// Every startup key declares its repair policy; only tracked keys may explicitly decline repair.
+const startupStorageDefaultWriters: StartupStorageRepairWriters = {
+	simulationMode: undefined,
+	independentActiveSimulationAddress: async (value) => await storage.set({ independentActiveSimulationAddress: value }),
+	activeSigningSafeAddress: async (value) => await storage.set({ activeSigningSafeAddress: value }),
+	openedPageV2: async (value) => await storage.set({ openedPageV2: value }),
+	useSignersAddressAsActiveAddress: async (value) => await storage.set({ useSignersAddressAsActiveAddress: value }),
+	websiteAccess: async (value) => await storage.set({ websiteAccess: value }),
+	activeRpcNetwork: async (value) => await commitStorageWrites([activeRpcNetworkStorageWrite(value)]),
+	makeCurrentAddressRich: async (value) => await storage.set({ makeCurrentAddressRich: value }),
+	fixedAddressRichList: async (value) => await storage.set({ fixedAddressRichList: value }),
+	signingAddressPreferences: async (value) => await storage.set({ signingAddressPreferences: value }),
+} satisfies RequiredStartupStorageRepairs
+
+async function getStartupStorageValueOrDefault<Key extends keyof StartupStorageValues>(storedItems: Readonly<Record<string, unknown>>, key: Key, defaultValue: StartupStorageValues[Key]): Promise<StartupStorageValues[Key]> {
+	const rawValue = storedItems[key]
+	// Check presence before decoding: the stored 'missing' marker decodes to undefined, but represents an explicitly cleared address and must not select the default.
+	if (!hasOwnKey(storedItems, key) || rawValue === undefined) return defaultValue
+	const parsedValue = startupStorageValueCodecs[key].safeParse(rawValue)
+	if (parsedValue.success) return parsedValue.value
+	console.warn(`${ key } was corrupt:`)
+	console.warn(rawValue)
+	await startupStorageDefaultWriters[key]?.(defaultValue)
+	return defaultValue
+}
 
 async function getParsedStorageValueOrDefault<Key extends keyof StartupStorageValues>(key: Key, defaultValue: StartupStorageValues[Key]): Promise<StartupStorageValues[Key]> {
 	return await getStartupStorageValueOrDefault(await browser.storage.local.get(key), key, defaultValue)
@@ -160,15 +192,15 @@ export async function getActiveRpcNetworkForConfigurationEditing(): Promise<RpcN
 	return snapshot.status === 'active-network-readable' ? snapshot.settings.activeRpcNetwork : undefined
 }
 
-export const pageStorageWrite = (openedPageV2: Page): StorageWrite => ({ openedPageV2 })
-export const setPage = async (page: Page) => await browserStorageLocalSet(pageStorageWrite(page))
+export const pageStorageWrite = (openedPageV2: Page): StorageWrite => storage.prepare({ openedPageV2 })
+export const setPage = async (page: Page) => await commitStorageWrites([pageStorageWrite(page)])
 export const getPage = async() => (await browserStorageLocalGet('openedPageV2'))?.openedPageV2 ?? { page: 'Home' }
 
 export async function getSigningAddressPreferences() {
 	return await getParsedStorageValueOrDefault('signingAddressPreferences', [])
 }
 
-export const signingAddressPreferencesStorageWrite = (signingAddressPreferences: SigningAddressPreferences): StorageWrite => ({ signingAddressPreferences })
+export const signingAddressPreferencesStorageWrite = (signingAddressPreferences: SigningAddressPreferences): StorageWrite => storage.prepare({ signingAddressPreferences })
 
 export async function rememberSigningAddressPreference(preference: SigningAddressPreference) {
 	await runSettingsStorageTransaction(async () => {
@@ -177,7 +209,7 @@ export async function rememberSigningAddressPreference(preference: SigningAddres
 	})
 }
 
-export const setMakeCurrentAddressRich = async (makeCurrentAddressRich: boolean) => await browserStorageLocalSet({ makeCurrentAddressRich })
+export const setMakeCurrentAddressRich = async (makeCurrentAddressRich: boolean) => await storage.set({ makeCurrentAddressRich })
 export const getStoredSimulationMode = async () => await getParsedStorageValueOrDefault('simulationMode', defaultSimulationMode)
 
 export const getMakeCurrentAddressRich = async() => await getParsedStorageValueOrDefault('makeCurrentAddressRich', false)
@@ -194,7 +226,7 @@ export async function updateMakeCurrentAddressRich(update: (makeCurrentAddressRi
 	})
 }
 
-export const setFixedMakeMeRichList = async (fixedAddressRichList: readonly RichListElement[]) => await browserStorageLocalSet({ fixedAddressRichList })
+export const setFixedMakeMeRichList = async (fixedAddressRichList: readonly RichListElement[]) => await storage.set({ fixedAddressRichList })
 export async function getFixedAddressRichList() { return await getParsedStorageValueOrDefault('fixedAddressRichList', []) }
 
 function toComparableRichListElement(element: RichListElement): RichListElement {
@@ -234,16 +266,13 @@ export async function trackPreviousActiveAddressForMakeMeRichList(previousActive
 	})
 }
 
-export const useSignersAddressAsActiveAddressStorageWrite = (useSignersAddressAsActiveAddress: boolean, currentSignerAddress: bigint | undefined = undefined): StorageWrite => ({
+export const useSignersAddressAsActiveAddressStorageWrite = (useSignersAddressAsActiveAddress: boolean, currentSignerAddress: bigint | undefined = undefined): StorageWrite => storage.prepare({
 	useSignersAddressAsActiveAddress,
 	...useSignersAddressAsActiveAddress === true ? { activeSigningAddress: currentSignerAddress } : {}
 })
 
 export async function setUseSignersAddressAsActiveAddress(useSignersAddressAsActiveAddress: boolean, currentSignerAddress: bigint | undefined = undefined) {
-	const storageUpdate = useSignersAddressAsActiveAddressStorageWrite(useSignersAddressAsActiveAddress, currentSignerAddress)
-	await browserStorageLocalSet(storageUpdate)
-	return storageUpdate
-
+	await commitStorageWrites([useSignersAddressAsActiveAddressStorageWrite(useSignersAddressAsActiveAddress, currentSignerAddress)])
 }
 
 export type SimulationModeChanges = {
@@ -255,19 +284,17 @@ export type SimulationModeChanges = {
 }
 
 export function simulationModeStorageWrite(changes: SimulationModeChanges): StorageWrite {
-	return {
+	const settingsWrite = storage.prepare({
 		simulationMode: changes.simulationMode,
-		...changes.rpcNetwork ? { activeRpcNetwork: changes.rpcNetwork }: {},
 		...'activeSimulationAddress' in changes ? { independentActiveSimulationAddress: changes.activeSimulationAddress } : {},
 		...'activeSigningAddress' in changes ? { activeSigningAddress: changes.activeSigningAddress }: {},
 		...'activeSigningSafeAddress' in changes ? { activeSigningSafeAddress: changes.activeSigningSafeAddress }: {},
-	}
+	})
+	return changes.rpcNetwork ? mergeStorageWrites(settingsWrite, activeRpcNetworkStorageWrite(changes.rpcNetwork)) : settingsWrite
 }
 
-export async function changeSimulationMode(changes: SimulationModeChanges): Promise<LocalStorageItems> {
-	const storageUpdate = simulationModeStorageWrite(changes)
-	await browserStorageLocalSet(storageUpdate)
-	return storageUpdate
+export async function changeSimulationMode(changes: SimulationModeChanges) {
+	await commitStorageWrites([simulationModeStorageWrite(changes)])
 }
 
 async function getNormalizedWebsiteAccessFromStorage() {
@@ -280,7 +307,7 @@ export async function getWebsiteAccess() {
 	return (await getNormalizedWebsiteAccessFromStorage()).sanitizedWebsiteAccess
 }
 
-export const websiteAccessStorageWrite = (websiteAccess: WebsiteAccessArray): StorageWrite => ({ websiteAccess: sanitizeWebsiteAccess(websiteAccess) })
+export const websiteAccessStorageWrite = (websiteAccess: WebsiteAccessArray): StorageWrite => storage.prepare({ websiteAccess: sanitizeWebsiteAccess(websiteAccess) })
 
 // Returns the stored value before and after the update so rollback transactions can restore only what this update changed.
 export async function updateWebsiteAccessWithSnapshots(updateFunc: (prevState: WebsiteAccessArray) => WebsiteAccessArray) {
@@ -313,16 +340,16 @@ export async function updateKnownWebsiteMetadata(website: Website) {
 }
 
 export const getUseTabsInsteadOfPopup = async() => (await browserStorageLocalGet('useTabsInsteadOfPopup'))?.useTabsInsteadOfPopup ?? false
-export const useTabsInsteadOfPopupStorageWrite = (useTabsInsteadOfPopup: boolean): StorageWrite => ({ useTabsInsteadOfPopup })
-export const setUseTabsInsteadOfPopup = async(useTabsInsteadOfPopup: boolean) => await browserStorageLocalSet(useTabsInsteadOfPopupStorageWrite(useTabsInsteadOfPopup))
+export const useTabsInsteadOfPopupStorageWrite = (useTabsInsteadOfPopup: boolean): StorageWrite => storage.prepare({ useTabsInsteadOfPopup })
+export const setUseTabsInsteadOfPopup = async(useTabsInsteadOfPopup: boolean) => await commitStorageWrites([useTabsInsteadOfPopupStorageWrite(useTabsInsteadOfPopup)])
 
 export const getMetamaskCompatibilityMode = async() => (await browserStorageLocalGet('metamaskCompatibilityMode'))?.metamaskCompatibilityMode ?? false
-export const metamaskCompatibilityModeStorageWrite = (metamaskCompatibilityMode: boolean): StorageWrite => ({ metamaskCompatibilityMode })
-export const persistMetamaskCompatibilityMode = async(metamaskCompatibilityMode: boolean) => await browserStorageLocalSet(metamaskCompatibilityModeStorageWrite(metamaskCompatibilityMode))
+export const metamaskCompatibilityModeStorageWrite = (metamaskCompatibilityMode: boolean): StorageWrite => storage.prepare({ metamaskCompatibilityMode })
+export const persistMetamaskCompatibilityMode = async(metamaskCompatibilityMode: boolean) => await commitStorageWrites([metamaskCompatibilityModeStorageWrite(metamaskCompatibilityMode)])
 
 export const getGnosisSafeAppsCompatibilityMode = async() => (await browserStorageLocalGet('safeAppsCompatibilityMode'))?.safeAppsCompatibilityMode ?? false
-export const gnosisSafeAppsCompatibilityModeStorageWrite = (safeAppsCompatibilityMode: boolean): StorageWrite => ({ safeAppsCompatibilityMode })
-export const setGnosisSafeAppsCompatibilityMode = async(safeAppsCompatibilityMode: boolean) => await browserStorageLocalSet(gnosisSafeAppsCompatibilityModeStorageWrite(safeAppsCompatibilityMode))
+export const gnosisSafeAppsCompatibilityModeStorageWrite = (safeAppsCompatibilityMode: boolean): StorageWrite => storage.prepare({ safeAppsCompatibilityMode })
+export const setGnosisSafeAppsCompatibilityMode = async(safeAppsCompatibilityMode: boolean) => await commitStorageWrites([gnosisSafeAppsCompatibilityModeStorageWrite(safeAppsCompatibilityMode)])
 
 // A backup requires a real selected network. Configuration repair remains available through the RPC editor and import; exporting must never invent an active selection.
 export async function exportSettingsAndAddressBook(): Promise<ExportedSettings> {
@@ -350,7 +377,7 @@ export async function exportSettingsAndAddressBook(): Promise<ExportedSettings> 
 	}
 }
 
-export const setPreSimulationBlockTimeManipulation = async (preSimulationBlockTimeManipulation: BlockTimeManipulation) => await browserStorageLocalSet({ preSimulationBlockTimeManipulation })
+export const setPreSimulationBlockTimeManipulation = async (preSimulationBlockTimeManipulation: BlockTimeManipulation) => await storage.set({ preSimulationBlockTimeManipulation })
 export const getPreSimulationBlockTimeManipulation = async() => (await browserStorageLocalGet('preSimulationBlockTimeManipulation'))?.preSimulationBlockTimeManipulation ?? DEFAULT_BLOCK_MANIPULATION
 
 // Use when the operation needs a decoded active network and its boundary handles RPC unavailability. Call getSettingsSnapshot when the operation can continue without an active network.

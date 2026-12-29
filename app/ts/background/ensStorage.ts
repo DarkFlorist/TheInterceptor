@@ -1,7 +1,10 @@
 import { isValidEnsName } from '../utils/ens.js'
 import { keccak256, namehash, stringToBytes } from '../utils/ethereumPrimitives.js'
 import { Semaphore } from '../utils/semaphore.js'
-import { browserStorageLocalGet, browserStorageLocalSet } from '../utils/storageUtils.js'
+import { claimStorageKeys } from '../utils/ownedStorage.js'
+import { browserStorageLocalGet } from '../utils/storageUtils.js'
+
+const storage = claimStorageKeys(['ensNameHashes', 'ensLabelHashes'])
 
 export const getEnsNodeHashes = async () => (await browserStorageLocalGet('ensNameHashes'))?.ensNameHashes ?? []
 
@@ -12,7 +15,7 @@ export async function addEnsNodeHash(name: string) {
 	await ensNodeHashesSemaphore.execute(async () => {
 		const oldEntries = await getEnsNodeHashes() || []
 		if (oldEntries.find((old) => old.nameHash === entry.nameHash)) return
-		return await browserStorageLocalSet({ ensNameHashes: [...oldEntries, entry] })
+		return await storage.set({ ensNameHashes: [...oldEntries, entry] })
 	})
 }
 
@@ -24,6 +27,6 @@ export async function addEnsLabelHash(label: string) {
 	await ensLabelHashesSemaphore.execute(async () => {
 		const oldEntries = await getEnsLabelHashes() || []
 		if (oldEntries.find((old) => old.labelHash === entry.labelHash)) return
-		return await browserStorageLocalSet({ ensLabelHashes: [...oldEntries, entry] })
+		return await storage.set({ ensLabelHashes: [...oldEntries, entry] })
 	})
 }

@@ -332,7 +332,6 @@ export async function loadModules() {
 		queueTerminalReplyAndAttemptDelivery: terminalReplyDelivery.queueTerminalReplyAndAttemptDelivery,
 		signerReply: providerMessageHandlers.signerReply,
 		ethAccountsReply: providerMessageHandlers.ethAccountsReply,
-		browserStorageLocalSet2: storageUtils.browserStorageLocalSet2,
 		browserStorageLocalSet: storageUtils.browserStorageLocalSet,
 		websiteSocketToString: backgroundUtils.websiteSocketToString,
 		serialize: wireTypes.serialize,
@@ -764,7 +763,7 @@ export const getPendingGnosisSafeProposal = (pending: PendingTransactionOrSignab
 export async function resetConfirmTransactionTestState() {
 	browserMock.reset()
 	resetFakeGnosisSafeContractState()
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [pendingTransaction] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [pendingTransaction] })
 	await modules.updateInterceptorTransactionStack(() => ({ operations: [] }))
 }
 export function createDisconnectedPort() {
