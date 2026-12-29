@@ -62,7 +62,7 @@ Object.defineProperty(globalThis, 'browser', { value: mockBrowser, configurable:
 Object.defineProperty(globalThis, 'chrome', { value: { runtime: { id: 'test-extension' } }, configurable: true, writable: true })
 
 const { getCurrentSimulationInput } = await import('../../app/ts/background/simulationUpdating.js')
-const { getInterceptorTransactionStack, updateInterceptorTransactionStack } = await import('../../app/ts/background/storageVariables.js')
+const { getInterceptorTransactionStack, updateInterceptorTransactionStack } = await import('../../app/ts/background/requestStateStorage.js')
 const { setTransactionOrMessageBlockTimeManipulator } = await import('../../app/ts/background/popupMessageHandlers.js')
 const { mockSignTransaction } = await import('../../app/ts/simulation/services/SimulationModeEthereumClientService.js')
 const { DEFAULT_BLOCK_MANIPULATION } = await import('../../app/ts/config/defaults.js')

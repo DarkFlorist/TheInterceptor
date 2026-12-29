@@ -31,7 +31,7 @@ const createConnectionsForSocket = (socket: { readonly tabId: number, readonly c
 
 // Saves only the change. Saving it together with a website's reply is up to the request handlers.
 const saveChange = async <Result>(change: SubscriptionChange<Result>) => {
-	const { updateEthereumSubscriptionsAndFilters } = await import('../../app/ts/background/storageVariables.js')
+	const { updateEthereumSubscriptionsAndFilters } = await import('../../app/ts/background/ethereumSubscriptionStorage.js')
 	const results: Result[] = []
 	await updateEthereumSubscriptionsAndFilters((previous) => {
 		const { subscriptions, result } = change(previous)
@@ -43,8 +43,9 @@ const saveChange = async <Result>(change: SubscriptionChange<Result>) => {
 
 async function loadModules() {
 	return {
+		...await import('../../app/ts/background/ethereumSubscriptionStorage.js'),
 		...await import('../../app/ts/simulation/services/EthereumSubscriptionService.js'),
-		...await import('../../app/ts/background/storageVariables.js'),
+		...await import('../../app/ts/background/errorDiagnosticsStorage.js'),
 	}
 }
 

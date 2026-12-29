@@ -1,7 +1,7 @@
 import type { AddressBookEntries } from '../types/addressBookTypes.js'
 import { indexKnownAddresses, indexRecognizedAddressBookEntries, type KnownAddressIndex } from '../utils/lookalikeAddresses.js'
 import { type BundledMetadata, listBundledMetadataForChain } from '../utils/bundledMetadata.js'
-import { getUserAddressBookEntriesForChainIdMorePreciseFirst } from './storageVariables.js'
+import { getUserAddressBookEntriesForChainIdMorePreciseFirst } from './addressBookStorage.js'
 
 let bundledMetadataIndex: { readonly bundledMetadata: readonly BundledMetadata[], readonly index: KnownAddressIndex } | undefined
 

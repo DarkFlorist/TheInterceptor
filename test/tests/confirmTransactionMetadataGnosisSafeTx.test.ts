@@ -147,7 +147,7 @@ async function loadModules() {
 	const priceEstimator = await import('../../app/ts/simulation/services/priceEstimator.js')
 	const settings = await import('../../app/ts/background/settings.js')
 	const storageUtils = await import('../../app/ts/utils/storageUtils.js')
-	const storageVariables = await import('../../app/ts/background/storageVariables.js')
+	const popupVisualisationStorage = await import('../../app/ts/background/popupVisualisationStorage.js')
 	const popupVisualisationUpdater = await import('../../app/ts/background/popupVisualisationUpdater.js')
 	const wireTypes = await import('../../app/ts/types/wire-types.js')
 
@@ -159,7 +159,7 @@ async function loadModules() {
 		defaultActiveAddresses: settings.defaultActiveAddresses,
 		browserStorageLocalSet: storageUtils.browserStorageLocalSet,
 		browserStorageLocalSet2: storageUtils.browserStorageLocalSet2,
-		getPopupVisualisationForDisplay: storageVariables.getPopupVisualisationForDisplay,
+		getPopupVisualisationForDisplay: popupVisualisationStorage.getPopupVisualisationForDisplay,
 		refreshPopupVisualisationForOpenConsumer: popupVisualisationUpdater.refreshPopupVisualisationForOpenConsumer,
 		serialize: wireTypes.serialize,
 		EthereumBlockHeader: wireTypes.EthereumBlockHeader,

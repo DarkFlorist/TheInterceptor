@@ -1,6 +1,6 @@
 import type { InterceptedRequestForward } from '../types/interceptor-messages.js'
 import type { SubscriptionChange } from '../simulation/services/EthereumSubscriptionService.js'
-import { updateEthereumSubscriptionsAndFiltersWithReply } from './storageVariables.js'
+import { updateEthereumSubscriptionsAndFiltersWithReply } from './ethereumSubscriptionStorage.js'
 
 // If a worker stops after consuming a log range or allocating an id, the website's original request must still be answerable on reconnect, so the reply is saved in the same write as the change it reports. The result tells the request routing to deliver the saved reply instead of sending its own.
 export const saveSubscriptionChangeWithReply = <Result, Reply extends InterceptedRequestForward>(createReply: (result: Result) => Reply) => async (change: SubscriptionChange<Result>) => {

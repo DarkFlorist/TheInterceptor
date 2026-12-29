@@ -2,7 +2,7 @@ import * as assert from 'node:assert'
 import { afterEach, test } from 'bun:test'
 import { installLegacyBackgroundBrowserMock } from './backgroundEthAccountsTestHarness.js'
 import { runSettingsStorageTransaction } from '../../app/ts/background/settingsStorageTransaction.js'
-import { addressBookEditStorageWrite } from '../../app/ts/background/storageVariables.js'
+import { addressBookEditStorageWrite } from '../../app/ts/background/addressBookStorage.js'
 import { useTabsInsteadOfPopupStorageWrite } from '../../app/ts/background/settings.js'
 
 let releasePendingCommit: (() => void) | undefined

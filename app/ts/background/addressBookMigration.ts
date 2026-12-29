@@ -2,7 +2,7 @@ import { type AddressBookEntries, type AddressBookEntry, GnosisSafeEntry } from 
 import { EthereumAddress } from '../types/wire-types.js'
 import { type OldActiveAddressEntry, OldActiveAddressEntry as OldActiveAddressEntryRuntype, browserStorageLocalRemove, browserStorageLocalSet } from '../utils/storageUtils.js'
 import { getUniqueItemsByProperties } from '../utils/typed-arrays.js'
-import { repairLegacyAddressBookEntries, repairLegacyAddressBookEntry, commitAddressBookMigration } from './storageVariables.js'
+import { repairLegacyAddressBookEntries, repairLegacyAddressBookEntry, commitAddressBookMigration } from './addressBookStorage.js'
 
 async function getLegacyAddressBookEntriesV1ForMigration(): Promise<readonly (AddressBookEntry | OldActiveAddressEntry)[] | undefined> {
 	const storageEntries: Partial<Record<'userAddressBookEntries', unknown>> = await browser.storage.local.get('userAddressBookEntries')

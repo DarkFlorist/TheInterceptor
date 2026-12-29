@@ -256,7 +256,7 @@ describe('confirm transaction rpc status bootstrap', () => {
 		] = await Promise.all([
 			import('../../app/ts/utils/storageUtils.js'),
 			import('../../app/ts/background/settings.js'),
-			import('../../app/ts/background/storageVariables.js'),
+			import('../../app/ts/background/connectionStatusStorage.js'),
 			import('../../app/ts/background/windows/confirmTransaction.js'),
 			import('../../app/ts/components/pages/ConfirmTransaction.js'),
 			import('../../app/ts/simulation/services/EthereumClientService.js'),

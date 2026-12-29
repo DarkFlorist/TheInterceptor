@@ -1,6 +1,6 @@
 import * as assert from 'assert'
 import { beforeEach, describe, test } from 'bun:test'
-import { getInterceptorErrorDiagnostics, getLatestUnexpectedError } from '../../app/ts/background/storageVariables.js'
+import { getInterceptorErrorDiagnostics, getLatestUnexpectedError } from '../../app/ts/background/errorDiagnosticsStorage.js'
 import { replaceProperty } from '../harness/globals.js'
 import { withSilencedConsole } from './consoleSilence.js'
 import { currentWorkerId } from '../../app/ts/background/workerIdentity.js'

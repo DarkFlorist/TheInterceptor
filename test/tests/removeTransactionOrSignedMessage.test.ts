@@ -79,18 +79,18 @@ async function loadModules() {
 	const [
 		popupMessageHandlers,
 		simulationModeEthereumClientService,
-		storageVariables,
+		requestStateStorage,
 	] = await Promise.all([
 		import('../../app/ts/background/popupMessageHandlers.js'),
 		import('../../app/ts/simulation/services/SimulationModeEthereumClientService.js'),
-		import('../../app/ts/background/storageVariables.js'),
+		import('../../app/ts/background/requestStateStorage.js'),
 	])
 
 	return {
 		removeTransactionOrSignedMessage: popupMessageHandlers.removeTransactionOrSignedMessage,
 		mockSignTransaction: simulationModeEthereumClientService.mockSignTransaction,
-		getInterceptorTransactionStack: storageVariables.getInterceptorTransactionStack,
-		updateInterceptorTransactionStack: storageVariables.updateInterceptorTransactionStack,
+		getInterceptorTransactionStack: requestStateStorage.getInterceptorTransactionStack,
+		updateInterceptorTransactionStack: requestStateStorage.updateInterceptorTransactionStack,
 	}
 }
 

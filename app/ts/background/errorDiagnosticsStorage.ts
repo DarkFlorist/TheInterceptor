@@ -1,6 +1,7 @@
 import type { InterceptorErrorDiagnostic } from '../types/errorDiagnostics.js'
+import type { UnexpectedErrorOccured } from '../types/interceptor-reply-messages.js'
 import { Semaphore } from '../utils/semaphore.js'
-import { browserStorageLocalGet, browserStorageLocalRemove, browserStorageLocalSet } from '../utils/storageUtils.js'
+import { browserStorageLocalGet, browserStorageLocalRemove, browserStorageLocalSafeParseGet, browserStorageLocalSet } from '../utils/storageUtils.js'
 
 const MAX_INTERCEPTOR_ERROR_DIAGNOSTICS = 50
 const interceptorErrorDiagnosticsSemaphore = new Semaphore(1)
@@ -27,4 +28,20 @@ export async function appendInterceptorErrorDiagnostic(diagnostic: InterceptorEr
 
 export async function clearInterceptorErrorDiagnostics() {
 	await browserStorageLocalRemove('interceptorErrorDiagnostics')
+}
+
+export async function setLatestUnexpectedError(latestUnexpectedError: UnexpectedErrorOccured | undefined) {
+	if (latestUnexpectedError === undefined) return await browserStorageLocalRemove('latestUnexpectedError')
+	return await browserStorageLocalSet({ latestUnexpectedError })
+}
+
+export async function getLatestUnexpectedError(): Promise<UnexpectedErrorOccured | undefined> {
+	const { latestUnexpectedError: rawError } = await browser.storage.local.get('latestUnexpectedError')
+	const parsedError = await browserStorageLocalSafeParseGet('latestUnexpectedError')
+	if (parsedError?.latestUnexpectedError !== undefined) return parsedError.latestUnexpectedError
+	if (rawError === undefined) return undefined
+	console.warn('latestUnexpectedError was corrupt:')
+	console.warn(rawError)
+	await browserStorageLocalRemove('latestUnexpectedError')
+	return undefined
 }

@@ -5,7 +5,7 @@ import type { GnosisSafeOwnerSignature, GnosisSafeStackTransaction, GnosisSafeTr
 import type { SimulationStackChange } from '../types/visualizer-types.js'
 import { getErrorMessage } from '../utils/errors.js'
 import { EthereumBytes32 } from '../types/wire-types.js'
-import { confirmRequestIntoTransactionState, getGnosisSafeTransactionStacks } from './storageVariables.js'
+import { confirmRequestIntoTransactionState, getGnosisSafeTransactionStacks } from './requestStateStorage.js'
 import { assertGnosisSafeContractStateUnchanged, assertGnosisSafeProposalChainMatchesConnectedNetwork, createGnosisSafeContractValidationFailure, createGnosisSafeOwnerValidationFailure, createGnosisSafeOwnerValidator, getGnosisSafeContractSnapshot, isGnosisSafeContractValidationFailure, isGnosisSafeOwnerValidationFailure } from '../gnosisSafe/gnosisSafeCore.js'
 import { createGnosisSafeExecutionPreSimulationTransaction } from '../gnosisSafe/gnosisSafeSimulation.js'
 import { mapGnosisSafeTransactionMetadata, mergeGnosisSafeOwnerSignatures, reconcileGnosisSafeTransactionStack, reconcileGnosisSafeTransactionState } from '../gnosisSafe/gnosisSafeStack.js'

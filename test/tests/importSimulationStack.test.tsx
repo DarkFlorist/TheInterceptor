@@ -334,7 +334,7 @@ describe('import simulation stack', () => {
 
 	test('review-required state outcomes do not write transaction storage', async () => {
 		resetEnvironment()
-		const { updateTransactionStateWithResult } = await import('../../app/ts/background/storageVariables.js')
+		const { updateTransactionStateWithResult } = await import('../../app/ts/background/requestStateStorage.js')
 		let transactionWrites = 0
 		localSetBehavior = async (items: Record<string, unknown>) => {
 			if ('interceptorTransactionStack' in items || 'safeTransactionStacks' in items) transactionWrites += 1

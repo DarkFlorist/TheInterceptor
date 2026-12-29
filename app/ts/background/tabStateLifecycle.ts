@@ -1,4 +1,4 @@
-import { clearTabStates } from './storageVariables.js'
+import { clearTabStates } from './tabStorage.js'
 
 export function initializeTabStateStorage(manifestVersion: number) {
 	return manifestVersion === 2 ? clearTabStates() : Promise.resolve()

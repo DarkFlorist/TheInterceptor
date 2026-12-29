@@ -117,11 +117,12 @@ const settingsModulePromise = Promise.all([import('../../app/ts/background/setti
 	setMetamaskCompatibilityMode: settingsModule.persistMetamaskCompatibilityMode,
 }))
 const signingAddressSelectionModulePromise = import('../../app/ts/background/signingAddressSelection.js')
-const storageVariablesModulePromise = import('../../app/ts/background/storageVariables.js')
+const addressBookStorageModulePromise = import('../../app/ts/background/addressBookStorage.js')
+const tabStorageModulePromise = import('../../app/ts/background/tabStorage.js')
 
 const settingsStorageModulePaths = {
 	settings: 'app/ts/background/settings.ts',
-	storageVariables: 'app/ts/background/storageVariables.ts',
+	addressBookStorage: 'app/ts/background/addressBookStorage.ts',
 	addressBookRevision: 'app/ts/background/addressBookRevision.ts',
 	settingsImport: 'app/ts/background/settingsImport.ts',
 	settingsStorageTransaction: 'app/ts/background/settingsStorageTransaction.ts',
@@ -276,7 +277,8 @@ describe('settings import', () => {
 		const signingSafeAddress = 0x4444444444444444444444444444444444444444n
 		const signerAddress = 0x4545454545454545454545454545454545454545n
 		const { changeSimulationMode, exportSettingsAndAddressBook, getGnosisSafeAppsCompatibilityMode, requireSettingsWithReadableNetwork, getSigningAddressPreferences, importSettingsAndAddressBook, rememberSigningAddressPreference, setGnosisSafeAppsCompatibilityMode } = await settingsModulePromise
-		const { updateUserAddressBookEntries, getTabState } = await storageVariablesModulePromise
+		const { updateUserAddressBookEntries } = await addressBookStorageModulePromise
+		const { getTabState } = await tabStorageModulePromise
 		const { getSigningAddressSelectionTransition } = await signingAddressSelectionModulePromise
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
@@ -322,7 +324,7 @@ describe('settings import', () => {
 		const signingSafeAddress = 0x4646464646464646464646464646464646464646n
 		const signerAddress = 0x4747474747474747474747474747474747474747n
 		const { changeSimulationMode, exportSettingsAndAddressBook, requireSettingsWithReadableNetwork, getSigningAddressPreferences, importSettingsAndAddressBook, rememberSigningAddressPreference } = await settingsModulePromise
-		const { updateUserAddressBookEntries } = await storageVariablesModulePromise
+		const { updateUserAddressBookEntries } = await addressBookStorageModulePromise
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
 			name: 'Ordered import Gnosis Safe',
@@ -353,7 +355,7 @@ describe('settings import', () => {
 		const signingSafeAddress = 0x6666666666666666666666666666666666666666n
 		const signerAddress = 0x6767676767676767676767676767676767676767n
 		const { changeSimulationMode, requireSettingsWithReadableNetwork, getSigningAddressPreferences, importSettingsAndAddressBook, rememberSigningAddressPreference } = await settingsModulePromise
-		const { getTabState } = await storageVariablesModulePromise
+		const { getTabState } = await tabStorageModulePromise
 		const { getSigningAddressSelectionTransition } = await signingAddressSelectionModulePromise
 		await changeSimulationMode({
 			simulationMode: false,
@@ -423,7 +425,8 @@ describe('settings import', () => {
 		const signingSafeAddress = 0x7070707070707070707070707070707070707070n
 		const signerAddress = 0x7171717171717171717171717171717171717171n
 		const { requireSettingsWithReadableNetwork, getSigningAddressPreferences, importSettingsAndAddressBook, rememberSigningAddressPreference } = await settingsModulePromise
-		const { getTabState, updateUserAddressBookEntries } = await storageVariablesModulePromise
+		const { updateUserAddressBookEntries } = await addressBookStorageModulePromise
+		const { getTabState } = await tabStorageModulePromise
 		const { getSigningAddressSelectionTransition } = await signingAddressSelectionModulePromise
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
@@ -548,7 +551,7 @@ describe('settings import', () => {
 
 	const storePreImportSettings = async () => {
 		const { changeSimulationMode, persistMetamaskCompatibilityMode, rememberSigningAddressPreference, setPage, setGnosisSafeAppsCompatibilityMode, setUseTabsInsteadOfPopup, updateWebsiteAccess } = await settingsModulePromise
-		const { updateUserAddressBookEntries } = await storageVariablesModulePromise
+		const { updateUserAddressBookEntries } = await addressBookStorageModulePromise
 		await updateUserAddressBookEntries(() => [{ type: 'contact', name: 'Pre-import contact', address: 0x9191919191919191919191919191919191919191n, entrySource: 'User', useAsActiveAddress: true }])
 		await changeSimulationMode({ simulationMode: false, rpcNetwork: testRpcNetwork, activeSimulationAddress: 0x9292929292929292929292929292929292929292n, activeSigningAddress: 0x9393939393939393939393939393939393939393n, activeSigningSafeAddress: 0x9494949494949494949494949494949494949494n })
 		await rememberSigningAddressPreference(preImportSigningPreference)
@@ -690,7 +693,7 @@ describe('settings import', () => {
 		const laterSignerAddress = 0x9797979797979797979797979797979797979797n
 		const laterContactAddress = 0x9898989898989898989898989898989898989898n
 		const { getSigningAddressPreferences, getWebsiteAccess, importSettingsAndAddressBook, rememberSigningAddressPreference, updateWebsiteAccess } = await settingsModulePromise
-		const { getUserAddressBookEntries, updateUserAddressBookEntries } = await storageVariablesModulePromise
+		const { getUserAddressBookEntries, updateUserAddressBookEntries } = await addressBookStorageModulePromise
 		const currentVersionExport = (await buildImportOfEveryVersion()).at(-1)?.exportedSettings
 		if (currentVersionExport?.version !== '1.6') throw new Error('Expected current settings export version')
 		const exportedSettings: ExportedSettings = {
@@ -720,7 +723,7 @@ describe('settings import', () => {
 	test('an import queued behind an in-flight address book write replaces its stale value and later writers apply on top of the import', async () => {
 		const laterSignerAddress = 0x9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9an
 		const { getSigningAddressPreferences, getWebsiteAccess, importSettingsAndAddressBook, rememberSigningAddressPreference, updateWebsiteAccess } = await settingsModulePromise
-		const { getUserAddressBookEntries, updateUserAddressBookEntries } = await storageVariablesModulePromise
+		const { getUserAddressBookEntries, updateUserAddressBookEntries } = await addressBookStorageModulePromise
 		const version15Import = (await buildImportOfEveryVersion()).find(({ exportedSettings }) => exportedSettings.version === '1.5')
 		if (version15Import === undefined) throw new Error('Expected a version 1.5 import fixture')
 		const inFlightWriteGate = browserMock.blockNextAddressBookWrite()
@@ -740,7 +743,7 @@ describe('settings import', () => {
 
 	test('website access, signing preference and address book writers share the one settings storage lock', async () => {
 		const { getWebsiteAccess, getSigningAddressPreferences, rememberSigningAddressPreference, updateWebsiteAccess } = await settingsModulePromise
-		const { updateUserAddressBookEntries } = await storageVariablesModulePromise
+		const { updateUserAddressBookEntries } = await addressBookStorageModulePromise
 		const addressBookWriteGate = browserMock.blockNextAddressBookWrite()
 		const addressBookWrite = updateUserAddressBookEntries((entries) => entries)
 		await addressBookWriteGate.started
@@ -757,7 +760,7 @@ describe('settings import', () => {
 
 	test('the settings storage lock is created in exactly one place', () => {
 		assert.equal(fs.readFileSync(settingsStorageModulePaths.settingsStorageTransaction, 'utf8').match(/new Semaphore\(/g)?.length, 1)
-		for (const path of [settingsStorageModulePaths.settings, settingsStorageModulePaths.storageVariables, settingsStorageModulePaths.settingsImport]) {
+		for (const path of [settingsStorageModulePaths.settings, settingsStorageModulePaths.addressBookStorage, settingsStorageModulePaths.settingsImport]) {
 			assert.doesNotMatch(fs.readFileSync(path, 'utf8'), /(websiteAccess|signingAddressPreferences|userAddressBookEntries)\w*Semaphore/, `${ path } keeps its own lock for a settings storage writer`)
 		}
 	})

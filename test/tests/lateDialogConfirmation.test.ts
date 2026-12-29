@@ -180,7 +180,7 @@ describe('change chain dialog late confirmations', () => {
 	test('a page reconnecting while its chain change from before a restart is answered is not told that it was interrupted', async () => {
 		resetDialogEnvironment()
 		const modules = await chainModulesPromise
-		const { setChainChangeConfirmationPromise } = await import('../../app/ts/background/storageVariables.js')
+		const { setChainChangeConfirmationPromise } = await import('../../app/ts/background/dialogRequestStorage.js')
 		const { recoverAcknowledgedRequest } = await import('../../app/ts/background/dialogRecovery.js')
 		const { websiteSocketToString } = await import('../../app/ts/background/backgroundUtils.js')
 		const socket = oldIdentifier.requestSocket
@@ -210,7 +210,7 @@ describe('change chain dialog late confirmations', () => {
 	test('accepting a chain change from before a restart is refused once its recovery decided to interrupt it', async () => {
 		resetDialogEnvironment()
 		const modules = await chainModulesPromise
-		const { setChainChangeConfirmationPromise } = await import('../../app/ts/background/storageVariables.js')
+		const { setChainChangeConfirmationPromise } = await import('../../app/ts/background/dialogRequestStorage.js')
 		const { recoverDialogWindows } = await import('../../app/ts/background/dialogRecovery.js')
 		const { getPendingTerminalReplies } = await import('../../app/ts/background/pendingTerminalReplies.js')
 		await setChainChangeConfirmationPromise({ website, popupOrTabId: { type: 'popup', id: 40 }, request: chainRequest(oldIdentifier), simulationMode: true, rpcNetwork: requestedNetwork })
@@ -241,7 +241,7 @@ describe('change chain dialog late confirmations', () => {
 
 	test('clearing a finished chain change keeps a newer one stored meanwhile', async () => {
 		resetDialogEnvironment()
-		const { clearChainChangeConfirmationPromiseIfOwnedBy, getChainChangeConfirmationPromise, setChainChangeConfirmationPromise } = await import('../../app/ts/background/storageVariables.js')
+		const { clearChainChangeConfirmationPromiseIfOwnedBy, getChainChangeConfirmationPromise, setChainChangeConfirmationPromise } = await import('../../app/ts/background/dialogRequestStorage.js')
 		const store = async (identifier: UniqueRequestIdentifier) => await setChainChangeConfirmationPromise({ website, popupOrTabId: { type: 'popup', id: 40 }, request: chainRequest(identifier), simulationMode: true, rpcNetwork: requestedNetwork })
 		await store(oldIdentifier)
 		const get = browser.storage.local.get

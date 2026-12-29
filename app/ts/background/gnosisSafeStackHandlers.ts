@@ -7,7 +7,7 @@ import { assertUniqueGnosisSafeTransactionStacks, getGnosisSafeTransactionStacks
 import { GnosisSafeStackExport, type GnosisSafeTransactionStacks } from '../types/gnosisSafeTypes.js'
 import { getErrorMessage } from '../utils/errors.js'
 import { startPopupSimulationRefreshInBackground } from './popupSimulationRefreshQueue.js'
-import { getGnosisSafeTransactionStacks, updateTransactionState } from './storageVariables.js'
+import { getGnosisSafeTransactionStacks, updateTransactionState } from './requestStateStorage.js'
 
 // Both export formats select the same nonempty, unique, importable SAFE stacks. Storage failures remain unexpected; normal selection rejections are structured data.
 export function selectGnosisSafeStacksForExport(ethereum: Pick<EthereumClientService, 'getChainId'>, storedStacks: GnosisSafeTransactionStacks) {

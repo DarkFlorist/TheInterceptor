@@ -5,7 +5,8 @@ import { recordProtectorChainReads, replayRecordedProtectorChainReads, isMissing
 import { createDeferredSignal } from './backgroundEthAccountsTestHarness.js'
 import { activeAddress, recipientAddress, simulator, modules, fakeRpcNetwork, fakeGnosisSafeContract, created } from './confirmTransactionTestHarness.js'
 
-const { getUserAddressBookEntries, getPopupVisualisationForDisplay, getStoredPopupVisualisationState, setStoredPopupVisualisationState } = await import('../../app/ts/background/storageVariables.js')
+const { getUserAddressBookEntries } = await import('../../app/ts/background/addressBookStorage.js')
+const { getPopupVisualisationForDisplay, getStoredPopupVisualisationState, setStoredPopupVisualisationState } = await import('../../app/ts/background/popupVisualisationStorage.js')
 const { updatePopupVisualisationState } = await import('../../app/ts/background/popupVisualisationUpdater.js')
 const { visualizeStoredRunWithoutNode } = await import('../../app/ts/background/storedRunVisualisation.js')
 
@@ -126,7 +127,7 @@ test('protector replay uses recorded values and identifies missing compatibility
 
 test('an empty stack is left unchanged by a metadata re-label', async () => {
 	const { relabelPopupVisualisation } = await import('../../app/ts/background/popupVisualisationUpdater.js')
-	const { getPopupVisualisationForDisplay, setStoredPopupVisualisationState } = await import('../../app/ts/background/storageVariables.js')
+	const { getPopupVisualisationForDisplay, setStoredPopupVisualisationState } = await import('../../app/ts/background/popupVisualisationStorage.js')
 	// This fixture has no chain operations, so it must be left unchanged by a re-label.
 	const { createPassthroughCompleteVisualizedSimulation } = await import('../../app/ts/types/visualizer-types.js')
 	await setStoredPopupVisualisationState({ ...createPassthroughCompleteVisualizedSimulation((await getPopupVisualisationForDisplay()).simulationId + 1), recordedVisualisationLookups: undefined })

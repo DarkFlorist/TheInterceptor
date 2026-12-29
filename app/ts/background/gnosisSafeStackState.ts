@@ -2,7 +2,7 @@ import type { EthereumClientService } from '../simulation/services/EthereumClien
 import { getGnosisSafeContractState, type GnosisSafeContractState } from '../gnosisSafe/gnosisSafeCore.js'
 import { reconcileGnosisSafeTransactionState } from '../gnosisSafe/gnosisSafeStack.js'
 import type { GnosisSafeTransactionStack } from '../types/gnosisSafeTypes.js'
-import { updateTransactionState } from './storageVariables.js'
+import { updateTransactionState } from './requestStateStorage.js'
 
 export type ReconciledStoredGnosisSafeState = {
 	readonly safeState: GnosisSafeContractState

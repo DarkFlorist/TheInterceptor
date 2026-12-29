@@ -78,7 +78,7 @@ describe('active settings concurrency', () => {
 			assert.deepEqual((await requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, [{ address: secondAddress.address, access: true }])
 			assert.deepEqual(messages.filter(message => message.method === 'eth_accounts' && message.requestId === 10).map(message => message.result), [['0x0000000000000000000000000000000000000002']])
 			assert.equal(getBlockCalls.count, 0, 'Approval must not wait for simulation blocks')
-			const { getPopupVisualisationForDisplay } = await import('../../app/ts/background/storageVariables.js')
+			const { getPopupVisualisationForDisplay } = await import('../../app/ts/background/popupVisualisationStorage.js')
 			assert.equal((await getPopupVisualisationForDisplay()).simulationResultState, 'invalid')
 			assert.ok(runtimeMessages.some(message => message.method === 'popup_simulation_state_changed'))
 		} finally {
@@ -226,7 +226,8 @@ describe('active settings concurrency', () => {
 	test.each(['signing preference', 'stack storage', 'settings broadcast'])('keeps committed selection visualization coherent when %s fails', async (failurePoint) => {
 		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
 		const { activateAddressSelection, requireSettingsWithReadableNetwork } = await loadModules()
-		const { getStoredPopupVisualisationState, setStoredPopupVisualisationState, getLatestUnexpectedError } = await import('../../app/ts/background/storageVariables.js')
+		const { getLatestUnexpectedError } = await import('../../app/ts/background/errorDiagnosticsStorage.js')
+		const { getStoredPopupVisualisationState, setStoredPopupVisualisationState } = await import('../../app/ts/background/popupVisualisationStorage.js')
 		const previousVisualisation = { ...await getStoredPopupVisualisationState(), simulationId: 42 }
 		await setStoredPopupVisualisationState(previousVisualisation)
 		const originalSet = browser.storage.local.set.bind(browser.storage.local)
@@ -314,7 +315,7 @@ describe('active settings concurrency', () => {
 	test('retains committed Gnosis Safe preferences and invalidates the popup after provider reset failure', async () => {
 		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
 		const { activateAddressSelection, requireSettingsWithReadableNetwork, getSigningAddressPreferences, updateUserAddressBookEntries } = await loadModules()
-		const { getPopupVisualisationForDisplay } = await import('../../app/ts/background/storageVariables.js')
+		const { getPopupVisualisationForDisplay } = await import('../../app/ts/background/popupVisualisationStorage.js')
 		const safe: GnosisSafeEntry = { type: 'safe', name: 'Owned Gnosis Safe', address: 3n, chainId: (await requireSettingsWithReadableNetwork()).activeRpcNetwork.chainId, entrySource: 'User', useAsActiveAddress: true, safeSignerAddresses: [firstAddress.address] }
 		await updateUserAddressBookEntries(() => [firstAddress, safe])
 		const counter = { count: 0 }

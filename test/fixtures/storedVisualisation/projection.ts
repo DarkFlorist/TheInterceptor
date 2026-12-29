@@ -1,5 +1,5 @@
 import { sendPopupMessageToOpenWindows } from '../../../app/ts/background/backgroundUtils.js'
-import { getPopupVisualisationForDisplay, getStoredPopupVisualisationState, setStoredPopupVisualisationState, updateStoredPopupVisualisation } from '../../../app/ts/background/storageVariables.js'
+import { getPopupVisualisationForDisplay, getStoredPopupVisualisationState, setStoredPopupVisualisationState, updateStoredPopupVisualisation } from '../../../app/ts/background/popupVisualisationStorage.js'
 
 export async function verifyVisualisationWriteBoundary() {
 	const stored = await getStoredPopupVisualisationState()

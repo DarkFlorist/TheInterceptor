@@ -367,7 +367,7 @@ async function assertAcceptPreservesRawSignedTransaction(signedTransactionBytes:
 		] = await Promise.all([
 			import('../../app/ts/utils/storageUtils.js'),
 			import('../../app/ts/background/windows/confirmTransaction.js'),
-			import('../../app/ts/background/storageVariables.js'),
+			import('../../app/ts/background/requestStateStorage.js'),
 		])
 		const request = SendRawTransactionParams.parse({
 			method: 'eth_sendRawTransaction',

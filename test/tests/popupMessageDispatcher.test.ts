@@ -114,14 +114,16 @@ Reflect.set(globalThis, 'browser', {
 
 const [
 	{ dispatchPopupMessage },
-	{ getLatestUnexpectedError, updateInterceptorTransactionStack, getInterceptorTransactionStack },
+	{ getLatestUnexpectedError },
+	{ updateInterceptorTransactionStack, getInterceptorTransactionStack },
 	{ TokenPriceService: TokenPriceServiceConstructor },
 	{ MessageToPopup },
 	{ createSimulationServicesOwner },
 	{ mockSignTransaction },
 ] = await Promise.all([
 	import('../../app/ts/background/popupMessageDispatcher.js'),
-	import('../../app/ts/background/storageVariables.js'),
+	import('../../app/ts/background/errorDiagnosticsStorage.js'),
+	import('../../app/ts/background/requestStateStorage.js'),
 	import('../../app/ts/simulation/services/priceEstimator.js'),
 	import('../../app/ts/types/interceptor-messages.js'),
 	import('../../app/ts/simulation/serviceLifecycle.js'),

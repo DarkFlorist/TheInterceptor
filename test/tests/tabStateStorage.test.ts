@@ -26,7 +26,7 @@ Object.defineProperty(globalThis, 'browser', {
 	},
 })
 
-const { clearTabStates, getAllTabStates } = await import('../../app/ts/background/storageVariables.js')
+const { clearTabStates, getAllTabStates } = await import('../../app/ts/background/tabStorage.js')
 const { initializeTabStateStorage, keepTabStateCleanupAlive } = await import('../../app/ts/background/tabStateLifecycle.js')
 const { setTabStateToStorage } = await import('../../app/ts/utils/storageUtils.js')
 

@@ -2,8 +2,8 @@ import type { PendingRequestInstance, PendingTransactionOrSignableMessage } from
 import type { InterceptedRequestForward } from '../types/interceptor-messages.js'
 import { EthereumBytes32 } from '../types/wire-types.js'
 import { METAMASK_ERROR_BLANKET_ERROR } from '../utils/constants.js'
-import type { ConfirmationReceiptLookup } from './confirmationReceipts.js'
-import { finishPendingRequestInstance } from './storageVariables.js'
+import type { ConfirmationReceiptLookup } from './requestStateStorage.js'
+import { finishPendingRequestInstance } from './requestStateStorage.js'
 import { queueTerminalReplySavedBy } from './terminalReplyDelivery.js'
 
 // Rebuilds the reply of a request whose operation was already added to the simulation stack.

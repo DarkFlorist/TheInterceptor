@@ -485,7 +485,7 @@ describe('popup settings changes', () => {
 		const { runtimeMessages } = installLegacyBackgroundBrowserMock()
 		const { requireSettingsWithReadableNetwork } = await loadModules()
 		const { dispatchPopupMessage } = await import('../../app/ts/background/popupMessageDispatcher.js')
-		const { setStoredPopupVisualisationState } = await import('../../app/ts/background/storageVariables.js')
+		const { setStoredPopupVisualisationState } = await import('../../app/ts/background/popupVisualisationStorage.js')
 		const { getMakeCurrentAddressRich } = await import('../../app/ts/background/settings.js')
 		const { createPassthroughCompleteVisualizedSimulation } = await import('../../app/ts/types/visualizer-types.js')
 		// No simulation view is open, so the refresh observes the stored visualisation as its outcome.

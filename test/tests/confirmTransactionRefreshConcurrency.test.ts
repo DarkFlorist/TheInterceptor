@@ -75,7 +75,7 @@ test.each(['dialog view update', 'metadata refresh', 'gas edit'] as const)('%s s
 test('the dialog state builder owns the passthrough rule and the block number source', async () => {
 	const { buildConfirmTransactionDialogState } = await import('../../app/ts/background/windows/confirmTransaction.js')
 	const { createPassthroughCompleteVisualizedSimulation } = await import('../../app/ts/types/visualizer-types.js')
-	const { getRpcConnectionStatus } = await import('../../app/ts/background/storageVariables.js')
+	const { getRpcConnectionStatus } = await import('../../app/ts/background/connectionStatusStorage.js')
 	const ethereum = new modules.EthereumClientService(fakeRequestHandler, async () => undefined, async () => undefined, fakeRpcNetwork)
 	const visualisation = { ...createPassthroughCompleteVisualizedSimulation(9, 'done'), numberOfAddressesMadeRich: 3 }
 	let visualisationReads = 0

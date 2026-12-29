@@ -6,7 +6,7 @@ import type { Website, WebsiteAccessArray } from '../types/websiteAccessTypes.js
 import type { BlockExplorer, RpcNetwork } from '../types/rpc.js'
 import { type LocalStorageItems, type RichListElement, browserStorageLocalGet, browserStorageLocalSafeParse, browserStorageLocalSet, getStartupStorageValueOrDefault, type StartupStorageValues } from '../utils/storageUtils.js'
 import { getRpcConfigurationStateWithStorageSnapshot } from './rpcConfigurationStorage.js'
-import { getUserAddressBookEntries } from './storageVariables.js'
+import { getUserAddressBookEntries } from './addressBookStorage.js'
 import { runSettingsStorageTransaction, type StorageWrite } from './settingsStorageTransaction.js'
 
 import type { BlockTimeManipulation } from '../types/visualizer-types.js'
