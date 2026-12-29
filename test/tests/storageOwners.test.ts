@@ -1,7 +1,9 @@
 import * as assert from 'node:assert/strict'
 import { describe, test } from 'bun:test'
+import * as funtypes from 'funtypes'
 import { findStorageOwnerViolations, readAppSources } from '../../scripts/check-storage-owners.mts'
 import { claimStorageKeys, commitStorageWrites } from '../../app/ts/utils/ownedStorage.js'
+import { prepareLargeStateWrite, setLargeStateValues } from '../../app/ts/utils/largeStateStore.js'
 import { createPerTestBrowserMockInstaller } from '../harness/perTest.js'
 
 const check = (files: Readonly<Record<string, string>>) => findStorageOwnerViolations(Object.entries(files))
@@ -25,7 +27,7 @@ describe('storage owner lint', () => {
 		assert.match(check({ 'app/ts/a.ts': 'function write() { return claimStorageKeys([\'websiteAccess\']) }' })[0] ?? '', /top-level/u)
 	})
 
-	for (const write of ['await browserStorageLocalSet({ websiteAccess: [] })', 'await browserStorageLocalRemove(\'websiteAccess\')', 'await writeLocalStorage({ websiteAccess: [] })', 'await browser.storage.local.set({ websiteAccess: [] })', 'await browser.storage.local.clear()', 'const { set } = browser.storage.local']) test(`rejects an unclaimed write: ${ write }`, () => {
+	for (const write of ['await browserStorageLocalSet({ websiteAccess: [] })', 'await browserStorageLocalRemove(\'websiteAccess\')', 'await writeLocalStorage({ websiteAccess: [] })', 'await browser.storage.local.set({ websiteAccess: [] })', 'await browser.storage.local.clear()', 'const { set } = browser.storage.local', 'const { local } = browser.storage', 'const extensionStorage = browser.storage', 'await browser.storage[\'local\'].remove(\'websiteAccess\')', 'const { storage } = browser', 'const api = browser', 'await browser[\'storage\'].local.clear()', 'await globalThis.browser.storage.local.clear()', 'const read = browser.storage.local.get', 'useStorage(browser.storage.local)']) test(`rejects an unclaimed write: ${ write }`, () => {
 		assert.equal(check({ 'app/ts/a.ts': write }).length, 1)
 	})
 
@@ -50,8 +52,8 @@ describe('storage owner lint', () => {
 		assert.match(check({ 'app/ts/a.ts': hidden })[0] ?? '', /imported under its own name and called directly/u)
 	})
 
-	test('allows reads of local storage', () => {
-		assert.deepEqual(check({ 'app/ts/a.ts': 'await browser.storage.local.get(\'websiteAccess\')' }), [])
+	for (const use of ['await browser.storage.local.get(\'websiteAccess\')', 'browser.storage.onChanged.addListener(listener)', 'type Change = browser.storage.StorageChange', 'if (typeof browser !== \'undefined\') await browser.tabs.query({})']) test(`allows: ${ use }`, () => {
+		assert.deepEqual(check({ 'app/ts/a.ts': use }), [])
 	})
 
 	test('a large state key is written by one module, which may write it in several places', () => {
@@ -71,6 +73,32 @@ describe('claimed storage keys', () => {
 		const refresh = claimStorageKeys(['popupRefreshGeneration'])
 		await commitStorageWrites([tabs.prepare({ currentTabId: 4 }), refresh.prepare({ popupRefreshGeneration: 2 })])
 		assert.deepEqual(await browserMock.browser.storage.local.get(), { currentTabId: 4, popupRefreshGeneration: 2 })
+	})
+
+	test('changing the items after preparing a write does not add keys to it', async () => {
+		const browserMock = installBrowserMock()
+		const tabs = claimStorageKeys(['currentTabId'])
+		const items: { currentTabId: number, popupRefreshGeneration?: number } = { currentTabId: 4 }
+		const write = tabs.prepare(items)
+		items.popupRefreshGeneration = 2
+		await commitStorageWrites([write])
+		assert.deepEqual(await browserMock.browser.storage.local.get(), { currentTabId: 4 })
+	})
+
+	test('rejects removing an unclaimed key', async () => {
+		const browserMock = installBrowserMock({ storage: { local: { popupRefreshGeneration: 2 } } })
+		const tabs = claimStorageKeys<'currentTabId' | 'popupRefreshGeneration'>(['currentTabId'])
+		await assert.rejects(tabs.remove('popupRefreshGeneration'), /without claiming them: popupRefreshGeneration/u)
+		assert.deepEqual(await browserMock.browser.storage.local.get(), { popupRefreshGeneration: 2 })
+	})
+
+	test('a prepared large state write keeps its key when it is copied', async () => {
+		const browserMock = installBrowserMock()
+		const write = prepareLargeStateWrite('confirmationReceipts', funtypes.String, 'saved')
+		await setLargeStateValues([{ ...write, key: 'popupVisualisation' }])
+		const stored = await browserMock.browser.storage.local.get()
+		assert.equal(stored.confirmationReceipts, 'saved')
+		assert.equal(stored.popupVisualisation, undefined)
 	})
 
 	test('rejects an unclaimed key that the types let through', () => {

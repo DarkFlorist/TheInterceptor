@@ -2,7 +2,7 @@ import { DEFAULT_ACTIVE_ADDRESSES } from '../config/defaults.js'
 import { type AddressBookEntries, AddressBookEntry, type ChainIdWithUniversal, LegacyErc20TokenEntry, doAddressBookChainIdsMatch } from '../types/addressBookTypes.js'
 import { getAddressBookEntriesForChainIdMorePreciseFirst } from '../utils/addressBook.js'
 import { isValidErc20Decimals } from '../utils/erc20.js'
-import { type StorageWrite, claimStorageKeys, mergeStorageWrites } from '../utils/ownedStorage.js'
+import { claimStorageKeys, mergeStorageWrites } from '../utils/ownedStorage.js'
 import { browserStorageLocalGet, browserStorageLocalSafeParseGet } from '../utils/storageUtils.js'
 import { newAddressBookRevisionStorageWrite } from './addressBookRevision.js'
 import { runSettingsStorageTransaction } from './settingsStorageTransaction.js'
@@ -44,10 +44,10 @@ export const getUserAddressBookEntriesForChainId = async (chainId: ChainIdWithUn
 export const getUserAddressBookEntriesForChainIdMorePreciseFirst = async (chainId: ChainIdWithUniversal) => getAddressBookEntriesForChainIdMorePreciseFirst(await getUserAddressBookEntries(), chainId)
 
 // A write that changes which entries are stored is one of the following two, so its caller has to say whether stored results need relabelling. Repairs that only bring stored entries into a readable form are not changes in this sense.
-export const addressBookEditStorageWrite = (userAddressBookEntriesV3: AddressBookEntries): StorageWrite => mergeStorageWrites(storage.prepare({ userAddressBookEntriesV3 }), newAddressBookRevisionStorageWrite())
+export const addressBookEditStorageWrite = (userAddressBookEntriesV3: AddressBookEntries) => mergeStorageWrites(storage.prepare({ userAddressBookEntriesV3 }), newAddressBookRevisionStorageWrite())
 
 // Keeps the revision, because no publication follows a cached on-chain lookup: the simulation that looked the address up already carries the name in its own result. A new revision would make the next startup resume a publication that was never interrupted.
-const addressBookLookupCacheStorageWrite = (userAddressBookEntriesV3: AddressBookEntries): StorageWrite => storage.prepare({ userAddressBookEntriesV3 })
+const addressBookLookupCacheStorageWrite = (userAddressBookEntriesV3: AddressBookEntries) => storage.prepare({ userAddressBookEntriesV3 })
 
 export async function updateUserAddressBookEntries(updateFunc: (prevState: AddressBookEntries) => AddressBookEntries) {
 	await runSettingsStorageTransaction(async () => ({ writes: [addressBookEditStorageWrite(updateFunc(await getUserAddressBookEntries()))], result: undefined }))

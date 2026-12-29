@@ -5,7 +5,7 @@ import type { EthereumAddress } from '../types/wire-types.js'
 import type { Website, WebsiteAccessArray } from '../types/websiteAccessTypes.js'
 import type { BlockExplorer, RpcNetwork } from '../types/rpc.js'
 import { type RichListElement, type StartupStorageValues, type TrackedLocalStorageKey, browserStorageLocalGet, browserStorageLocalSafeParse, startupStorageValueCodecs } from '../utils/storageUtils.js'
-import { type StorageWrite, claimStorageKeys, commitStorageWrites, mergeStorageWrites } from '../utils/ownedStorage.js'
+import { claimStorageKeys, commitStorageWrites, mergeStorageWrites } from '../utils/ownedStorage.js'
 import { hasOwnKey } from '../utils/typescript.js'
 import { activeRpcNetworkStorageWrite, getRpcConfigurationStateWithStorageSnapshot } from './rpcConfigurationStorage.js'
 import { getUserAddressBookEntries } from './addressBookStorage.js'
@@ -192,7 +192,7 @@ export async function getActiveRpcNetworkForConfigurationEditing(): Promise<RpcN
 	return snapshot.status === 'active-network-readable' ? snapshot.settings.activeRpcNetwork : undefined
 }
 
-export const pageStorageWrite = (openedPageV2: Page): StorageWrite => storage.prepare({ openedPageV2 })
+export const pageStorageWrite = (openedPageV2: Page) => storage.prepare({ openedPageV2 })
 export const setPage = async (page: Page) => await commitStorageWrites([pageStorageWrite(page)])
 export const getPage = async() => (await browserStorageLocalGet('openedPageV2'))?.openedPageV2 ?? { page: 'Home' }
 
@@ -200,7 +200,7 @@ export async function getSigningAddressPreferences() {
 	return await getParsedStorageValueOrDefault('signingAddressPreferences', [])
 }
 
-export const signingAddressPreferencesStorageWrite = (signingAddressPreferences: SigningAddressPreferences): StorageWrite => storage.prepare({ signingAddressPreferences })
+export const signingAddressPreferencesStorageWrite = (signingAddressPreferences: SigningAddressPreferences) => storage.prepare({ signingAddressPreferences })
 
 export async function rememberSigningAddressPreference(preference: SigningAddressPreference) {
 	await runSettingsStorageTransaction(async () => {
@@ -266,7 +266,7 @@ export async function trackPreviousActiveAddressForMakeMeRichList(previousActive
 	})
 }
 
-export const useSignersAddressAsActiveAddressStorageWrite = (useSignersAddressAsActiveAddress: boolean, currentSignerAddress: bigint | undefined = undefined): StorageWrite => storage.prepare({
+export const useSignersAddressAsActiveAddressStorageWrite = (useSignersAddressAsActiveAddress: boolean, currentSignerAddress: bigint | undefined = undefined) => storage.prepare({
 	useSignersAddressAsActiveAddress,
 	...useSignersAddressAsActiveAddress === true ? { activeSigningAddress: currentSignerAddress } : {}
 })
@@ -283,7 +283,7 @@ export type SimulationModeChanges = {
 	readonly activeSigningSafeAddress?: EthereumAddress
 }
 
-export function simulationModeStorageWrite(changes: SimulationModeChanges): StorageWrite {
+export function simulationModeStorageWrite(changes: SimulationModeChanges) {
 	const settingsWrite = storage.prepare({
 		simulationMode: changes.simulationMode,
 		...'activeSimulationAddress' in changes ? { independentActiveSimulationAddress: changes.activeSimulationAddress } : {},
@@ -307,7 +307,7 @@ export async function getWebsiteAccess() {
 	return (await getNormalizedWebsiteAccessFromStorage()).sanitizedWebsiteAccess
 }
 
-export const websiteAccessStorageWrite = (websiteAccess: WebsiteAccessArray): StorageWrite => storage.prepare({ websiteAccess: sanitizeWebsiteAccess(websiteAccess) })
+export const websiteAccessStorageWrite = (websiteAccess: WebsiteAccessArray) => storage.prepare({ websiteAccess: sanitizeWebsiteAccess(websiteAccess) })
 
 // Returns the stored value before and after the update so rollback transactions can restore only what this update changed.
 export async function updateWebsiteAccessWithSnapshots(updateFunc: (prevState: WebsiteAccessArray) => WebsiteAccessArray) {
@@ -340,15 +340,15 @@ export async function updateKnownWebsiteMetadata(website: Website) {
 }
 
 export const getUseTabsInsteadOfPopup = async() => (await browserStorageLocalGet('useTabsInsteadOfPopup'))?.useTabsInsteadOfPopup ?? false
-export const useTabsInsteadOfPopupStorageWrite = (useTabsInsteadOfPopup: boolean): StorageWrite => storage.prepare({ useTabsInsteadOfPopup })
+export const useTabsInsteadOfPopupStorageWrite = (useTabsInsteadOfPopup: boolean) => storage.prepare({ useTabsInsteadOfPopup })
 export const setUseTabsInsteadOfPopup = async(useTabsInsteadOfPopup: boolean) => await commitStorageWrites([useTabsInsteadOfPopupStorageWrite(useTabsInsteadOfPopup)])
 
 export const getMetamaskCompatibilityMode = async() => (await browserStorageLocalGet('metamaskCompatibilityMode'))?.metamaskCompatibilityMode ?? false
-export const metamaskCompatibilityModeStorageWrite = (metamaskCompatibilityMode: boolean): StorageWrite => storage.prepare({ metamaskCompatibilityMode })
+export const metamaskCompatibilityModeStorageWrite = (metamaskCompatibilityMode: boolean) => storage.prepare({ metamaskCompatibilityMode })
 export const persistMetamaskCompatibilityMode = async(metamaskCompatibilityMode: boolean) => await commitStorageWrites([metamaskCompatibilityModeStorageWrite(metamaskCompatibilityMode)])
 
 export const getGnosisSafeAppsCompatibilityMode = async() => (await browserStorageLocalGet('safeAppsCompatibilityMode'))?.safeAppsCompatibilityMode ?? false
-export const gnosisSafeAppsCompatibilityModeStorageWrite = (safeAppsCompatibilityMode: boolean): StorageWrite => storage.prepare({ safeAppsCompatibilityMode })
+export const gnosisSafeAppsCompatibilityModeStorageWrite = (safeAppsCompatibilityMode: boolean) => storage.prepare({ safeAppsCompatibilityMode })
 export const setGnosisSafeAppsCompatibilityMode = async(safeAppsCompatibilityMode: boolean) => await commitStorageWrites([gnosisSafeAppsCompatibilityModeStorageWrite(safeAppsCompatibilityMode)])
 
 // A backup requires a real selected network. Configuration repair remains available through the RPC editor and import; exporting must never invent an active selection.

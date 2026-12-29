@@ -1,8 +1,9 @@
 import { Semaphore } from '../utils/semaphore.js'
 import { type StorageWrite, commitStorageWrites } from '../utils/ownedStorage.js'
+import type { LocalStorageKey } from '../utils/storageUtils.js'
 
-// Each write comes from its owner's …StorageWrite function, so each key, value transform and sanitization stays with its owner.
-type StorageTransactionPlan<Result> = { readonly writes: readonly StorageWrite[], readonly result: Result }
+// Each write comes from its owner's …StorageWrite function, so each key, value transform and sanitization stays with its owner. LocalStorageKey leaves out the pending requests, which are only written under their own lock.
+type StorageTransactionPlan<Result> = { readonly writes: readonly StorageWrite<LocalStorageKey>[], readonly result: Result }
 
 // The one lock of every read-modify-write of website access, signing address preferences and the address book, including the settings import that replaces all three; with a single lock there is no acquisition order between them to get wrong.
 const settingsStorageLock = new Semaphore(1)

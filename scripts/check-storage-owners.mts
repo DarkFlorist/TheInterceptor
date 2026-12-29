@@ -28,11 +28,25 @@ const isMethodCallOnClaim = (node: ts.Identifier) => ts.isPropertyAccessExpressi
 // The name of a property, such as storage in browser.storage, does not refer to the claim.
 const isPropertyName = (node: ts.Identifier) => (ts.isPropertyAccessExpression(node.parent) || ts.isPropertyAssignment(node.parent)) && node.parent.name === node
 
-// Matches storage.local unless it is only read from.
-const isLocalStorageWriteAccess = (node: ts.Node) => ts.isPropertyAccessExpression(node)
-	&& node.name.text === 'local'
-	&& /(^|\.)storage$/u.test(node.expression.getText())
-	&& !(ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node && node.parent.name.text === 'get')
+const isExtensionApi = (node: ts.Node) => (ts.isIdentifier(node) && ['browser', 'chrome'].includes(node.text) && !isPropertyName(node))
+	|| (ts.isPropertyAccessExpression(node) && ['browser', 'chrome'].includes(node.name.text))
+
+const getAccessedProperty = (node: ts.Node) => ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node ? node.parent : undefined
+
+// Outside the storage layer, storage may only be reached as browser.storage.local.get(…) or browser.storage.onChanged. Every other form, such as an alias or a destructured part of the API, could be used to write.
+function canReachStorageWrites(extensionApi: ts.Node) {
+	const { parent } = extensionApi
+	if (ts.isTypeOfExpression(parent) || ts.isTypeQueryNode(parent) || ts.isQualifiedName(parent) || ts.isBinaryExpression(parent)) return false
+	// The whole API may be passed on, because code scopes per-worker state by its identity.
+	if (ts.isCallExpression(parent) && parent.expression !== extensionApi) return false
+	const api = getAccessedProperty(extensionApi)
+	if (api === undefined) return true
+	if (api.name.text !== 'storage') return false
+	const area = getAccessedProperty(api)
+	if (area?.name.text === 'onChanged') return false
+	const method = area?.name.text === 'local' ? getAccessedProperty(area) : undefined
+	return method?.name.text !== 'get' || !ts.isCallExpression(method.parent) || method.parent.expression !== method
+}
 
 // Reports every write to extension storage that does not come from the one module that owns the key.
 export function findStorageOwnerViolations(sources: Iterable<readonly [string, string]>) {
@@ -53,7 +67,7 @@ export function findStorageOwnerViolations(sources: Iterable<readonly [string, s
 		const visit = (node: ts.Node) => {
 			if (!isStorageLayer && (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && rawWriterNames.has(node.text)) report(node, `${ node.text } writes keys without claiming them; use claimStorageKeys`)
 			if (!isStorageLayer && (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && keyOwningFunctionNames.has(node.text) && !isPlainImportOrDirectCall(node)) report(node, `${ node.text } must be imported under its own name and called directly`)
-			if (!isStorageLayer && isLocalStorageWriteAccess(node)) report(node, 'browser.storage.local may only be read here; write through claimStorageKeys')
+			if (!isStorageLayer && isExtensionApi(node) && canReachStorageWrites(node)) report(node, 'only browser.storage.local.get and browser.storage.onChanged may be used here; write through claimStorageKeys')
 			if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
 				const [firstArgument] = node.arguments
 				if (node.expression.text === 'claimStorageKeys') {

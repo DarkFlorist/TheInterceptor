@@ -64,7 +64,7 @@ async function updatePendingTerminalReplies(update: (pendingReplies: readonly In
 }
 
 // The only way to save a terminal reply together with the state it concludes, in one storage write. Only the module that owns that state calls this, holding the state's lock while it prepares both. The outbox lock is only held for the write itself and runs no caller code, so it is always the last lock taken and cannot be part of a deadlock.
-export async function saveTerminalReplyWithState(reply: InterceptedRequestForward, concludedState: StorageWrite) {
+export async function saveTerminalReplyWithState(reply: InterceptedRequestForward, concludedState: StorageWrite<'pendingTransactionsAndMessages' | 'ethereumSubscriptionsAndFilters'>) {
 	const id = reply.uniqueRequestIdentifier
 	await pendingTerminalRepliesSemaphore.execute(async () => {
 		const otherReplies = (await readPendingTerminalReplies()).filter((other) => !doesUniqueRequestIdentifiersMatch(other.uniqueRequestIdentifier, id))

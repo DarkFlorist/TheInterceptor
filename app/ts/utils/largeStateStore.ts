@@ -26,14 +26,15 @@ type LargeStateDeleteMarkerKey = `interceptorLargeStateDeleted:${ LargeStateStor
 
 type LargeStateMigratedMarkerKey = `interceptorLargeStateMigrated:${ LargeStateStorageKey }`
 
-// Not exported, so other modules can only get a write from prepareLargeStateWrite, whose keys lint:storage-owners checks.
-const preparedWrite = Symbol('preparedWrite')
-
-export type PreparedLargeStateWrite = {
-	readonly [preparedWrite]: true
+type LargeStateWrite = {
 	readonly key: LargeStateStorageKey
 	readonly serializedValue: unknown
 }
+
+const largeStateWrite = Symbol('largeStateWrite')
+
+// The write sits behind a symbol this module does not export, so other modules can only get one from prepareLargeStateWrite, whose keys lint:storage-owners checks, and cannot change its key afterwards.
+export type PreparedLargeStateWrite = { readonly [largeStateWrite]: LargeStateWrite }
 
 let indexedDbPromise: Promise<IDBDatabase | undefined> | undefined
 let indexedDbSource: IDBFactory | undefined
@@ -121,7 +122,7 @@ async function setIndexedDbValue(key: LargeStateStorageKey, value: unknown) {
 }
 
 // Failure is recoverable only by committing the requested values and authority markers to storage.local.
-async function setIndexedDbValues(writes: readonly PreparedLargeStateWrite[]) {
+async function setIndexedDbValues(writes: readonly LargeStateWrite[]) {
 	try {
 		const db = await openLargeStateDb()
 		if (db === undefined) return false
@@ -203,7 +204,7 @@ async function setLegacyLocalMigrated(key: LargeStateStorageKey) {
 	})
 }
 
-async function setLegacyLocalValues(writes: readonly PreparedLargeStateWrite[]) {
+async function setLegacyLocalValues(writes: readonly LargeStateWrite[]) {
 	const values: Record<string, unknown> = {}
 	for (const write of writes) {
 		values[write.key] = write.serializedValue
@@ -267,10 +268,10 @@ export async function setLargeStateValue<T>(key: LargeStateStorageKey, codec: fu
 }
 
 export function prepareLargeStateWrite<T>(key: LargeStateStorageKey, codec: funtypes.Codec<T>, value: T): PreparedLargeStateWrite {
-	return { [preparedWrite]: true, key, serializedValue: serialize(codec, value) }
+	return { [largeStateWrite]: { key, serializedValue: serialize(codec, value) } }
 }
 
-async function setLargeStateValuesUnlocked(writes: readonly PreparedLargeStateWrite[]) {
+async function setLargeStateValuesUnlocked(writes: readonly LargeStateWrite[]) {
 	if (writes.length === 0) return
 	if (new Set(writes.map(({ key }) => key)).size !== writes.length) throw new Error('Large state batch contains duplicate keys.')
 	if (canUseIndexedDb()) {
@@ -294,7 +295,7 @@ async function setLargeStateValuesUnlocked(writes: readonly PreparedLargeStateWr
 
 /** Commits to IndexedDB or an authoritative local fallback; rejects if persistence cannot complete. */
 export async function setLargeStateValues(writes: readonly PreparedLargeStateWrite[]) {
-	await largeStateSemaphore.execute(async () => await setLargeStateValuesUnlocked(writes))
+	await largeStateSemaphore.execute(async () => await setLargeStateValuesUnlocked(writes.map((write) => write[largeStateWrite])))
 }
 
 async function removeLargeStateValueUnlocked(key: LargeStateStorageKey) {
