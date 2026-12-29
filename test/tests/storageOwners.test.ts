@@ -29,6 +29,14 @@ describe('storage owner lint', () => {
 		assert.equal(check({ 'app/ts/a.ts': write }).length, 1)
 	})
 
+	for (const leak of ['export { storage }', 'export { storage as websiteStorage }', 'export default storage', 'export const other = storage', 'export const write = storage.set', 'export const { set } = storage', 'export const owners = { storage }', 'register(storage)']) test(`a claim cannot leave its module: ${ leak }`, () => {
+		assert.match(check({ 'app/ts/a.ts': `const storage = claimStorageKeys(['websiteAccess'])\n${ leak }` })[0] ?? '', /only be used to call its methods/u)
+	})
+
+	test('a claim can be used through its methods next to browser.storage', () => {
+		assert.deepEqual(check({ 'app/ts/a.ts': 'const storage = claimStorageKeys([\'websiteAccess\'])\nexport const clear = async () => await storage.set({ websiteAccess: [] })\nexport const read = async () => await browser.storage.local.get(\'websiteAccess\')' }), [])
+	})
+
 	for (const hidden of [
 		'import { claimStorageKeys as claim } from \'./ownedStorage.js\'',
 		'import * as owned from \'./ownedStorage.js\'\nconst storage = owned.claimStorageKeys([\'websiteAccess\'])',

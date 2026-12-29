@@ -12,12 +12,21 @@ const keyOwningFunctionNames = new Set(['claimStorageKeys', ...largeStateWriterN
 const isPlainImportOrDirectCall = (node: ts.Node) => (ts.isImportSpecifier(node.parent) && node.parent.propertyName === undefined)
 	|| (ts.isIdentifier(node) && ts.isCallExpression(node.parent) && node.parent.expression === node)
 
-const isTopLevelUnexportedConstant = (call: ts.CallExpression) => {
+const getTopLevelUnexportedConstant = (call: ts.CallExpression) => {
 	const declaration = call.parent
-	if (!ts.isVariableDeclaration(declaration) || !ts.isVariableStatement(declaration.parent.parent)) return false
+	if (!ts.isVariableDeclaration(declaration) || !ts.isIdentifier(declaration.name) || !ts.isVariableStatement(declaration.parent.parent)) return undefined
 	const statement = declaration.parent.parent
-	return ts.isSourceFile(statement.parent) && statement.modifiers === undefined
+	return ts.isSourceFile(statement.parent) && statement.modifiers === undefined ? declaration.name : undefined
 }
+
+// Any other use, such as exporting the claim or one of its methods, would let another module write the keys.
+const isMethodCallOnClaim = (node: ts.Identifier) => ts.isPropertyAccessExpression(node.parent)
+	&& node.parent.expression === node
+	&& ts.isCallExpression(node.parent.parent)
+	&& node.parent.parent.expression === node.parent
+
+// The name of a property, such as storage in browser.storage, does not refer to the claim.
+const isPropertyName = (node: ts.Identifier) => (ts.isPropertyAccessExpression(node.parent) || ts.isPropertyAssignment(node.parent)) && node.parent.name === node
 
 // Matches storage.local unless it is only read from.
 const isLocalStorageWriteAccess = (node: ts.Node) => ts.isPropertyAccessExpression(node)
@@ -40,6 +49,7 @@ export function findStorageOwnerViolations(sources: Iterable<readonly [string, s
 			if (owner === undefined) ownerByKey.set(key, file)
 			else if (owner !== file || !isRepeatAllowed) report(node, `'${ key }' is already owned by ${ owner }`)
 		}
+		const claimNames: ts.Identifier[] = []
 		const visit = (node: ts.Node) => {
 			if (!isStorageLayer && (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && rawWriterNames.has(node.text)) report(node, `${ node.text } writes keys without claiming them; use claimStorageKeys`)
 			if (!isStorageLayer && (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && keyOwningFunctionNames.has(node.text) && !isPlainImportOrDirectCall(node)) report(node, `${ node.text } must be imported under its own name and called directly`)
@@ -47,7 +57,9 @@ export function findStorageOwnerViolations(sources: Iterable<readonly [string, s
 			if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
 				const [firstArgument] = node.arguments
 				if (node.expression.text === 'claimStorageKeys') {
-					if (!isTopLevelUnexportedConstant(node)) report(node, 'claimStorageKeys must initialize a top-level constant that is not exported')
+					const claimName = getTopLevelUnexportedConstant(node)
+					if (claimName === undefined) report(node, 'claimStorageKeys must initialize a top-level constant that is not exported')
+					else claimNames.push(claimName)
 					if (firstArgument !== undefined && ts.isArrayLiteralExpression(firstArgument) && firstArgument.elements.every(ts.isStringLiteral)) {
 						for (const key of firstArgument.elements.filter(ts.isStringLiteral)) recordOwner(key, key.text, false)
 					} else report(node, 'claimStorageKeys must list its keys as string literals')
@@ -60,6 +72,11 @@ export function findStorageOwnerViolations(sources: Iterable<readonly [string, s
 			ts.forEachChild(node, visit)
 		}
 		visit(sourceFile)
+		const visitClaimUses = (node: ts.Node) => {
+			if (ts.isIdentifier(node) && claimNames.some((claimName) => claimName !== node && claimName.text === node.text) && !isMethodCallOnClaim(node) && !isPropertyName(node)) report(node, `'${ node.text }' claims storage keys, so it may only be used to call its methods in this module`)
+			ts.forEachChild(node, visitClaimUses)
+		}
+		if (claimNames.length > 0) visitClaimUses(sourceFile)
 	}
 	return violations
 }
