@@ -28,6 +28,8 @@ const isMethodCallOnClaim = (node: ts.Identifier) => ts.isPropertyAccessExpressi
 // The name of a property, such as storage in browser.storage, does not refer to the claim.
 const isPropertyName = (node: ts.Identifier) => (ts.isPropertyAccessExpression(node.parent) || ts.isPropertyAssignment(node.parent)) && node.parent.name === node
 
+const comparisonOperators = new Set([ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken, ts.SyntaxKind.InKeyword])
+
 const isExtensionApi = (node: ts.Node) => (ts.isIdentifier(node) && ['browser', 'chrome'].includes(node.text) && !isPropertyName(node))
 	|| (ts.isPropertyAccessExpression(node) && ['browser', 'chrome'].includes(node.name.text))
 
@@ -36,7 +38,7 @@ const getAccessedProperty = (node: ts.Node) => ts.isPropertyAccessExpression(nod
 // Outside the storage layer, storage may only be reached as browser.storage.local.get(…) or browser.storage.onChanged. Every other form, such as an alias or a destructured part of the API, could be used to write.
 function canReachStorageWrites(extensionApi: ts.Node) {
 	const { parent } = extensionApi
-	if (ts.isTypeOfExpression(parent) || ts.isTypeQueryNode(parent) || ts.isQualifiedName(parent) || ts.isBinaryExpression(parent)) return false
+	if (ts.isTypeOfExpression(parent) || ts.isTypeQueryNode(parent) || ts.isQualifiedName(parent) || (ts.isBinaryExpression(parent) && comparisonOperators.has(parent.operatorToken.kind))) return false
 	// The whole API may be passed on, because code scopes per-worker state by its identity.
 	if (ts.isCallExpression(parent) && parent.expression !== extensionApi) return false
 	const api = getAccessedProperty(extensionApi)

@@ -27,7 +27,7 @@ describe('storage owner lint', () => {
 		assert.match(check({ 'app/ts/a.ts': 'function write() { return claimStorageKeys([\'websiteAccess\']) }' })[0] ?? '', /top-level/u)
 	})
 
-	for (const write of ['await browserStorageLocalSet({ websiteAccess: [] })', 'await browserStorageLocalRemove(\'websiteAccess\')', 'await writeLocalStorage({ websiteAccess: [] })', 'await browser.storage.local.set({ websiteAccess: [] })', 'await browser.storage.local.clear()', 'const { set } = browser.storage.local', 'const { local } = browser.storage', 'const extensionStorage = browser.storage', 'await browser.storage[\'local\'].remove(\'websiteAccess\')', 'const { storage } = browser', 'const api = browser', 'await browser[\'storage\'].local.clear()', 'await globalThis.browser.storage.local.clear()', 'const read = browser.storage.local.get', 'useStorage(browser.storage.local)']) test(`rejects an unclaimed write: ${ write }`, () => {
+	for (const write of ['await browserStorageLocalSet({ websiteAccess: [] })', 'await browserStorageLocalRemove(\'websiteAccess\')', 'await writeLocalStorage({ websiteAccess: [] })', 'await browser.storage.local.set({ websiteAccess: [] })', 'await browser.storage.local.clear()', 'const { set } = browser.storage.local', 'const { local } = browser.storage', 'const extensionStorage = browser.storage', 'await browser.storage[\'local\'].remove(\'websiteAccess\')', 'const { storage } = browser', 'const api = browser', 'api = browser', 'const api = globalThis.browser ?? fallback', 'const api = fallback || browser', 'const api = isFirefox ? browser : fallback', 'await browser[\'storage\'].local.clear()', 'await globalThis.browser.storage.local.clear()', 'const read = browser.storage.local.get', 'useStorage(browser.storage.local)']) test(`rejects an unclaimed write: ${ write }`, () => {
 		assert.equal(check({ 'app/ts/a.ts': write }).length, 1)
 	})
 
@@ -52,7 +52,7 @@ describe('storage owner lint', () => {
 		assert.match(check({ 'app/ts/a.ts': hidden })[0] ?? '', /imported under its own name and called directly/u)
 	})
 
-	for (const use of ['await browser.storage.local.get(\'websiteAccess\')', 'browser.storage.onChanged.addListener(listener)', 'type Change = browser.storage.StorageChange', 'if (typeof browser !== \'undefined\') await browser.tabs.query({})']) test(`allows: ${ use }`, () => {
+	for (const use of ['await browser.storage.local.get(\'websiteAccess\')', 'browser.storage.onChanged.addListener(listener)', 'type Change = browser.storage.StorageChange', 'if (browser === scope || \'action\' in browser) run()', 'if (typeof browser !== \'undefined\') await browser.tabs.query({})']) test(`allows: ${ use }`, () => {
 		assert.deepEqual(check({ 'app/ts/a.ts': use }), [])
 	})
 
