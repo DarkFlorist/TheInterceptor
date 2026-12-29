@@ -29,6 +29,19 @@ describe('storage owner lint', () => {
 		assert.equal(check({ 'app/ts/a.ts': write }).length, 1)
 	})
 
+	for (const hidden of [
+		'import { claimStorageKeys as claim } from \'./ownedStorage.js\'',
+		'import * as owned from \'./ownedStorage.js\'\nconst storage = owned.claimStorageKeys([\'websiteAccess\'])',
+		'const storage = owned[\'claimStorageKeys\']([\'websiteAccess\'])',
+		'export { claimStorageKeys } from \'./ownedStorage.js\'',
+		'const claim = claimStorageKeys',
+		'const { claimStorageKeys: claim } = await import(\'./ownedStorage.js\')',
+		'import { setLargeStateValue as write } from \'./largeStateStore.js\'',
+		'await largeState.prepareLargeStateWrite(\'confirmationReceipts\', codec, value)',
+	]) test(`rejects a hidden use of a key-owning function: ${ hidden }`, () => {
+		assert.match(check({ 'app/ts/a.ts': hidden })[0] ?? '', /imported under its own name and called directly/u)
+	})
+
 	test('allows reads of local storage', () => {
 		assert.deepEqual(check({ 'app/ts/a.ts': 'await browser.storage.local.get(\'websiteAccess\')' }), [])
 	})

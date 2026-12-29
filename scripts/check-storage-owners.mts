@@ -6,6 +6,12 @@ const storageLayerFiles = new Set(['app/ts/utils/localStorageWrites.ts', 'app/ts
 const rawWriterNames = new Set(['browserStorageLocalSet', 'browserStorageLocalRemove', 'writeLocalStorage'])
 const largeStateWriterNames = new Set(['prepareLargeStateWrite', 'setLargeStateValue', 'removeLargeStateValue'])
 
+const keyOwningFunctionNames = new Set(['claimStorageKeys', ...largeStateWriterNames])
+
+// A key-owning function is only recognized by its name, so it must be imported under that name and called directly. Aliases, namespace access, re-exports and passing the function on would hide which keys it writes.
+const isPlainImportOrDirectCall = (node: ts.Node) => (ts.isImportSpecifier(node.parent) && node.parent.propertyName === undefined)
+	|| (ts.isIdentifier(node) && ts.isCallExpression(node.parent) && node.parent.expression === node)
+
 const isTopLevelUnexportedConstant = (call: ts.CallExpression) => {
 	const declaration = call.parent
 	if (!ts.isVariableDeclaration(declaration) || !ts.isVariableStatement(declaration.parent.parent)) return false
@@ -35,7 +41,8 @@ export function findStorageOwnerViolations(sources: Iterable<readonly [string, s
 			else if (owner !== file || !isRepeatAllowed) report(node, `'${ key }' is already owned by ${ owner }`)
 		}
 		const visit = (node: ts.Node) => {
-			if (!isStorageLayer && ts.isIdentifier(node) && rawWriterNames.has(node.text)) report(node, `${ node.text } writes keys without claiming them; use claimStorageKeys`)
+			if (!isStorageLayer && (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && rawWriterNames.has(node.text)) report(node, `${ node.text } writes keys without claiming them; use claimStorageKeys`)
+			if (!isStorageLayer && (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && keyOwningFunctionNames.has(node.text) && !isPlainImportOrDirectCall(node)) report(node, `${ node.text } must be imported under its own name and called directly`)
 			if (!isStorageLayer && isLocalStorageWriteAccess(node)) report(node, 'browser.storage.local may only be read here; write through claimStorageKeys')
 			if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
 				const [firstArgument] = node.arguments

@@ -4,7 +4,7 @@ import { GnosisSafeTransactionStacks } from '../types/gnosisSafeTypes.js'
 import type { InterceptedRequestForward } from '../types/interceptor-messages.js'
 import { InterceptorTransactionStack } from '../types/visualizer-types.js'
 import { reportLocalRecovery } from '../utils/errorReports.js'
-import { getLargeStateValue, prepareLargeStateWrite, setLargeStateValues } from '../utils/largeStateStore.js'
+import { type PreparedLargeStateWrite, getLargeStateValue, prepareLargeStateWrite, setLargeStateValues } from '../utils/largeStateStore.js'
 import { getPendingRequestInstanceKey, isSamePendingRequestInstance } from '../utils/pendingRequestIdentity.js'
 import { type UniqueRequestIdentifier, doesUniqueRequestIdentifiersMatch } from '../utils/requests.js'
 import { Semaphore } from '../utils/semaphore.js'
@@ -134,7 +134,7 @@ export async function removePendingTransactionOrMessage(instance: PendingRequest
 
 // Large-state getters share getLargeStateValue's failure contract: defaults apply only to absent values. Invalid stored data is preserved and rejects the read, except for the rebuildable popup visualisation. Rejections abort updates and reach the owning request/task boundary (e.g. catchAllErrorsAndCall in background-startup.ts), which reports the error; recovery is a later retry, never an empty-state write.
 type StackConfirmation = { readonly instance: PendingRequestInstance, readonly result: string }
-type StackWrites = readonly ReturnType<typeof prepareLargeStateWrite>[]
+type StackWrites = readonly PreparedLargeStateWrite[]
 type CommitStackWrites = (writes: StackWrites) => Promise<void>
 
 // Holds the pending lock, so the request cannot be closed as denied between the check and the commit.

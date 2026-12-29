@@ -26,7 +26,11 @@ type LargeStateDeleteMarkerKey = `interceptorLargeStateDeleted:${ LargeStateStor
 
 type LargeStateMigratedMarkerKey = `interceptorLargeStateMigrated:${ LargeStateStorageKey }`
 
+// Not exported, so other modules can only get a write from prepareLargeStateWrite, whose keys lint:storage-owners checks.
+const preparedWrite = Symbol('preparedWrite')
+
 export type PreparedLargeStateWrite = {
+	readonly [preparedWrite]: true
 	readonly key: LargeStateStorageKey
 	readonly serializedValue: unknown
 }
@@ -263,7 +267,7 @@ export async function setLargeStateValue<T>(key: LargeStateStorageKey, codec: fu
 }
 
 export function prepareLargeStateWrite<T>(key: LargeStateStorageKey, codec: funtypes.Codec<T>, value: T): PreparedLargeStateWrite {
-	return { key, serializedValue: serialize(codec, value) }
+	return { [preparedWrite]: true, key, serializedValue: serialize(codec, value) }
 }
 
 async function setLargeStateValuesUnlocked(writes: readonly PreparedLargeStateWrite[]) {
