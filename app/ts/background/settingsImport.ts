@@ -3,7 +3,7 @@ import type { AddressBookEntries, AddressBookEntry } from '../types/addressBookT
 import type { EthereumAddress } from '../types/wire-types.js'
 import { getUniqueItemsByProperties } from '../utils/typed-arrays.js'
 import { defaultActiveAddresses, defaultRpcs, metamaskCompatibilityModeStorageWrite, pageStorageWrite, gnosisSafeAppsCompatibilityModeStorageWrite, signingAddressPreferencesStorageWrite, simulationModeStorageWrite, useSignersAddressAsActiveAddressStorageWrite, useTabsInsteadOfPopupStorageWrite, websiteAccessStorageWrite } from './settings.js'
-import { addressBookEditStorageWrite, getUserAddressBookEntries } from './storageVariables.js'
+import { addressBookEditStorageWrite, getUserAddressBookEntries } from './addressBookStorage.js'
 import { runSettingsStorageTransaction } from './settingsStorageTransaction.js'
 
 function getImportedAddressBookEntries(exportedSettings: ExportedSettings, previousEntries: AddressBookEntries) {

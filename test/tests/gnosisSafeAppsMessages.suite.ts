@@ -18,7 +18,7 @@ async function prepareMessageReview(data = typedData(), review = { text: origina
 	fakeGnosisSafeContract.messageHash = BigInt(hashTypedData(data))
 	fakeGnosisSafeContract.owners = [gnosisSafeTestOwnerAddress]
 	fakeGnosisSafeContract.threshold = 1n
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.updateUserAddressBookEntries(() => [createGnosisSafeAddressBookEntry({ safeVersion: '1.4.1' })])
 	await modules.updateTabState(uniqueRequestIdentifier.requestSocket.tabId, (state) => ({ ...state, signerAccounts: [selectedSigner], activeSigningAddress: selectedSigner, signerChain: fakeRpcNetwork.chainId }))
 	const socket = uniqueRequestIdentifier.requestSocket

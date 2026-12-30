@@ -1,5 +1,6 @@
 import * as assert from 'assert'
 import { describe, test } from 'bun:test'
+import { flushMicrotasks } from '../harness/async.js'
 
 const defineGlobal = (name: PropertyKey, value: unknown) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true })
 
@@ -42,7 +43,7 @@ describe('address book migration', () => {
 		let storageSetCount = 0
 		const storageState = installBrowserMock(() => { storageSetCount++ })
 		const { migrateAddressBook } = await import('../../app/ts/background/addressBookMigration.js')
-		const { getUserAddressBookEntries } = await import('../../app/ts/background/storageVariables.js')
+		const { getUserAddressBookEntries } = await import('../../app/ts/background/addressBookStorage.js')
 		const legacySigner = '0x0000000000000000000000000000000000005678'
 		storageState.userAddressBookEntriesV3 = [
 			{
@@ -81,6 +82,26 @@ describe('address book migration', () => {
 		assert.deepEqual('safeSignerAddresses' in storedEntries[0] && storedEntries[0].safeSignerAddresses, [legacySigner])
 		assert.equal('safeSignerAddress' in entries[0], false)
 		assert.equal(storageSetCount, writesAfterMigration)
+	})
+
+	test('waits for a running address book edit instead of writing over it', async () => {
+		const storageState = installBrowserMock()
+		const { migrateAddressBook } = await import('../../app/ts/background/addressBookMigration.js')
+		const { addressBookEditStorageWrite } = await import('../../app/ts/background/addressBookStorage.js')
+		const { runSettingsStorageTransaction } = await import('../../app/ts/background/settingsStorageTransaction.js')
+		const storedBefore = [{ type: 'safe', name: 'Legacy Gnosis Safe', address: '0x0000000000000000000000000000000000001234', chainId: '0x1', entrySource: 'User', useAsActiveAddress: true, safeSignerAddress: '0x0000000000000000000000000000000000005678' }]
+		storageState.userAddressBookEntriesV3 = storedBefore
+		const edit = Promise.withResolvers<void>()
+		const running = runSettingsStorageTransaction(async () => {
+			await edit.promise
+			return { writes: [addressBookEditStorageWrite([])], result: undefined }
+		})
+		const migration = migrateAddressBook()
+		await flushMicrotasks()
+		assert.equal(storageState.userAddressBookEntriesV3, storedBefore)
+		edit.resolve()
+		await Promise.all([running, migration])
+		assert.deepEqual(storageState.userAddressBookEntriesV3, [])
 	})
 
 	test('migrates valid V1 entries through to V3', async () => {

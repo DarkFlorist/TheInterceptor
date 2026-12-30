@@ -10,7 +10,7 @@ import { getAffectedWebsites, isAffectedWebsite, type AffectedWebsites, type Com
 import { createConnectionGrantRefusal, grantWithLiveSettings, type AdmittedRpcNetworkNoLongerLive } from './connectionGrant.js'
 import { sendSubscriptionReplyOrCallBack } from './messageSending.js'
 import type { WebsiteSocket } from '../utils/requests.js'
-import { getAllTabStates } from './storageVariables.js'
+import { getAllTabStates } from './tabStorage.js'
 import { createRpcConfigurationUnavailableError } from '../utils/rpcConfigurationError.js'
 import type { Website, WebsiteAccessArray, WebsiteAddressAccess } from '../types/websiteAccessTypes.js'
 import { getUniqueItemsByProperties } from '../utils/typed-arrays.js'

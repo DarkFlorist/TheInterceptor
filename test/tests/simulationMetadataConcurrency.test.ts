@@ -4,7 +4,7 @@ import { createPassthroughCompleteVisualizedSimulation, toPopupVisualisation, ty
 import { createDeferredSignal, createEthereumWithGetBlockCounter, installLegacyBackgroundBrowserMock } from './backgroundEthAccountsTestHarness.js'
 import { pendingTransaction } from './confirmTransactionTestHarness.js'
 import { waitForBackgroundTasks } from './backgroundTasksTestHarness.js'
-import { getPopupVisualisationForDisplay, getStoredPopupVisualisationState, getStoredPopupVisualisationStateWithRevision, setStoredPopupVisualisationState, updateStoredPopupVisualisation } from '../../app/ts/background/storageVariables.js'
+import { getPopupVisualisationForDisplay, getStoredPopupVisualisationState, getStoredPopupVisualisationStateWithRevision, setStoredPopupVisualisationState, updateStoredPopupVisualisation } from '../../app/ts/background/popupVisualisationStorage.js'
 import { updateSimulationMetadata } from '../../app/ts/background/simulationUpdating.js'
 import { startPopupSimulationRefreshInBackground } from '../../app/ts/background/popupSimulationRefreshQueue.js'
 

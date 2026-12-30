@@ -4,7 +4,7 @@ import type { WebsiteSocket } from '../utils/requests.js'
 import { createScopedKeyedSerialExecutor } from '../utils/semaphore.js'
 import { modifyObject } from '../utils/typescript.js'
 import { sendInternalWindowMessage, websiteSocketToString } from './backgroundUtils.js'
-import { updateTabState } from './storageVariables.js'
+import { updateTabState } from './tabStorage.js'
 import { METAMASK_ERROR_PROVIDER_DISCONNECTED } from '../utils/constants.js'
 import { sendSubscriptionReplyOrCallBackToPort } from './messageSending.js'
 

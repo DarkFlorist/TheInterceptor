@@ -3,7 +3,7 @@ import { createTestSimulationServicesOwner } from './backgroundEthAccountsTestHa
 import * as assert from 'assert'
 import { test } from 'bun:test'
 import { encodeFunctionCall } from '../../app/ts/utils/abiRuntime.js'
-import { getLatestUnexpectedError } from '../../app/ts/background/storageVariables.js'
+import { getLatestUnexpectedError } from '../../app/ts/background/errorDiagnosticsStorage.js'
 import { activeAddress, addressString, browserMock, createGnosisSafeAddressBookEntry, createGnosisSafeTx, createWebsitePort, EIP712Message, ethereum, fakeRpcNetwork, fakeGnosisSafeContract, getPendingGnosisSafeProposal, getGnosisSafeTxHash, isRecord, modules, oldTimestamp, pendingTransaction, privateKeyToAccount, recipientAddress, GNOSIS_SAFE_EXECUTION_ABI, gnosisSafeTestOwnerAccount, gnosisSafeTestOwnerAddress, gnosisSafeTxToTypedDataJson, signedTransaction, simulator, uniqueRequestIdentifier, withSilencedConsole, createAcceptConfirmation, withSimulatedTransactionResult } from './confirmTransactionTestHarness.js'
 
 test('refreshing confirm transaction updates the persisted simulation timestamp', async () => {
@@ -37,7 +37,7 @@ test('accepts a signer reply from the current approved child-frame port', async 
 			[modules.websiteSocketToString(childSocket)]: { port: childPort, socket: childSocket, websiteOrigin, approved: true, wantsToConnect: true },
 		},
 	}]])
-	await modules.browserStorageLocalSet2({
+	await modules.browserStorageLocalSet({
 		pendingTransactionsAndMessages: [{
 			...pendingTransaction,
 			uniqueRequestIdentifier: childRequestIdentifier,
@@ -95,7 +95,7 @@ test('preserves a MetaMask keyring scan error on a retryable Gnosis Safe signatu
 			[modules.websiteSocketToString(socket)]: { port, socket, websiteOrigin, approved: true, wantsToConnect: true },
 		},
 	}]])
-	await modules.browserStorageLocalSet2({
+	await modules.browserStorageLocalSet({
 		pendingTransactionsAndMessages: [{
 			...pendingTransaction,
 			simulationMode: false,
@@ -180,7 +180,7 @@ test('forwards a Gnosis Safe transaction to the wallet-selected Gnosis Safe owne
 		value: 0n,
 		input: new Uint8Array(),
 	}, 0n)
-	await modules.browserStorageLocalSet2({
+	await modules.browserStorageLocalSet({
 		pendingTransactionsAndMessages: [{
 			...withSimulatedTransactionResult(pendingTransaction),
 			simulationMode: false,
@@ -242,7 +242,7 @@ test('routes a Gnosis Safe co-signing request through the wallet-selected owner'
 	}, 0n)
 	fakeGnosisSafeContract.transactionHash = BigInt(getGnosisSafeTxHash(safeTx))
 	fakeGnosisSafeContract.owners = [safeSignerAddress, alternateOwnerAddress]
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.updateSafeTransactionStacks(() => [])
 	await modules.updateUserAddressBookEntries(() => [createGnosisSafeAddressBookEntry({
 		safeSimulationSignerAddress: recipientAddress,
@@ -411,7 +411,7 @@ test('routes a Gnosis Safe co-signing request through the wallet-selected owner'
 })
 
 test('returns a Gnosis Safe signer error when the wallet-selected co-signer is not a current owner', async () => {
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	const safeSignerAddress = recipientAddress
 	const currentOwner = gnosisSafeTestOwnerAddress
 	const safeTx = createGnosisSafeTx(fakeRpcNetwork.chainId, activeAddress, {
@@ -491,7 +491,7 @@ test('treats a missing Gnosis Safe version as an expected co-signing validation 
 
 test('rejects non-v4 Gnosis Safe co-signing as a handled signer-selection failure', async () => {
 	fakeGnosisSafeContract.owners = [recipientAddress]
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.updateUserAddressBookEntries(() => [createGnosisSafeAddressBookEntry({ safeVersion: '1.4.1' })])
 	await modules.updateTabState(uniqueRequestIdentifier.requestSocket.tabId, (state) => ({
 		...state,
@@ -536,7 +536,7 @@ test('rejects non-v4 Gnosis Safe co-signing as a handled signer-selection failur
 
 test('shows Gnosis Safe transaction context failures in the co-signing dialog without reporting them as unexpected', async () => {
 	fakeGnosisSafeContract.owners = [recipientAddress]
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.updateUserAddressBookEntries(() => [createGnosisSafeAddressBookEntry({ safeVersion: '1.4.1' })])
 	await modules.updateTabState(uniqueRequestIdentifier.requestSocket.tabId, (state) => ({
 		...state,
@@ -588,7 +588,7 @@ test('shows a Gnosis Safe signing-account mismatch in the confirmation dialog wi
 	}, 0n)
 	fakeGnosisSafeContract.owners = [walletOwner]
 	fakeGnosisSafeContract.transactionHash = BigInt(getGnosisSafeTxHash(safeTx))
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	const walletOwnerEntry = {
 		type: 'contact' as const,
 		name: 'Known Gnosis Safe owner',
@@ -660,7 +660,7 @@ test('shows a Gnosis Safe signing-account mismatch in the confirmation dialog wi
 	assert.equal(pendingMessage.type === 'SignableMessage' ? pendingMessage.safeMessageCoSignSnapshot : undefined, undefined)
 	assert.deepEqual(await getLatestUnexpectedError(), unexpectedErrorBeforeRequest)
 
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	fakeGnosisSafeContract.safeOwnerLookupFailure = 'expected'
 	try {
 		assert.deepEqual(await modules.openConfirmTransactionDialogForMessage(
@@ -689,7 +689,7 @@ test('shows a Gnosis Safe signing-account mismatch in the confirmation dialog wi
 	})
 	assert.deepEqual(await getLatestUnexpectedError(), unexpectedErrorBeforeRequest)
 
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	fakeGnosisSafeContract.safeOwnerLookupFailure = 'unexpected'
 	try {
 		const { createGnosisSafeMessageCoSignSnapshot } = await import('../../app/ts/background/gnosisSafeConfirmationResolver.js')
@@ -713,7 +713,7 @@ test('signs Gnosis Safe transaction typed data normally when the active signing 
 	}, 0n)
 	fakeGnosisSafeContract.owners = [eoaAddress]
 	fakeGnosisSafeContract.transactionHash = BigInt(getGnosisSafeTxHash(safeTx))
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.updateUserAddressBookEntries(() => [
 		createGnosisSafeAddressBookEntry({ safeSignerAddresses: [eoaAddress], safeVersion: '1.4.1' }),
 		{ type: 'contact', name: 'Sealwort signer', address: eoaAddress, chainId: fakeRpcNetwork.chainId, entrySource: 'User' },
@@ -775,7 +775,7 @@ test('signs Gnosis Safe transaction typed data normally when the active signing 
 })
 
 test('uses the configured Gnosis Safe simulation signer without changing the active Gnosis Safe account', async () => {
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	const simulationSignerAddress = 0x4444444444444444444444444444444444444444n
 	const safeTx = createGnosisSafeTx(fakeRpcNetwork.chainId, activeAddress, {
 		to: recipientAddress,
@@ -833,7 +833,7 @@ test('uses the configured Gnosis Safe simulation signer without changing the act
 
 test('requires an explicit Gnosis Safe simulation signer instead of using the first cached owner', async () => {
 	const cachedOwner = 0x4444444444444444444444444444444444444444n
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.updateUserAddressBookEntries(() => [createGnosisSafeAddressBookEntry({
 		safeSimulationSignerAddress: undefined,
 		safeSignerAddresses: [cachedOwner],
@@ -1095,7 +1095,7 @@ test('routes a completed active Gnosis Safe execution through its configured sig
 	}, fakeGnosisSafeContract.nonce)
 	const existingSignature = await existingOwnerAccount.signTypedData(EIP712Message.parse(gnosisSafeTxToTypedDataJson(safeTx)))
 	fakeGnosisSafeContract.owners = [existingOwnerAddress, safeSignerAddress, alternateSignerAddress]
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.updateSafeTransactionStacks(() => [])
 	await modules.updateUserAddressBookEntries(() => [createGnosisSafeAddressBookEntry({
 		safeSignerAddresses: [safeSignerAddress],
@@ -1367,7 +1367,7 @@ test('blocks direct Gnosis Safe execution when the configured signer cannot sati
 	const existingSignature = await existingOwnerAccount.signTypedData(EIP712Message.parse(gnosisSafeTxToTypedDataJson(safeTx)))
 	fakeGnosisSafeContract.threshold = 3n
 	fakeGnosisSafeContract.owners = [existingOwnerAddress, configuredSigner, 0x1111111111111111111111111111111111111111n]
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.updateSafeTransactionStacks(() => [])
 	await modules.updateUserAddressBookEntries(() => [createGnosisSafeAddressBookEntry({
 		safeSimulationSignerAddress: configuredSigner,

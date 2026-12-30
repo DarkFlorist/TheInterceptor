@@ -3,7 +3,7 @@ import type { AddressBookEntries, AddressBookEntry, ChainIdWithUniversal, Contac
 import type { AddressBookCategory, GetAddressBookDataFilter } from '../types/interceptor-messages.js'
 import { listBundledAddressBookEntriesForChain, listBundledAddressBookEntriesForNameCollisionCheck } from '../utils/bundledMetadata.js'
 import { assertNever } from '../utils/typescript.js'
-import { getUserAddressBookEntriesForChainId, getUserAddressBookEntriesForChainIdMorePreciseFirst } from './storageVariables.js'
+import { getUserAddressBookEntriesForChainId, getUserAddressBookEntriesForChainIdMorePreciseFirst } from './addressBookStorage.js'
 import { createFuzzySearchPattern } from '../utils/fuzzySearch.js'
 import { removeEip3770ChainShortNameFromSearchQuery } from '../utils/addressValidation.js'
 

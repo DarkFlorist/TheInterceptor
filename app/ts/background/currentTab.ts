@@ -1,4 +1,4 @@
-import { getCurrentTabId, saveCurrentTabId } from './storageVariables.js'
+import { getCurrentTabId, saveCurrentTabId } from './tabStorage.js'
 import { silenceChromeUnCaughtPromise } from '../utils/requests.js'
 
 const isExtensionPageUrl = (urlString: string) => {

@@ -1,8 +1,13 @@
 import { DEFAULT_RPCS } from '../config/defaults.js'
 import type { RpcEntries, RpcNetwork } from '../types/rpc.js'
 import { Semaphore } from '../utils/semaphore.js'
-import { browserStorageLocalSet, safeParseLocalStorageItems } from '../utils/storageUtils.js'
+import { type StorageWrite, claimStorageKeys, commitStorageWrites } from '../utils/ownedStorage.js'
+import { safeParseLocalStorageItems } from '../utils/storageUtils.js'
 import { hasOwnKey } from '../utils/typescript.js'
+import { rpcEntriesStorageWrite } from './rpcListStorage.js'
+
+const storage = claimStorageKeys(['activeRpcNetwork'])
+export const activeRpcNetworkStorageWrite = (activeRpcNetwork: RpcNetwork) => storage.prepare({ activeRpcNetwork })
 
 export type RpcConfigurationState =
 	| { readonly status: 'ready', readonly rpcEntries: RpcEntries, readonly activeRpcNetwork: RpcNetwork }
@@ -29,7 +34,7 @@ const unavailableRpcConfiguration = (reason: Exclude<Exclude<RpcConfigurationSta
 })
 
 type RpcConfigurationRepair = {
-	readonly write: Parameters<typeof browserStorageLocalSet>[0]
+	readonly writes: readonly StorageWrite[]
 	readonly readyConfiguration: Extract<RpcConfigurationState, { status: 'ready' }>
 	readonly networkOnWriteFailure: RpcNetwork | undefined
 }
@@ -41,7 +46,7 @@ function inspectRpcConfiguration(storedConfiguration: RpcConfigurationStorageIte
 		const initialRpc = DEFAULT_RPCS[0]
 		if (initialRpc === undefined) return unavailableRpcConfiguration('incomplete')
 		return {
-			write: { rpcEntries: DEFAULT_RPCS, activeRpcNetwork: initialRpc },
+			writes: [rpcEntriesStorageWrite(DEFAULT_RPCS), activeRpcNetworkStorageWrite(initialRpc)],
 			readyConfiguration: { status: 'ready', rpcEntries: DEFAULT_RPCS, activeRpcNetwork: initialRpc },
 			networkOnWriteFailure: undefined,
 		}
@@ -76,7 +81,7 @@ function inspectRpcConfiguration(storedConfiguration: RpcConfigurationStorageIte
 		if (activeRpcNetwork === undefined) return unavailableRpcConfiguration('incomplete')
 		rpcEntries = activeRpcNetwork.httpsRpc === undefined ? [] : [activeRpcNetwork]
 		return {
-			write: { rpcEntries },
+			writes: [rpcEntriesStorageWrite(rpcEntries)],
 			readyConfiguration: { status: 'ready', rpcEntries, activeRpcNetwork },
 			networkOnWriteFailure: activeRpcNetwork,
 		}
@@ -90,7 +95,7 @@ function inspectRpcConfiguration(storedConfiguration: RpcConfigurationStorageIte
 		const selectedRpc = selectPrimaryRpc(rpcEntries)
 		if (selectedRpc === undefined) return unavailableRpcConfiguration('incomplete')
 		return {
-			write: { activeRpcNetwork: selectedRpc },
+			writes: [activeRpcNetworkStorageWrite(selectedRpc)],
 			readyConfiguration: { status: 'ready', rpcEntries, activeRpcNetwork: selectedRpc },
 			networkOnWriteFailure: selectedRpc,
 		}
@@ -110,13 +115,13 @@ async function inspectStoredRpcConfiguration(keys: readonly string[]) {
 
 export async function getRpcConfigurationStateWithStorageSnapshot(keys: readonly string[]): Promise<{ readonly storedItems: Readonly<Record<string, unknown>>, readonly rpcConfiguration: RpcConfigurationState }> {
 	const { storedItems, configuration } = await inspectStoredRpcConfiguration(keys)
-	if (!('write' in configuration)) return { storedItems, rpcConfiguration: configuration }
+	if (!('writes' in configuration)) return { storedItems, rpcConfiguration: configuration }
 	// Only initialization and migration serialize. Reread inside the lock so a queued repair never uses the snapshot that prompted it.
 	return await rpcConfigurationRepairSemaphore.execute(async () => {
 		const { storedItems, configuration } = await inspectStoredRpcConfiguration(keys)
-		if (!('write' in configuration)) return { storedItems, rpcConfiguration: configuration }
+		if (!('writes' in configuration)) return { storedItems, rpcConfiguration: configuration }
 		try {
-			await browserStorageLocalSet(configuration.write)
+			await commitStorageWrites(configuration.writes)
 			return { storedItems, rpcConfiguration: configuration.readyConfiguration }
 		} catch (error: unknown) {
 			return { storedItems, rpcConfiguration: unavailableRpcConfiguration('write-failed', configuration.networkOnWriteFailure, error) }

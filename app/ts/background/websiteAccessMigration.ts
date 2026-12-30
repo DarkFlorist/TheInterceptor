@@ -1,14 +1,14 @@
 import { WebsiteAccessArray } from '../types/websiteAccessTypes.js'
-import { browserStorageLocalSet } from '../utils/storageUtils.js'
 import { sanitizeWebsiteAccess } from '../utils/websiteIcons.js'
+import { websiteAccessStorageWrite } from './settings.js'
+import { runSettingsStorageTransaction } from './settingsStorageTransaction.js'
 
 export async function migrateWebsiteAccess() {
-	const storageEntries: Partial<Record<'websiteAccess', unknown>> = await browser.storage.local.get('websiteAccess')
-	const rawWebsiteAccess = storageEntries.websiteAccess
-	if (rawWebsiteAccess === undefined) return
-	const parsedWebsiteAccess = WebsiteAccessArray.safeParse(rawWebsiteAccess)
-	if (!parsedWebsiteAccess.success) return
-	const sanitizedWebsiteAccess = sanitizeWebsiteAccess(parsedWebsiteAccess.value)
-	if (sanitizedWebsiteAccess === parsedWebsiteAccess.value) return
-	await browserStorageLocalSet({ websiteAccess: sanitizedWebsiteAccess })
+	await runSettingsStorageTransaction(async () => {
+		const unchanged = { writes: [], result: undefined }
+		const { websiteAccess: rawWebsiteAccess } = await browser.storage.local.get('websiteAccess')
+		const parsedWebsiteAccess = WebsiteAccessArray.safeParse(rawWebsiteAccess)
+		if (!parsedWebsiteAccess.success || sanitizeWebsiteAccess(parsedWebsiteAccess.value) === parsedWebsiteAccess.value) return unchanged
+		return { writes: [websiteAccessStorageWrite(parsedWebsiteAccess.value)], result: undefined }
+	})
 }

@@ -126,7 +126,7 @@ function supersedeDuringAddressLookup(ethereum: InstanceType<typeof modules.Ethe
 
 // Opens the confirmation dialog the way a website's eth_sendTransaction does, and checks that the website's request is left waiting for the user instead of being rejected.
 async function openTransactionConfirmation(confirmationSimulator: ReturnType<typeof createFeeValidatingSimulator>, transactionParams: SendTransactionParams) {
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await (await import('../../app/ts/background/settings.js')).changeSimulationMode({ simulationMode: true, rpcNetwork: fakeRpcNetwork, activeSimulationAddress: activeAddress })
 	const websiteTabConnections = new Map([[uniqueRequestIdentifier.requestSocket.tabId, {
 		connections: {
@@ -350,7 +350,7 @@ test('stores the names of a metadata refresh on a successful run from before a b
 		simulateWithZeroBaseFee: false,
 		transactions: [{ signedTransaction, website, created, originalRequestParameters, transactionIdentifier }],
 	}]
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [{
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [{
 		...pendingTransaction,
 		popupVisualisation: { ...successfulPopupVisualisation, data: { ...successfulRun, confirmationRunId: runBeforeRestart, simulationState: { ...successfulRun.simulationState, simulationStateInput } } },
 	}] })
@@ -677,7 +677,7 @@ for (const { description, createLookupError, isDefect } of failedPreviewLookups)
 		const unknownContractAddress = 0x4444444444444444444444444444444444444444n
 		const lookupError = await createLookupError()
 		const { SendTransactionParams } = await import('../../app/ts/types/JsonRpc-types.js')
-		const { getInterceptorErrorDiagnostics, getLatestUnexpectedError } = await import('../../app/ts/background/storageVariables.js')
+		const { getInterceptorErrorDiagnostics, getLatestUnexpectedError } = await import('../../app/ts/background/errorDiagnosticsStorage.js')
 		let failedLookups = 0
 		// Simulation mode estimates gas with eth_simulateV1, so failing it leaves the transaction unformed, and only its failure preview looks up the unknown contract.
 		const confirmationSimulator = createSimulatorWithRpcFailure((rpcRequest) => {
@@ -722,7 +722,7 @@ for (const { description, createLookupError, isDefect } of failedPreviewLookups)
 				}
 			},
 		})
-		const { getInterceptorErrorDiagnostics } = await import('../../app/ts/background/storageVariables.js')
+		const { getInterceptorErrorDiagnostics } = await import('../../app/ts/background/errorDiagnosticsStorage.js')
 		const { refreshPopupConfirmTransactionMetadata } = await import('../../app/ts/background/popupMessageHandlers.js')
 		browserMock.sentMessages.length = 0
 

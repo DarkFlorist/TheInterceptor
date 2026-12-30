@@ -157,11 +157,13 @@ function createPort(tabId: number, onPostMessage?: (message: PortMessage) => voi
 }
 
 async function loadModules() {
-	const storageVariables = await import('../../app/ts/background/storageVariables.js')
 	return {
 		...await import('../../app/ts/utils/storageUtils.js'),
 		...await import('../../app/ts/background/settings.js'),
-		...storageVariables,
+		...await import('../../app/ts/background/addressBookStorage.js'),
+		...await import('../../app/ts/background/connectionStatusStorage.js'),
+		...await import('../../app/ts/background/requestStateStorage.js'),
+		...await import('../../app/ts/background/tabStorage.js'),
 		...await import('../../app/ts/background/popupMessageHandlers.js'),
 		...await import('../../app/ts/background/backgroundUtils.js'),
 		...await import('../../app/ts/simulation/services/EthereumClientService.js'),

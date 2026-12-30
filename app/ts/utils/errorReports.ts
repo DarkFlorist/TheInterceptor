@@ -4,7 +4,7 @@ import type { InterceptorErrorCategory, InterceptorErrorDiagnostic, InterceptorE
 import { getErrorMessage } from './caughtErrors.js'
 import { createErrorDebugId } from './unexpectedErrorPopupMessage.js'
 
-// Storage modules report their own recoveries, so this module must not import storageVariables or anything that does. Reports that need the popup are in errors.ts, which does not re-export these, so storage modules cannot pick them up through it.
+// Storage modules report their own recoveries, so this module must not import a storage module that does so, directly or through another module. Reports that need the popup are in errors.ts, which does not re-export these, so storage modules cannot pick them up through it.
 export type ErrorReportMetadata = {
 	source?: string
 	code?: string

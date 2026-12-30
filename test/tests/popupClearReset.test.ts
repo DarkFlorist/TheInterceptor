@@ -189,7 +189,7 @@ async function loadModules() {
 	const activeSettings = await import('../../app/ts/background/activeSettings.js')
 	const walletSwitch = await import('../../app/ts/background/walletSwitch.js')
 	const popupMessageRouting = await import('../../app/ts/background/popupMessageRouting.js')
-	const storageVariables = await import('../../app/ts/background/storageVariables.js')
+	const requestStateStorage = await import('../../app/ts/background/requestStateStorage.js')
 	const simulationUpdating = await import('../../app/ts/background/simulationUpdating.js')
 	const simulationMode = await import('../../app/ts/simulation/services/SimulationModeEthereumClientService.js')
 	const defaults = await import('../../app/ts/config/defaults.js')
@@ -203,8 +203,8 @@ async function loadModules() {
 		...activeSettings,
 		...walletSwitch,
 		...popupMessageRouting,
-		updateTransactionState: storageVariables.updateTransactionState,
-		getGnosisSafeTransactionStacks: storageVariables.getGnosisSafeTransactionStacks,
+		updateTransactionState: requestStateStorage.updateTransactionState,
+		getGnosisSafeTransactionStacks: requestStateStorage.getGnosisSafeTransactionStacks,
 		...simulationUpdating,
 		...simulationMode,
 		...defaults,

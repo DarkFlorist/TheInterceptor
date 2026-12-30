@@ -16,7 +16,7 @@ import { requestIsSimulationDataConsumerOpen, sendPopupMessageToOpenWindows } fr
 import { getPopupVisualisationFingerprint } from './popupSimulationFingerprint.js'
 import { retainPreviousVisualisation } from '../utils/popupVisualisationLifecycle.js'
 import { relabelStoredSimulation, type StackRunToRelabel } from './simulationRelabel.js'
-import { getPopupVisualisationForDisplay, getStoredPopupVisualisationState, setStoredPopupVisualisationState, updateStoredPopupVisualisation } from './storageVariables.js'
+import { getPopupVisualisationForDisplay, getStoredPopupVisualisationState, setStoredPopupVisualisationState, updateStoredPopupVisualisation } from './popupVisualisationStorage.js'
 import { requireRpcReadySettings } from './rpcReadySettings.js'
 import { requireSettingsWithReadableNetwork } from './settings.js'
 

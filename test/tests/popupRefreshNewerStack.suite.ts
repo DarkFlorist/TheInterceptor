@@ -3,7 +3,7 @@ import * as assert from 'assert'
 import { test } from 'bun:test'
 import { createAcceptConfirmation, pendingTransaction, withSimulatedTransactionResult, browserMock, fakeRequestHandler, fakeRpcNetwork, modules, uniqueRequestIdentifier } from './confirmTransactionTestHarness.js'
 import { updatePopupVisualisationIfNeeded, updatePopupVisualisationState } from '../../app/ts/background/popupVisualisationUpdater.js'
-import { getPopupVisualisationForDisplay, setStoredPopupVisualisationState } from '../../app/ts/background/storageVariables.js'
+import { getPopupVisualisationForDisplay, setStoredPopupVisualisationState } from '../../app/ts/background/popupVisualisationStorage.js'
 import { CompleteVisualizedSimulation, createPassthroughCompleteVisualizedSimulation, toResolvedSimulationState } from '../../app/ts/types/visualizer-types.js'
 import { Future } from '../../app/ts/utils/future.js'
 import { buildSimulationInput, captureSimulationSnapshot } from '../../app/ts/background/simulationUpdating.js'
@@ -14,7 +14,7 @@ import { waitForBackgroundTasks } from './backgroundTasksTestHarness.js'
 
 // These races append an accepted transaction, so provide a successful reviewed result rather than the shared fixture's empty visualisation.
 async function createAcceptForRefreshRace() {
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [withSimulatedTransactionResult(pendingTransaction)] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [withSimulatedTransactionResult(pendingTransaction)] })
 	return await createAcceptConfirmation(uniqueRequestIdentifier)
 }
 

@@ -164,7 +164,7 @@ afterAll(() => {
 
 const { addBlockingShieldToIcon, retrieveWebsiteDetails } = await import('../../app/ts/background/iconHandler.js')
 const { TabIcon } = await import('../../app/ts/types/user-interface-types.js')
-const { parseTabStateItems } = await import('../../app/ts/utils/storageUtils.js')
+const { parseTabStateItems } = await import('../../app/ts/background/tabStorage.js')
 
 describe('blocking shield icon selection', () => {
 	test('maps every valid icon to its blocking equivalent without double shielding', () => {

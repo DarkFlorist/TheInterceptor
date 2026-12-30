@@ -194,7 +194,7 @@ test('the signer-reply update check finds calls by syntax, not by text position'
 	assert.deepEqual(findSignerReplyUpdateUses('mutation.ts', callAfterSignerReply), [signerReplyCall, { enclosingFunction: 'afterSignerReply', isCall: true }])
 	const extraCallWithSpaceBeforeArguments = `export async function signerReply() { await ${ SIGNER_REPLY_UPDATE }(id, update); await ${ SIGNER_REPLY_UPDATE } (id, update) }`
 	assert.deepEqual(findSignerReplyUpdateUses('mutation.ts', extraCallWithSpaceBeforeArguments), [signerReplyCall, signerReplyCall])
-	const aliasedImport = `import { ${ SIGNER_REPLY_UPDATE } as updateById } from './storageVariables.js'\nexport async function elsewhere() { await updateById(id, update) }`
+	const aliasedImport = `import { ${ SIGNER_REPLY_UPDATE } as updateById } from './requestStateStorage.js'\nexport async function elsewhere() { await updateById(id, update) }`
 	assert.deepEqual(findSignerReplyUpdateUses('mutation.ts', aliasedImport), [{ enclosingFunction: 'elsewhere', isCall: true }])
 })
 

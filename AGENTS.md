@@ -101,6 +101,8 @@ In the final response to the user, summarize the reviewer feedback received, rep
 
 - Inpage sources may import inpage siblings and dependency-free shared sources only. `bun run lint:inpage-boundaries` validates resolved imports and the shared dependency graph before bundling can hide dependency direction.
 
+- Each extension storage key is written by one module, which claims it with `claimStorageKeys` (`app/ts/utils/ownedStorage.ts`). Other modules change the value through that module's exported functions, or commit a `…StorageWrite` it prepared. `bun run lint:storage-owners` enforces this through `bun run lint`.
+
 ## Generated Output
 
 - Do not manually edit generated JavaScript under `app/js` or `app/inpage/js`. Change the corresponding TypeScript under `app/ts` or `app/inpage/ts`, then let the setup/build scripts regenerate output.

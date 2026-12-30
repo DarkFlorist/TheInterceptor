@@ -213,7 +213,10 @@ export async function loadModules() {
 		settings,
 		popupMessageHandlers,
 		confirmTransaction,
-		storageVariables,
+		requestStateStorage,
+		addressBookStorage,
+		dialogRequestStorage,
+		tabStorage,
 		storageUtils,
 		backgroundUtils,
 		wireTypes,
@@ -237,7 +240,10 @@ export async function loadModules() {
 		import('../../app/ts/background/settings.js'),
 		import('../../app/ts/background/popupMessageHandlers.js'),
 		import('../../app/ts/background/windows/confirmTransaction.js'),
-		import('../../app/ts/background/storageVariables.js'),
+		import('../../app/ts/background/requestStateStorage.js'),
+		import('../../app/ts/background/addressBookStorage.js'),
+		import('../../app/ts/background/dialogRequestStorage.js'),
+		import('../../app/ts/background/tabStorage.js'),
 		import('../../app/ts/utils/storageUtils.js'),
 		import('../../app/ts/background/backgroundUtils.js'),
 		import('../../app/ts/types/wire-types.js'),
@@ -291,33 +297,33 @@ export async function loadModules() {
 		createGnosisSafeSigningSimulationInput: gnosisSafeSimulation.createGnosisSafeSigningSimulationInput,
 		createGnosisSafeContractValidationFailure: gnosisSafeCore.createGnosisSafeContractValidationFailure,
 		resolveGnosisSafeSignerReply: gnosisSafeConfirmationPersistence.resolveGnosisSafeSignerReply,
-		getPendingTransactionsAndMessages: storageVariables.getPendingTransactionsAndMessages,
-		getGnosisSafeTransactionStacks: storageVariables.getGnosisSafeTransactionStacks,
-		getInterceptorTransactionStack: storageVariables.getInterceptorTransactionStack,
-		setFetchSimulationStackRequestPromise: storageVariables.setFetchSimulationStackRequestPromise,
-		getUserAddressBookEntries: storageVariables.getUserAddressBookEntries,
-		appendPendingTransactionOrMessage: storageVariables.appendPendingTransactionOrMessage,
+		getPendingTransactionsAndMessages: requestStateStorage.getPendingTransactionsAndMessages,
+		getGnosisSafeTransactionStacks: requestStateStorage.getGnosisSafeTransactionStacks,
+		getInterceptorTransactionStack: requestStateStorage.getInterceptorTransactionStack,
+		setFetchSimulationStackRequestPromise: dialogRequestStorage.setFetchSimulationStackRequestPromise,
+		getUserAddressBookEntries: addressBookStorage.getUserAddressBookEntries,
+		appendPendingTransactionOrMessage: requestStateStorage.appendPendingTransactionOrMessage,
 		getPendingTerminalReplies: pendingTerminalReplies.getPendingTerminalReplies,
 		prunePendingTerminalRepliesForMissingTabs: pendingTerminalReplies.prunePendingTerminalRepliesForMissingTabs,
-		updateInterceptorTransactionStack: storageVariables.updateInterceptorTransactionStack,
-		confirmRequestIntoInterceptorTransactionStack: storageVariables.confirmRequestIntoInterceptorTransactionStack,
+		updateInterceptorTransactionStack: requestStateStorage.updateInterceptorTransactionStack,
+		confirmRequestIntoInterceptorTransactionStack: requestStateStorage.confirmRequestIntoInterceptorTransactionStack,
 		// Test setup: changes the stored pending request under this id, whatever its approval status.
-		updateStoredPendingRequest: async (uniqueRequestIdentifier: UniqueRequestIdentifier, update: Parameters<typeof storageVariables.updatePendingTransactionOrMessageInstance>[1]) => {
-			const stored = (await storageVariables.getPendingTransactionsAndMessages()).find((pending) => pending.uniqueRequestIdentifier.requestId === uniqueRequestIdentifier.requestId
+		updateStoredPendingRequest: async (uniqueRequestIdentifier: UniqueRequestIdentifier, update: Parameters<typeof requestStateStorage.updatePendingTransactionOrMessageInstance>[1]) => {
+			const stored = (await requestStateStorage.getPendingTransactionsAndMessages()).find((pending) => pending.uniqueRequestIdentifier.requestId === uniqueRequestIdentifier.requestId
 				&& pending.uniqueRequestIdentifier.requestSocket.tabId === uniqueRequestIdentifier.requestSocket.tabId
 				&& pending.uniqueRequestIdentifier.requestSocket.connectionName === uniqueRequestIdentifier.requestSocket.connectionName)
 			if (stored === undefined) throw new Error('No stored pending request to update')
-			await storageVariables.updatePendingTransactionOrMessageInstance(stored, update)
+			await requestStateStorage.updatePendingTransactionOrMessageInstance(stored, update)
 		},
-		updateSafeTransactionStacks: async (update: (previous: Awaited<ReturnType<typeof storageVariables.getGnosisSafeTransactionStacks>>) => Awaited<ReturnType<typeof storageVariables.getGnosisSafeTransactionStacks>>) => {
-			const updated = await storageVariables.updateTransactionState((previous) => ({
+		updateSafeTransactionStacks: async (update: (previous: Awaited<ReturnType<typeof requestStateStorage.getGnosisSafeTransactionStacks>>) => Awaited<ReturnType<typeof requestStateStorage.getGnosisSafeTransactionStacks>>) => {
+			const updated = await requestStateStorage.updateTransactionState((previous) => ({
 				...previous,
 				safeTransactionStacks: update(previous.safeTransactionStacks),
 			}))
 			return updated.safeTransactionStacks
 		},
-		updateTabState: storageVariables.updateTabState,
-		updateUserAddressBookEntries: storageVariables.updateUserAddressBookEntries,
+		updateTabState: tabStorage.updateTabState,
+		updateUserAddressBookEntries: addressBookStorage.updateUserAddressBookEntries,
 		flushPendingTerminalRepliesForSocket,
 		flushPendingTerminalRepliesForConnectedPortWithRetry: terminalReplyDelivery.flushPendingTerminalRepliesForConnectedPortWithRetry,
 		queueTerminalReply: terminalReplyDelivery.queueTerminalReply,
@@ -326,7 +332,6 @@ export async function loadModules() {
 		queueTerminalReplyAndAttemptDelivery: terminalReplyDelivery.queueTerminalReplyAndAttemptDelivery,
 		signerReply: providerMessageHandlers.signerReply,
 		ethAccountsReply: providerMessageHandlers.ethAccountsReply,
-		browserStorageLocalSet2: storageUtils.browserStorageLocalSet2,
 		browserStorageLocalSet: storageUtils.browserStorageLocalSet,
 		websiteSocketToString: backgroundUtils.websiteSocketToString,
 		serialize: wireTypes.serialize,
@@ -758,7 +763,7 @@ export const getPendingGnosisSafeProposal = (pending: PendingTransactionOrSignab
 export async function resetConfirmTransactionTestState() {
 	browserMock.reset()
 	resetFakeGnosisSafeContractState()
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [pendingTransaction] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [pendingTransaction] })
 	await modules.updateInterceptorTransactionStack(() => ({ operations: [] }))
 }
 export function createDisconnectedPort() {

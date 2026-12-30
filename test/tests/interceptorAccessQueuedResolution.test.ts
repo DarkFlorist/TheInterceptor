@@ -122,7 +122,7 @@ describe('resolving an access request while another request stays queued', () =>
 	for (const userReply of ['Approved', 'Rejected'] as const) test(`a page reconnecting while its ${ userReply } request is answered is not told that the request was interrupted`, async () => {
 		const { answerAccessRequest, requestingPort, sendFromWebsite, websiteTabConnections } = await setupTwoWebsites()
 		const { recoverAcknowledgedRequest } = await import('../../app/ts/background/dialogRecovery.js')
-		const { getPendingAccessRequests } = await import('../../app/ts/background/storageVariables.js')
+		const { getPendingAccessRequests } = await import('../../app/ts/background/dialogRequestStorage.js')
 		const request = createRequest(REQUESTING_SOCKET, REQUESTING_REQUEST_ID, 'eth_requestAccounts')
 		await sendFromWebsite(REQUESTING_WEBSITE, REQUESTING_SOCKET, requestingPort.port, request)
 		const readStorage = browser.storage.local.get

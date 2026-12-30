@@ -366,7 +366,7 @@ test.each(['endpoint', 'chain with different address policy', 'repeated endpoint
 	installLegacyBackgroundBrowserMock()
 	const modules = await loadModules()
 	const { browserStorageLocalSet } = await import('../../app/ts/utils/storageUtils.js')
-	const { updateUserAddressBookEntries } = await import('../../app/ts/background/storageVariables.js')
+	const { updateUserAddressBookEntries } = await import('../../app/ts/background/addressBookStorage.js')
 	const grants = await import('../../app/ts/background/connectionGrant.js')
 	const { reconcileWebsiteApprovalAccesses, reconcileCommittedAddressBookChange } = await importAccessManagement()
 	const website = { websiteOrigin: 'https://grant-retry.example', icon: undefined, title: undefined }

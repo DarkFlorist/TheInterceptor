@@ -1,5 +1,5 @@
 import { sendPopupMessageToOpenWindowsWithoutUnexpectedErrorReport } from '../background/backgroundUtils.js'
-import { setLatestUnexpectedError } from '../background/storageVariables.js'
+import { setLatestUnexpectedError } from '../background/errorDiagnosticsStorage.js'
 import type { JsonRpcErrorResponse } from '../types/JsonRpc-types.js'
 import type { UnexpectedErrorOccured } from '../types/interceptor-reply-messages.js'
 import { getErrorMessage, getInterceptorInternalErrorClassification, isBrowserFetchTransportError } from './caughtErrors.js'

@@ -361,13 +361,13 @@ async function assertAcceptPreservesRawSignedTransaction(signedTransactionBytes:
 	const browserMock = installBrowserMock()
 	try {
 		const [
-			{ browserStorageLocalSet2 },
+			{ browserStorageLocalSet },
 			{ formSendRawTransaction, resolvePendingTransactionOrMessage },
 			{ getInterceptorTransactionStack },
 		] = await Promise.all([
 			import('../../app/ts/utils/storageUtils.js'),
 			import('../../app/ts/background/windows/confirmTransaction.js'),
-			import('../../app/ts/background/storageVariables.js'),
+			import('../../app/ts/background/requestStateStorage.js'),
 		])
 		const request = SendRawTransactionParams.parse({
 			method: 'eth_sendRawTransaction',
@@ -383,7 +383,7 @@ async function assertAcceptPreservesRawSignedTransaction(signedTransactionBytes:
 		const signedTransaction = transactionToSimulate.signedTransaction
 		if (signedTransaction === undefined) throw new Error('Expected raw transaction to carry the original signed transaction')
 		const pendingTransaction = makeSimulatedPendingRawTransaction(transactionToSimulate)
-		await browserStorageLocalSet2({ pendingTransactionsAndMessages: [pendingTransaction] })
+		await browserStorageLocalSet({ pendingTransactionsAndMessages: [pendingTransaction] })
 
 		await resolvePendingTransactionOrMessage(
 			new EthereumClientService(createEip7702TransactionParsingRequestHandler(), async () => undefined, async () => undefined, rpcNetwork),

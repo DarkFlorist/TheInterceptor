@@ -10,7 +10,8 @@ import { reportLocalRecovery } from '../utils/errorReports.js'
 import { replyToInterceptedRequest } from './messageSending.js'
 import { getPendingTerminalReplies } from './pendingTerminalReplies.js'
 import { attemptQueuedTerminalReplyDelivery, queueTerminalReply, watchTerminalReplyDelivery } from './terminalReplyDelivery.js'
-import { clearChainChangeConfirmationPromiseIfOwnedBy, clearFetchSimulationStackRequestPromiseIfOwnedBy, getChainChangeConfirmationPromise, getFetchSimulationStackRequestPromise, getPendingAccessRequests, getPendingTransactionsAndMessages, updatePendingAccessRequests } from './storageVariables.js'
+import { clearChainChangeConfirmationPromiseIfOwnedBy, clearFetchSimulationStackRequestPromiseIfOwnedBy, getChainChangeConfirmationPromise, getFetchSimulationStackRequestPromise, getPendingAccessRequests, updatePendingAccessRequests } from './dialogRequestStorage.js'
+import { getPendingTransactionsAndMessages } from './requestStateStorage.js'
 import { Semaphore } from '../utils/semaphore.js'
 
 const interrupted = (uniqueRequestIdentifier: UniqueRequestIdentifier, method: string) => ({

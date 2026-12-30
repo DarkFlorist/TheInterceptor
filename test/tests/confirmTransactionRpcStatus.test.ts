@@ -246,7 +246,7 @@ describe('confirm transaction rpc status bootstrap', () => {
 		const browser = installBrowserMock()
 		const dom = installDomMock()
 		const [
-			{ browserStorageLocalSet, browserStorageLocalSet2 },
+			{ browserStorageLocalSet },
 			{ defaultActiveAddresses, defaultRpcs },
 			{ setRpcConnectionStatus },
 			{ updateConfirmTransactionView },
@@ -256,7 +256,7 @@ describe('confirm transaction rpc status bootstrap', () => {
 		] = await Promise.all([
 			import('../../app/ts/utils/storageUtils.js'),
 			import('../../app/ts/background/settings.js'),
-			import('../../app/ts/background/storageVariables.js'),
+			import('../../app/ts/background/connectionStatusStorage.js'),
 			import('../../app/ts/background/windows/confirmTransaction.js'),
 			import('../../app/ts/components/pages/ConfirmTransaction.js'),
 			import('../../app/ts/simulation/services/EthereumClientService.js'),
@@ -278,7 +278,7 @@ describe('confirm transaction rpc status bootstrap', () => {
 			makeCurrentAddressRich: false,
 			fixedAddressRichList: [],
 		})
-		await browserStorageLocalSet2({
+		await browserStorageLocalSet({
 			pendingTransactionsAndMessages: [makePendingTransaction()],
 		})
 		await setRpcConnectionStatus({
@@ -456,14 +456,14 @@ describe('confirm transaction rpc status bootstrap', () => {
 			return undefined
 		})
 		const [
-			{ browserStorageLocalSet2 },
+			{ browserStorageLocalSet },
 			{ ConfirmTransaction },
 		] = await Promise.all([
 			import('../../app/ts/utils/storageUtils.js'),
 			import('../../app/ts/components/pages/ConfirmTransaction.js'),
 		])
 
-		await browserStorageLocalSet2({
+		await browserStorageLocalSet({
 			pendingTransactionsAndMessages: [makeUnexpectedSimulationFailurePendingTransaction('Failed to decode ABI data')],
 		})
 
@@ -489,14 +489,14 @@ describe('confirm transaction rpc status bootstrap', () => {
 			return undefined
 		})
 		const [
-			{ browserStorageLocalSet2 },
+			{ browserStorageLocalSet },
 			{ ConfirmTransaction },
 		] = await Promise.all([
 			import('../../app/ts/utils/storageUtils.js'),
 			import('../../app/ts/components/pages/ConfirmTransaction.js'),
 		])
 
-		await browserStorageLocalSet2({
+		await browserStorageLocalSet({
 			pendingTransactionsAndMessages: [makeUnexpectedSimulationFailurePendingTransaction('execution reverted')],
 		})
 
@@ -567,13 +567,13 @@ describe('confirm transaction rpc status bootstrap', () => {
 			})
 		})
 		const [
-			{ browserStorageLocalSet2 },
+			{ browserStorageLocalSet },
 			{ ConfirmTransaction, CONFIRM_TRANSACTION_BOOTSTRAP_RETRY_DELAY_MS },
 		] = await Promise.all([
 			import('../../app/ts/utils/storageUtils.js'),
 			import('../../app/ts/components/pages/ConfirmTransaction.js'),
 		])
-		if (storeLegacyEntry) await browserStorageLocalSet2({ pendingTransactionsAndMessages: [legacyPendingTransaction] })
+		if (storeLegacyEntry) await browserStorageLocalSet({ pendingTransactionsAndMessages: [legacyPendingTransaction] })
 
 		await act(() => {
 			render(h(ConfirmTransaction, {}), dom.document.body)

@@ -400,7 +400,7 @@ test('drops the zero base fee flag of a Gnosis Safe proposal stored by an earlie
 // Opens a confirmation's Gnosis Safe preparation and stores its flow in the pending transaction as openConfirmTransactionDialogForTransaction does, then returns the fee mode the confirmation formed the transaction with and the one every refresh reads back from the pending transaction.
 async function getOpenedAndRefreshedGasPayments(transactionParams: SendTransactionParams, simulationMode: boolean, selectedActiveAddress: bigint) {
 	const { getPendingTransactionGasPayment } = await import('../../app/ts/gnosisSafe/gnosisSafePendingFlow.js')
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.updateSafeTransactionStacks(() => [])
 	await modules.updateUserAddressBookEntries(() => [createGnosisSafeAddressBookEntry()])
 	await (await import('../../app/ts/background/settings.js')).changeSimulationMode({ simulationMode, rpcNetwork: fakeRpcNetwork, activeSimulationAddress: selectedActiveAddress })
@@ -447,7 +447,7 @@ type PendingTransaction = Extract<Awaited<ReturnType<typeof modules.getPendingTr
 
 // Opens a signing-mode confirmation of the configured Gnosis Safe.
 async function openSigningModeGnosisSafeConfirmation(simulator: ReturnType<typeof createRecordingSimulator>, transactionParams: SendTransactionParams, safeRequestContext?: { readonly operation: 0 | 1 }) {
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.updateSafeTransactionStacks(() => [])
 	await modules.updateUserAddressBookEntries(() => [createGnosisSafeAddressBookEntry()])
 	await (await import('../../app/ts/background/settings.js')).changeSimulationMode({ simulationMode: false, rpcNetwork: fakeRpcNetwork })
@@ -481,7 +481,7 @@ async function assertGnosisSafeFailureKeptThroughRefresh(transactionParams: Send
 	await assertFailure('when the confirmation opens')
 	await withSilencedConsole(async () => await modules.refreshPopupConfirmTransactionSimulation(simulator.ethereum, simulator.tokenPriceService))
 	await assertFailure('after a refresh')
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.updateUserAddressBookEntries(() => modules.defaultActiveAddresses)
 	return simulator
 }
@@ -532,7 +532,7 @@ for (const { description, outcome } of safeProposalFormationFailures) {
 		assert.equal(formed.safeFlow.safeTransaction.safeTxHash, safeTxHash)
 		assert.equal(formed.safeFlow.safeTransaction.safeTx.message.operation, 0n)
 		assert.equal(getPendingTransactionGasPayment(formed), 'simulated-safe-executor')
-		await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+		await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 		await modules.updateUserAddressBookEntries(() => modules.defaultActiveAddresses)
 	})
 }
@@ -548,7 +548,7 @@ test('keeps a Gnosis Safe proposal whose transaction did not form as it is when 
 	await withSilencedConsole(async () => await modules.refreshPopupConfirmTransactionSimulation(simulator.ethereum, simulator.tokenPriceService))
 	assert.deepEqual(await getFirstPendingTransaction('after the refresh'), opened)
 	assert.equal(simulator.simulatedCalls.length, simulatedCallCount, 'nothing is formed or simulated')
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 })
 
 // A contract creation from the configured Safe, which it can't make through execTransaction, with or without the page's gas.
@@ -861,7 +861,7 @@ function createRecordingSimulator(contractCreationSimulationOutcome: SimulationO
 }
 
 async function openSimulationModeConfirmation(simulator: ReturnType<typeof createRecordingSimulator>, selectedActiveAddress: bigint, transactionParams: SendTransactionParams, websiteTabConnections: ReturnType<typeof createWebsiteTabConnections>) {
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.updateUserAddressBookEntries(() => [createGnosisSafeAddressBookEntry()])
 	await (await import('../../app/ts/background/settings.js')).changeSimulationMode({ simulationMode: true, rpcNetwork: fakeRpcNetwork, activeSimulationAddress: selectedActiveAddress })
 	assert.deepEqual(await withSilencedConsole(async () => await modules.openConfirmTransactionDialogForTransaction(
