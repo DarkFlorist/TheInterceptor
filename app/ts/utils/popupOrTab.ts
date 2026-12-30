@@ -13,14 +13,23 @@ export type PopupOrTab = {
 	id: number
 }
 
+// Dialogs this worker answers itself when they close: it opened them, or took them over from an earlier worker. Entries are kept after the dialog closes, because a recovery can still run before the dialog's own close handler has answered. They cannot come to mean another live dialog: tab and window ids are unique within a browser session, and this set does not outlive one. Only a request left over from an earlier browser session can share an id with a dialog in this set, and the page that waited for it is gone.
+const dialogsOwnedByThisWorker = new Set<string>()
+
+export const getPopupOrTabKey = ({ type, id }: PopupOrTabId) => `${ type }:${ id }`
+export const isDialogOwnedByThisWorker = (popupOrTab: PopupOrTabId) => dialogsOwnedByThisWorker.has(getPopupOrTabKey(popupOrTab))
+export const takeOwnershipOfDialog = (popupOrTab: PopupOrTabId) => { dialogsOwnedByThisWorker.add(getPopupOrTabKey(popupOrTab)) }
+
 export async function openPopupOrTab(createData: browser.windows._CreateCreateData & { url: string }): Promise<PopupOrTab | undefined> {
 	if (await getUseTabsInsteadOfPopup()) {
 		const tab = await browser.tabs.create({ url: createData.url })
 		if (tab === undefined || tab.id === undefined) return undefined
+		takeOwnershipOfDialog({ type: 'tab', id: tab.id })
 		return { type: 'tab', id: tab.id, tab }
 	}
 	const window = await browser.windows.create(createData)
 	if (window === undefined || window.id === undefined) return undefined
+	takeOwnershipOfDialog({ type: 'popup', id: window.id })
 	return { type: 'popup', id: window.id, window }
 }
 

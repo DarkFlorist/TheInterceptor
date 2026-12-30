@@ -221,6 +221,7 @@ export async function loadModules() {
 		messageSending,
 		pendingTerminalReplies,
 		terminalReplyDelivery,
+		confirmationReplies,
 		providerMessageHandlers,
 		gnosisSafeExecutionRouting,
 		gnosisSafeConfirmationResolver,
@@ -244,6 +245,7 @@ export async function loadModules() {
 		import('../../app/ts/background/messageSending.js'),
 		import('../../app/ts/background/pendingTerminalReplies.js'),
 		import('../../app/ts/background/terminalReplyDelivery.js'),
+		import('../../app/ts/background/confirmationReplies.js'),
 		import('../../app/ts/background/providerMessageHandlers.js'),
 		import('../../app/ts/gnosisSafe/gnosisSafeExecutionRouting.js'),
 		import('../../app/ts/background/gnosisSafeConfirmationResolver.js'),
@@ -298,6 +300,7 @@ export async function loadModules() {
 		getPendingTerminalReplies: pendingTerminalReplies.getPendingTerminalReplies,
 		prunePendingTerminalRepliesForMissingTabs: pendingTerminalReplies.prunePendingTerminalRepliesForMissingTabs,
 		updateInterceptorTransactionStack: storageVariables.updateInterceptorTransactionStack,
+		confirmRequestIntoInterceptorTransactionStack: storageVariables.confirmRequestIntoInterceptorTransactionStack,
 		// Test setup: changes the stored pending request under this id, whatever its approval status.
 		updateStoredPendingRequest: async (uniqueRequestIdentifier: UniqueRequestIdentifier, update: Parameters<typeof storageVariables.updatePendingTransactionOrMessageInstance>[1]) => {
 			const stored = (await storageVariables.getPendingTransactionsAndMessages()).find((pending) => pending.uniqueRequestIdentifier.requestId === uniqueRequestIdentifier.requestId
@@ -318,6 +321,7 @@ export async function loadModules() {
 		flushPendingTerminalRepliesForSocket,
 		flushPendingTerminalRepliesForConnectedPortWithRetry: terminalReplyDelivery.flushPendingTerminalRepliesForConnectedPortWithRetry,
 		queueTerminalReply: terminalReplyDelivery.queueTerminalReply,
+		queueConfirmationReply: confirmationReplies.queueConfirmationReply,
 		attemptQueuedTerminalReplyDelivery: terminalReplyDelivery.attemptQueuedTerminalReplyDelivery,
 		queueTerminalReplyAndAttemptDelivery: terminalReplyDelivery.queueTerminalReplyAndAttemptDelivery,
 		signerReply: providerMessageHandlers.signerReply,

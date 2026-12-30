@@ -244,9 +244,10 @@ const NonErrorSubscriptionReplyOrCallBack = funtypes.Intersect(
 export type SubscriptionReplyOrCallBack = funtypes.Static<typeof SubscriptionReplyOrCallBack>
 export const SubscriptionReplyOrCallBack = funtypes.Union(ErrorSubscriptionReplyOrCallBack, NonErrorSubscriptionReplyOrCallBack)
 
+// The bridge markers are for the content script, which removes them. Settled means that the background has answered the request. Handed over means that the page now gets the answer from its wallet, so the background no longer owes one.
 const InpageReplyIdentifier = funtypes.Intersect(
 	funtypes.ReadonlyObject({ requestId: funtypes.Number }),
-	funtypes.ReadonlyPartial({ bridgeRequestSettled: funtypes.Literal(true) }),
+	funtypes.ReadonlyPartial({ bridgeRequestSettled: funtypes.Literal(true), bridgeRequestHandedOver: funtypes.Literal(true) }),
 )
 
 export type InterceptedRequestForward = funtypes.Static<typeof InterceptedRequestForward>

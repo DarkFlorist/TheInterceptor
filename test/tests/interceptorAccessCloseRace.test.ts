@@ -1,6 +1,8 @@
 import { createEthereumWithGetBlockCounter } from './backgroundEthAccountsTestHarness.js'
 import * as assert from 'assert'
-import { describe, test } from 'bun:test'
+import { createMockPort } from '../harness/browserMock.js'
+import { readProperty } from '../harness/assertions.js'
+import { describe, spyOn, test } from 'bun:test'
 import type { Settings } from '../../app/ts/types/interceptor-messages.js'
 import type { WebsiteTabConnections } from '../../app/ts/types/user-interface-types.js'
 import type { InterceptedRequest, WebsiteSocket } from '../../app/ts/utils/requests.js'
@@ -251,6 +253,182 @@ describe('interceptor access close handling', () => {
 		assert.equal(publishCalls, 0)
 		assert.equal(pendingRequests.length, 1)
 		assert.equal(pendingRequests[0]?.request?.method, 'eth_accounts')
+		await browserMock.closeAccessDialog()
+	})
+
+	test('a page reconnecting while its closed access dialog is cleaned up is not told that the request was interrupted', async () => {
+		const browserMock = installBrowserMock()
+		const { requestAccessFromUser, websiteSocketToString } = await loadModules()
+		const website = { websiteOrigin: 'https://example.test', icon: undefined, title: undefined }
+		const socket: WebsiteSocket = { tabId: 1, connectionName: 0n }
+		const page = createMockPort()
+		const websiteTabConnections: WebsiteTabConnections = new Map([[socket.tabId, { connections: {
+			[websiteSocketToString(socket)]: { port: page.port, socket, websiteOrigin: website.websiteOrigin, approved: false, wantsToConnect: true },
+		} }]])
+		const settings: Settings = {
+			activeSimulationAddress: undefined,
+			activeSigningAddress: undefined,
+			openedPage: { page: 'Home' },
+			useSignersAddressAsActiveAddress: false,
+			websiteAccess: [],
+			simulationMode: true,
+			activeRpcNetwork: {
+				name: 'Test RPC',
+				chainId: 1n,
+				httpsRpc: 'https://example.invalid',
+				currencyName: 'Ether',
+				currencyTicker: 'ETH',
+				primary: true,
+				minimized: true,
+			},
+		}
+		const { simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
+
+		const request: InterceptedRequest = {
+			interceptorRequest: true,
+			usingInterceptorWithoutSigner: false,
+			uniqueRequestIdentifier: { requestId: 1, requestSocket: socket },
+			method: 'eth_requestAccounts',
+		}
+		await requestAccessFromUser(simulationServicesOwner, websiteTabConnections, socket, website, request, undefined, settings, undefined, async () => undefined)
+		const { recoverAcknowledgedRequest } = await import('../../app/ts/background/dialogRecovery.js')
+		let recovery: Promise<void> | undefined
+		browserMock.onPendingAccessClear(() => { recovery = recoverAcknowledgedRequest(websiteTabConnections, request.uniqueRequestIdentifier, request.method) })
+
+		await browserMock.closeAccessDialog()
+		if (recovery === undefined) throw new Error('The page did not reconnect')
+		await recovery
+
+		const errorCodes = page.postedMessages.flatMap((message) => readProperty(message, 'requestId') === 1 ? [readProperty(readProperty(message, 'error'), 'code')] : [])
+		assert.deepEqual(errorCodes, [4100])
+	})
+
+	test('closing an access dialog left over from an earlier worker answers each request once after this worker took the dialog over', async () => {
+		const browserMock = installBrowserMock()
+		const { getPendingAccessRequests, requestAccessFromUser, updatePendingAccessRequests, websiteSocketToString } = await loadModules()
+		const website = { websiteOrigin: 'https://example.test', icon: undefined, title: undefined }
+		const socket: WebsiteSocket = { tabId: 1, connectionName: 0n }
+		const page = createMockPort()
+		const websiteTabConnections: WebsiteTabConnections = new Map([[socket.tabId, { connections: {
+			[websiteSocketToString(socket)]: { port: page.port, socket, websiteOrigin: website.websiteOrigin, approved: false, wantsToConnect: true },
+		} }]])
+		const settings: Settings = {
+			activeSimulationAddress: undefined,
+			activeSigningAddress: undefined,
+			openedPage: { page: 'Home' },
+			useSignersAddressAsActiveAddress: false,
+			websiteAccess: [],
+			simulationMode: true,
+			activeRpcNetwork: {
+				name: 'Test RPC',
+				chainId: 1n,
+				httpsRpc: 'https://example.invalid',
+				currencyName: 'Ether',
+				currencyTicker: 'ETH',
+				primary: true,
+				minimized: true,
+			},
+		}
+		const { simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
+
+		const request: InterceptedRequest = {
+			interceptorRequest: true,
+			usingInterceptorWithoutSigner: false,
+			uniqueRequestIdentifier: { requestId: 1, requestSocket: socket },
+			method: 'eth_requestAccounts',
+		}
+		await requestAccessFromUser(simulationServicesOwner, websiteTabConnections, socket, website, request, undefined, settings, undefined, async () => undefined)
+		// Turn the dialog into one that an earlier worker opened: this worker knows nothing about its window.
+		const earlierDialog = { type: 'popup' as const, id: 77 }
+		const storedRequests = (await getPendingAccessRequests()).map((pending) => ({ ...pending, popupOrTabId: earlierDialog }))
+		await browserMock.closeAccessDialog()
+		await updatePendingAccessRequests(async () => storedRequests)
+		const messagesBeforeRestart = page.postedMessages.length
+		const { recoverDialogWindows } = await import('../../app/ts/background/dialogRecovery.js')
+		await recoverDialogWindows(websiteTabConnections)
+
+		const laterWebsite = { ...website, websiteOrigin: 'https://later.example.test' }
+		const laterRequest: InterceptedRequest = { ...request, uniqueRequestIdentifier: { requestId: 2, requestSocket: socket } }
+		await requestAccessFromUser(simulationServicesOwner, websiteTabConnections, socket, laterWebsite, laterRequest, undefined, settings, undefined, async () => undefined)
+		assert.deepEqual((await getPendingAccessRequests()).map(({ popupOrTabId }) => popupOrTabId.id), [77, 77])
+
+		await recoverDialogWindows(websiteTabConnections, earlierDialog)
+		await Promise.all([...activeWindowRemovedListeners].map(async (listener) => await listener(earlierDialog.id)))
+		const answers = page.postedMessages.slice(messagesBeforeRestart).map((message) => [readProperty(message, 'requestId'), readProperty(readProperty(message, 'error'), 'code')])
+		assert.deepEqual(answers, [[1, 4100], [2, 4100]])
+		assert.deepEqual(await getPendingAccessRequests(), [])
+	})
+
+	test('a request arriving while a closed leftover access dialog is recovered cannot take the dialog over', async () => {
+		const browserMock = installBrowserMock()
+		const { getPendingAccessRequests, requestAccessFromUser, updatePendingAccessRequests, websiteSocketToString } = await loadModules()
+		const website = { websiteOrigin: 'https://example.test', icon: undefined, title: undefined }
+		const socket: WebsiteSocket = { tabId: 1, connectionName: 0n }
+		const page = createMockPort()
+		const websiteTabConnections: WebsiteTabConnections = new Map([[socket.tabId, { connections: {
+			[websiteSocketToString(socket)]: { port: page.port, socket, websiteOrigin: website.websiteOrigin, approved: false, wantsToConnect: true },
+		} }]])
+		const settings: Settings = {
+			activeSimulationAddress: undefined,
+			activeSigningAddress: undefined,
+			openedPage: { page: 'Home' },
+			useSignersAddressAsActiveAddress: false,
+			websiteAccess: [],
+			simulationMode: true,
+			activeRpcNetwork: {
+				name: 'Test RPC',
+				chainId: 1n,
+				httpsRpc: 'https://example.invalid',
+				currencyName: 'Ether',
+				currencyTicker: 'ETH',
+				primary: true,
+				minimized: true,
+			},
+		}
+		const { simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
+
+		const request: InterceptedRequest = {
+			interceptorRequest: true,
+			usingInterceptorWithoutSigner: false,
+			uniqueRequestIdentifier: { requestId: 1, requestSocket: socket },
+			method: 'eth_requestAccounts',
+		}
+		await requestAccessFromUser(simulationServicesOwner, websiteTabConnections, socket, website, request, undefined, settings, undefined, async () => undefined)
+		// Turn the dialog into one that an earlier worker opened: this worker knows nothing about its window.
+		const earlierDialog = { type: 'popup' as const, id: 78 }
+		const storedRequests = (await getPendingAccessRequests()).map((pending) => ({ ...pending, popupOrTabId: earlierDialog }))
+		await browserMock.closeAccessDialog()
+		await updatePendingAccessRequests(async () => storedRequests)
+		const messagesBeforeRestart = page.postedMessages.length
+		const { recoverDialogWindows } = await import('../../app/ts/background/dialogRecovery.js')
+		await recoverDialogWindows(websiteTabConnections)
+
+		const laterWebsite = { ...website, websiteOrigin: 'https://later.example.test' }
+		const laterRequest: InterceptedRequest = { ...request, uniqueRequestIdentifier: { requestId: 2, requestSocket: socket } }
+		// Pauses the recovery after it decided to answer the earlier request.
+		const outboxRead = Promise.withResolvers<void>()
+		const resumeRecovery = Promise.withResolvers<void>()
+		const read = browser.storage.local.get.bind(browser.storage.local)
+		const reads = spyOn(browser.storage.local, 'get').mockImplementation(async (keys) => {
+			if (Array.isArray(keys) && keys.includes('pendingTerminalReplies')) {
+				outboxRead.resolve()
+				await resumeRecovery.promise
+			}
+			return await read(keys)
+		})
+		const recovery = recoverDialogWindows(websiteTabConnections, earlierDialog)
+		await outboxRead.promise
+		const later = requestAccessFromUser(simulationServicesOwner, websiteTabConnections, socket, laterWebsite, laterRequest, undefined, settings, undefined, async () => undefined)
+		// Without the shared lock the later request finishes taking the dialog over here.
+		await Promise.race([later, new Promise((resolve) => setTimeout(resolve, 50))])
+		const closing = Promise.all([...activeWindowRemovedListeners].map(async (listener) => await listener(earlierDialog.id)))
+		resumeRecovery.resolve()
+		await Promise.all([recovery, later, closing])
+		reads.mockRestore()
+
+		const answers = page.postedMessages.slice(messagesBeforeRestart).map((message) => [readProperty(message, 'requestId'), readProperty(readProperty(message, 'error'), 'code')])
+		assert.deepEqual(answers, [[1, -32603]])
+		assert.deepEqual((await getPendingAccessRequests()).map(({ request: pending, popupOrTabId }) => [pending?.uniqueRequestIdentifier.requestId, popupOrTabId.id]), [[2, 1]])
 		await browserMock.closeAccessDialog()
 	})
 

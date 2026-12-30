@@ -1,8 +1,11 @@
+import { waitFor } from '../harness/async.js'
+import { replaceGlobal } from '../harness/globals.js'
 import * as assert from 'assert'
 import { spyOn, test } from 'bun:test'
 import { getLatestUnexpectedError } from '../../app/ts/background/storageVariables.js'
 import { addressString } from '../../app/ts/utils/bigint.js'
 import { METAMASK_ERROR_USER_REJECTED_REQUEST } from '../../app/ts/utils/constants.js'
+import { UpdateConfirmTransactionDialogPendingTransactions } from '../../app/ts/types/interceptor-messages.js'
 import { activeAddress, browserMock, bytes32String, createAcceptConfirmation, createDisconnectedPort, createRecordingPort, createGnosisSafeAddressBookEntry, createGnosisSafeTx, EIP712Message, fakeRpcNetwork, fakeGnosisSafeContract, getGnosisSafeTxHash, isRecord, modules, pendingTransaction, privateKeyToAccount, recipientAddress, gnosisSafeTestOwnerAccount, gnosisSafeTestOwnerAddress, gnosisSafeTxToTypedDataJson, signedTransaction, simulator, uniqueRequestIdentifier, waitForPendingTransactionsToClear, withSilencedConsole, withSimulatedTransactionResult } from './confirmTransactionTestHarness.js'
 import * as retrySchedulers from '../../app/ts/utils/retryScheduler.js'
 
@@ -209,7 +212,7 @@ test('reject and result replies remain durable after their pending request is re
 	assert.equal(postedMessages.length, 2)
 })
 
-test('terminal replies are persisted before removing the pending rejection or result request', async () => {
+test('terminal replies are persisted atomically with removing the pending rejection or result request', async () => {
 	const terminalReplies = [
 		{
 			name: 'reject',
@@ -233,6 +236,8 @@ test('terminal replies are persisted before removing the pending rejection or re
 			const allowPersistence = new Promise<void>((resolve) => { releasePersistence = resolve })
 			browserMock.setStorageSetHandler(async (items, writeStoredItems) => {
 				if ('pendingTerminalReplies' in items) {
+					const { pendingTransactionsAndMessages } = items
+					assert.deepEqual(pendingTransactionsAndMessages, [])
 					signalPersistenceStarted?.()
 					await allowPersistence
 				}
@@ -405,10 +410,10 @@ test('popup close retries outbox cleanup without reposting after direct delivery
 
 	await withSilencedConsole(async () => await modules.onCloseWindowOrTab({ type: 'popup', id: 1 }, simulator.ethereum, simulator.tokenPriceService, websiteTabConnections))
 	assert.equal(postedMessages.length, 1)
-	assert.equal((await modules.getPendingTransactionsAndMessages()).length, 1)
+	assert.equal((await modules.getPendingTransactionsAndMessages()).length, 0)
 	assert.equal((await modules.getPendingTerminalReplies()).length, 1)
 
-	await waitForPendingTransactionsToClear()
+	await waitFor(async () => (await modules.getPendingTerminalReplies()).length === 0)
 	assert.equal(postedMessages.length, 1)
 	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
 	assert.deepEqual(await modules.getPendingTerminalReplies(), [])
@@ -469,10 +474,10 @@ test('MV2 reconnect cleanup failure retries without reposting the rejection', as
 	try {
 		await withSilencedConsole(async () => await modules.onCloseWindowOrTab({ type: 'popup', id: 1 }, simulator.ethereum, simulator.tokenPriceService, websiteTabConnections))
 		assert.equal(postedMessages.length, 1)
-		assert.equal((await modules.getPendingTransactionsAndMessages()).length, 1)
+		assert.equal((await modules.getPendingTransactionsAndMessages()).length, 0)
 		assert.equal((await modules.getPendingTerminalReplies()).length, 1)
 
-		await waitForPendingTransactionsToClear()
+		await waitFor(async () => (await modules.getPendingTerminalReplies()).length === 0)
 		assert.equal(postedMessages.length, 1)
 		assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
 		assert.deepEqual(await modules.getPendingTerminalReplies(), [])
@@ -669,7 +674,7 @@ test('socket flush during terminal reply queueing keeps the completion marker fo
 
 	await modules.queueTerminalReply(terminalReply)
 	assert.equal(await modules.flushPendingTerminalRepliesForSocket(websiteTabConnections, socket), 1)
-	assert.equal(await modules.attemptQueuedTerminalReplyDelivery(websiteTabConnections, terminalReply), true)
+	assert.equal(await modules.attemptQueuedTerminalReplyDelivery(websiteTabConnections, terminalReply.uniqueRequestIdentifier), true)
 	assert.equal(postedMessages.length, 1)
 	assert.deepEqual(await modules.getPendingTerminalReplies(), [])
 })
@@ -1139,4 +1144,157 @@ test('wallet result settles a request even if its gas simulation is stale', asyn
 	})
 	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
 	assert.equal((await modules.getPendingTerminalReplies())[0]?.result, signedTransaction.hash)
+})
+
+// A page can reuse a request id after a restart, while the reply of the request that used it before is still undelivered.
+const undeliveredReplyOfEarlierInstance = {
+	...pendingTransaction.originalRequestParameters,
+	type: 'result' as const,
+	error: { code: METAMASK_ERROR_USER_REJECTED_REQUEST, message: 'User denied transaction signature' },
+	uniqueRequestIdentifier,
+}
+
+test('a wallet result is not replaced by the undelivered reply of an earlier request with the same id', async () => {
+	await modules.queueTerminalReplyAndAttemptDelivery(new Map(), undeliveredReplyOfEarlierInstance)
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [{ ...pendingTransaction, simulationMode: false, approvalStatus: { status: 'WaitingForSigner' } }] })
+	await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, new Map(), {
+		method: 'popup_confirmDialog', data: { action: 'signerIncluded', signerReply: modules.EthereumBytes32.serialize(signedTransaction.hash), uniqueRequestIdentifier },
+	})
+	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
+	const replies = await modules.getPendingTerminalReplies()
+	assert.equal(replies.length, 1)
+	assert.equal(replies[0]?.result, signedTransaction.hash)
+})
+
+test('startup does not close a request with the undelivered reply of an earlier request with the same id', async () => {
+	await modules.queueTerminalReplyAndAttemptDelivery(new Map(), undeliveredReplyOfEarlierInstance)
+	browserMock.setLiveWindowIds([pendingTransaction.popupOrTabId.id])
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [pendingTransaction] })
+	await modules.resolvePendingRequestsForMissingConfirmationWindows(simulator.ethereum, simulator.tokenPriceService, new Map())
+	const pending = await modules.getPendingTransactionsAndMessages()
+	assert.deepEqual(pending.map(({ instanceId }) => instanceId), [pendingTransaction.instanceId])
+})
+
+test('startup recovers the success committed with a simulation even when the confirmation window is gone', async () => {
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [withSimulatedTransactionResult(pendingTransaction)] })
+	browserMock.setStorageSetHandler(async (items, write) => {
+		if ('pendingTerminalReplies' in items) throw new Error('interrupted finalization')
+		write()
+	})
+	try {
+		const confirmation = await createAcceptConfirmation()
+		await assert.rejects(modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, new Map(), confirmation), /interrupted finalization/)
+	} finally {
+		browserMock.setStorageSetHandler(undefined)
+	}
+	assert.equal((await modules.getInterceptorTransactionStack()).operations.length, 1)
+	browserMock.setLiveWindowIds([])
+	await modules.resolvePendingRequestsForMissingConfirmationWindows(simulator.ethereum, simulator.tokenPriceService, new Map())
+	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
+	assert.equal((await modules.getPendingTerminalReplies())[0]?.result, signedTransaction.hash)
+})
+
+test('a request can still be added to the simulation when the saved receipts are unreadable', async () => {
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [withSimulatedTransactionResult(pendingTransaction)] })
+	browserMock.storageState.confirmationReceipts = 'unsupported format'
+	browserMock.storageState['interceptorLargeStateMigrated:confirmationReceipts'] = false
+	await withSilencedConsole(async () => await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, new Map(), await createAcceptConfirmation()))
+	assert.equal((await modules.getInterceptorTransactionStack()).operations.length, 1)
+	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
+	assert.equal((await modules.getPendingTerminalReplies())[0]?.result, signedTransaction.hash)
+})
+
+for (const anotherIsQueued of [false, true]) test(`startup recovery of a committed request ${ anotherIsQueued ? 'shows the next request in' : 'closes' } the confirmation window that stayed open`, async () => {
+	const committed = withSimulatedTransactionResult(pendingTransaction)
+	const next = { ...committed, instanceId: crypto.randomUUID(), uniqueRequestIdentifier: { ...uniqueRequestIdentifier, requestId: 2 }, transactionIdentifier: 2n }
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: anotherIsQueued ? [committed, next] : [committed] })
+	await modules.confirmRequestIntoInterceptorTransactionStack({ instance: committed, result: modules.EthereumBytes32.serialize(signedTransaction.hash) }, (stack) => stack)
+	const windowId = committed.popupOrTabId.id
+	browserMock.setLiveWindowIds([windowId])
+	const removedWindowIds: number[] = []
+	browserMock.setWindowRemoveHandler(async (removedWindowId) => { removedWindowIds.push(removedWindowId) })
+	browserMock.sentMessages.length = 0
+	await modules.resolvePendingRequestsForMissingConfirmationWindows(simulator.ethereum, simulator.tokenPriceService, new Map())
+	const shownQueues = browserMock.sentMessages.flatMap((message) => message.method === 'popup_update_confirm_transaction_dialog_pending_transactions'
+		? [UpdateConfirmTransactionDialogPendingTransactions.parse({ method: message.method, data: message.data }).data.pendingTransactionAndSignableMessages.map((request) => request.uniqueRequestIdentifier.requestId)]
+		: [])
+	assert.deepEqual(removedWindowIds, anotherIsQueued ? [] : [windowId])
+	assert.deepEqual(shownQueues.at(-1), anotherIsQueued ? [2] : undefined)
+	assert.equal((await modules.getPendingTerminalReplies())[0]?.result, signedTransaction.hash)
+})
+
+test('startup preserves valid records beside an unsupported pending transaction from a different release', async () => {
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [pendingTransaction] })
+	const raw = browserMock.storageState.pendingTransactionsAndMessages
+	assert.ok(Array.isArray(raw))
+	const unsupported = { ...raw[0], safeFlow: { kind: 'future' } }
+	browserMock.storageState.pendingTransactionsAndMessages = [unsupported, ...raw]
+	const recovered = await withSilencedConsole(async () => await modules.getPendingTransactionsAndMessages())
+	assert.equal(recovered.length, 1)
+	assert.equal(recovered[0]?.instanceId, pendingTransaction.instanceId)
+	const quarantine = Object.entries(browserMock.storageState).find(([key]) => key.startsWith('unsupportedPendingRequests:'))
+	assert.deepEqual(quarantine?.[1], [unsupported])
+})
+
+for (const action of ['reject', 'noResponse'] as const) test(`an interrupted signer stays claimed until ${ action } reports an unknown wallet outcome`, async () => {
+	browserMock.setLiveWindowIds([pendingTransaction.popupOrTabId.id])
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [{
+		...pendingTransaction, simulationMode: false, approvalStatus: { status: 'WaitingForSigner' },
+	}] })
+	await withSilencedConsole(async () => await modules.resolvePendingRequestsForMissingConfirmationWindows(simulator.ethereum, simulator.tokenPriceService, new Map()))
+	const [pending] = await modules.getPendingTransactionsAndMessages()
+	assert.deepEqual(pending?.approvalStatus, { status: 'WaitingForSigner', interrupted: true })
+	assert.deepEqual(await modules.getPendingTerminalReplies(), [])
+	await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, new Map(), {
+		method: 'popup_confirmDialog', data: { action, uniqueRequestIdentifier },
+	})
+	const [reply] = await modules.getPendingTerminalReplies()
+	assert.ok(reply && 'error' in reply)
+	assert.notEqual(reply.error.code, 4001)
+	assert.match(reply.error.message, /Wallet outcome unknown/)
+	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
+})
+
+async function withUnavailableIndexedDb(run: () => Promise<void>) {
+	const restoreIndexedDb = replaceGlobal('indexedDB', { open: () => { throw new Error('IndexedDB unavailable') } })
+	try {
+		await withSilencedConsole(run)
+	} finally {
+		restoreIndexedDb()
+	}
+}
+
+test('rejecting while the receipt store is unavailable closes the request without claiming that nothing was simulated', async () => {
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [pendingTransaction] })
+	await withUnavailableIndexedDb(async () => {
+		await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, new Map(), {
+			method: 'popup_confirmDialog', data: { action: 'reject', uniqueRequestIdentifier },
+		})
+	})
+	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
+	const [reply] = await modules.getPendingTerminalReplies()
+	assert.ok(reply && 'error' in reply && reply.error !== undefined)
+	assert.notEqual(reply.error.code, METAMASK_ERROR_USER_REJECTED_REQUEST)
+	assert.match(reply.error.message, /could not check whether it was already added/)
+})
+
+test('a wallet result is still delivered while the receipt store is unavailable', async () => {
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [{ ...pendingTransaction, simulationMode: false, approvalStatus: { status: 'WaitingForSigner' } }] })
+	await withUnavailableIndexedDb(async () => {
+		await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, new Map(), {
+			method: 'popup_confirmDialog', data: { action: 'signerIncluded', signerReply: modules.EthereumBytes32.serialize(signedTransaction.hash), uniqueRequestIdentifier },
+		})
+	})
+	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
+	assert.equal((await modules.getPendingTerminalReplies())[0]?.result, signedTransaction.hash)
+})
+
+test('startup closes orphaned requests while the receipt store is unavailable', async () => {
+	browserMock.setLiveWindowIds([])
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [pendingTransaction] })
+	await withUnavailableIndexedDb(async () => {
+		await modules.resolvePendingRequestsForMissingConfirmationWindows(simulator.ethereum, simulator.tokenPriceService, new Map())
+	})
+	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
+	assert.equal((await modules.getPendingTerminalReplies()).length, 1)
 })

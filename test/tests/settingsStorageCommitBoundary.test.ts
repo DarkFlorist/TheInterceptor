@@ -2,7 +2,7 @@ import * as assert from 'node:assert'
 import { afterEach, test } from 'bun:test'
 import { installLegacyBackgroundBrowserMock } from './backgroundEthAccountsTestHarness.js'
 import { runSettingsStorageTransaction } from '../../app/ts/background/settingsStorageTransaction.js'
-import { userAddressBookEntriesStorageWrite } from '../../app/ts/background/storageVariables.js'
+import { addressBookEditStorageWrite } from '../../app/ts/background/storageVariables.js'
 import { useTabsInsteadOfPopupStorageWrite } from '../../app/ts/background/settings.js'
 
 let releasePendingCommit: (() => void) | undefined
@@ -21,7 +21,7 @@ test('mixed address-book and settings writes use one storage commit and preserve
 	clearStorageHooks = () => { setStorageHooks({}) }
 	const writes: unknown[] = []
 	setStorageHooks({ beforeSet: async (items) => { writes.push(items) } })
-	const addressBookWrite = userAddressBookEntriesStorageWrite([])
+	const addressBookWrite = addressBookEditStorageWrite([])
 	const settingsWrite = useTabsInsteadOfPopupStorageWrite(true)
 	const expected = { ...addressBookWrite, ...settingsWrite }
 	const result = await runSettingsStorageTransaction(async () => ({ writes: [addressBookWrite, settingsWrite], result: 'committed' }))
@@ -30,7 +30,7 @@ test('mixed address-book and settings writes use one storage commit and preserve
 	assert.deepEqual(await browser.storage.local.get(Object.keys(expected)), expected)
 	const failure = new Error('Atomic storage write failed')
 	setStorageHooks({ beforeSet: async () => { throw failure } })
-	await assert.rejects(runSettingsStorageTransaction(async () => ({ writes: [userAddressBookEntriesStorageWrite([]), useTabsInsteadOfPopupStorageWrite(false)], result: 'not committed' })), (error) => error === failure)
+	await assert.rejects(runSettingsStorageTransaction(async () => ({ writes: [addressBookEditStorageWrite([]), useTabsInsteadOfPopupStorageWrite(false)], result: 'not committed' })), (error) => error === failure)
 	assert.deepEqual(await browser.storage.local.get(Object.keys(expected)), expected)
 })
 

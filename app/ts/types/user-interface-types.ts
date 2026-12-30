@@ -144,6 +144,8 @@ type SocketConnection = {
 	websiteOrigin: string,
 	approved: boolean, // if user has approved connection
 	wantsToConnect: boolean,
+	// Set by the first message that announces it, because a content script of an earlier version does not confirm replies.
+	supportsDeliveryReceipts: boolean,
 }
 
 export type TabIcon = funtypes.Static<typeof TabIcon>

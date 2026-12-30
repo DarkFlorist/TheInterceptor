@@ -18,6 +18,7 @@ import { getActiveAddress } from './backgroundUtils.js'
 import { assertNever, hasOwnKey } from '../utils/typescript.js'
 import { JsonRpcResponseError, reportUnexpectedError, isFailedToFetchError } from '../utils/errors.js'
 import { InterceptedRequest, type WebsiteSocket } from '../utils/requests.js'
+import { attemptQueuedTerminalReplyDelivery } from './terminalReplyDelivery.js'
 import { replyToInterceptedRequest } from './messageSending.js'
 import { EthereumJsonRpcRequest, type EthGetStorageAtParams, findEthereumJsonRpcRequestCodec, type SendRawTransactionParams, type SendTransactionParams, type WalletAddEthereumChain, WalletRevokePermissions } from '../types/JsonRpc-types.js'
 import type { Website } from '../types/websiteAccessTypes.js'
@@ -53,11 +54,11 @@ const INTERNAL_PROVIDER_METHODS = [
 
 const isInternalProviderMethod = (method: string) => INTERNAL_PROVIDER_METHODS.some((internalMethod) => internalMethod === method)
 
-// A reply plus optional work that may only run once the page has it, e.g. notifications for a subscription id the reply carries; keeping the work beside the reply keeps RPCReply plain, serializable wire data. Only handleContentScriptMessage delivers these, right after handling: replies sent later (confirmation windows, MV2 reconnect retries, persisted terminal replies) answer requests whose handler returned doNotReply, so they never have follow-up work.
-type HandledRpcRequest = { readonly reply: RPCReply, readonly afterReplyDelivered: AfterReplyDelivered | undefined }
-// May be async, so its failures are caught whether it throws or rejects.
-type AfterReplyDelivered = () => void | Promise<void>
-const replyWithoutFollowUp = (reply: RPCReply): HandledRpcRequest => ({ reply, afterReplyDelivered: undefined })
+// A plain reply is sent by the caller. A committed reply was already saved to the terminal reply outbox by the handler, together with the state change it reports, and is delivered from there.
+type HandledRpcRequest =
+	| { readonly kind: 'plain', readonly reply: RPCReply }
+	| { readonly kind: 'committed', readonly reply: InterceptedRequestForward }
+const plainReply = (reply: RPCReply): HandledRpcRequest => ({ kind: 'plain', reply })
 
 async function handleRPCRequest(
 	simulationServicesOwner: SimulationServicesOwner,
@@ -107,7 +108,7 @@ async function handleRPCRequest(
 
 	if (maybeParsedRequest.success === false) {
 		// Preserve the existing pre-policy rejection of these non-signing wallet methods; all other malformed requests pass through Safe policy first.
-		if (request.method === 'wallet_watchAsset' || request.method === 'wallet_getCapabilities') return replyWithoutFollowUp(getInvalidRpcParamsReply(request))
+		if (request.method === 'wallet_watchAsset' || request.method === 'wallet_getCapabilities') return plainReply(getInvalidRpcParamsReply(request))
 		const safePolicyReply = getGnosisSafeModeRpcPolicyReply({
 			rawRequest: request,
 			confirmation,
@@ -118,14 +119,14 @@ async function handleRPCRequest(
 			chainId: settings.activeRpcNetwork.chainId,
 			hasRpcConnection: settings.activeRpcNetwork.httpsRpc !== undefined,
 		})
-		if (safePolicyReply !== undefined) return replyWithoutFollowUp(safePolicyReply)
+		if (safePolicyReply !== undefined) return plainReply(safePolicyReply)
 		console.warn({ request })
 		console.warn(maybeParsedRequest.fullError)
 		// Return the stable invalid-params reply after applying the Safe signing policy.
-		if (requestCodec !== undefined) return replyWithoutFollowUp(getInvalidRpcParamsReply(request))
+		if (requestCodec !== undefined) return plainReply(getInvalidRpcParamsReply(request))
 		// Without a method codec the method is not supported here (wallet_revokePermissions is handled before handleRPCRequest), so forward it to the wallet if a signer is available
-		if (forwardToSigner) return replyWithoutFollowUp({ type: 'forwardToSigner' as const, replyWithSignersReply: true, ...request })
-		return replyWithoutFollowUp({
+		if (forwardToSigner) return plainReply({ type: 'forwardToSigner' as const, replyWithSignersReply: true, ...request })
+		return plainReply({
 			type: 'result' as const,
 			method: request.method,
 			error: {
@@ -145,21 +146,21 @@ async function handleRPCRequest(
 		chainId: settings.activeRpcNetwork.chainId,
 		hasRpcConnection: settings.activeRpcNetwork.httpsRpc !== undefined,
 	})
-	if (safePolicyReply !== undefined) return replyWithoutFollowUp(safePolicyReply)
+	if (safePolicyReply !== undefined) return plainReply(safePolicyReply)
 	const accountOnlyMethod = isAccountOnlyMethod(parsedRequest.method)
 	if (bypassInterceptorOnNetworkWithoutRpc && !accountOnlyMethod) {
 		// we are using network that is not supported by us
-		return replyWithoutFollowUp({ type: 'forwardToSigner' as const, replyWithSignersReply: true, ...request })
+		return plainReply({ type: 'forwardToSigner' as const, replyWithSignersReply: true, ...request })
 	}
-	const withSimulationInput = async (handler: (simulationInput: ResolvedSimulationInput) => Promise<RPCReply>) => await handler(await getSimulationInput())
-	const withExecutionSimulationState = async (handler: (simulationState: ResolvedExecutionSimulationState) => Promise<RPCReply>) => await handler(await getExecutionSimulationState())
+	const withSimulationInput = async <T>(handler: (simulationInput: ResolvedSimulationInput) => Promise<T>) => await handler(await getSimulationInput())
+	const withExecutionSimulationState = async <T>(handler: (simulationState: ResolvedExecutionSimulationState) => Promise<T>) => await handler(await getExecutionSimulationState())
 	if (!accountOnlyMethod) await makeSureInterceptorIsNotSleeping(ethereum, publishRpcConnectionStatus)
 	type ParsedRpcRequest = typeof parsedRequest
 	type RpcRequestHandler = (context: undefined, request: ParsedRpcRequest) => Promise<HandledRpcRequest>
-	// Handlers whose reply needs follow-up work return a HandledRpcRequest; all others return their plain reply.
-	const rpcRequestHandlerWithFollowUp = createMethodHandlerFor<ParsedRpcRequest, undefined, Promise<HandledRpcRequest>>()
+	// Handlers that commit their reply return a HandledRpcRequest; all others return their plain reply.
+	const handledRpcRequestHandler = createMethodHandlerFor<ParsedRpcRequest, undefined, Promise<HandledRpcRequest>>()
 	const rpcRequestHandler = <Method extends ParsedRpcRequest['method']>(method: Method, handler: (context: undefined, request: Extract<ParsedRpcRequest, { readonly method: Method }>) => Promise<RPCReply>) => {
-		return rpcRequestHandlerWithFollowUp(method, async (context, rpcRequest) => replyWithoutFollowUp(await handler(context, rpcRequest)))
+		return handledRpcRequestHandler(method, async (context, rpcRequest) => plainReply(await handler(context, rpcRequest)))
 	}
 	const signMessage = async (signRequest: Extract<ParsedRpcRequest, { readonly method: 'personal_sign' | 'eth_signTypedData' | 'eth_signTypedData_v1' | 'eth_signTypedData_v2' | 'eth_signTypedData_v3' | 'eth_signTypedData_v4' }>) => await personalSign(ethereum, tokenPriceService, activeAddress, confirmation?.kind === 'message' ? confirmation : { kind: 'message', parameters: signRequest }, request, website, websiteTabConnections, !forwardToSigner)
 	const sendEthereumTransaction = async (transactionRequest: Extract<ParsedRpcRequest, { readonly method: 'eth_sendRawTransaction' | 'eth_sendTransaction' }>) => {
@@ -175,8 +176,8 @@ async function handleRPCRequest(
 		eth_getTransactionReceipt: rpcRequestHandler('eth_getTransactionReceipt', async (_context, rpcRequest) => await withExecutionSimulationState((simulationState) => getTransactionReceipt(ethereum, simulationState, rpcRequest))),
 		eth_call: rpcRequestHandler('eth_call', async (_context, rpcRequest) => await withSimulationInput((simulationInput) => call(ethereum, simulationInput, rpcRequest))),
 		eth_blockNumber: rpcRequestHandler('eth_blockNumber', async () => await withSimulationInput((simulationInput) => blockNumber(ethereum, simulationInput))),
-		eth_subscribe: rpcRequestHandlerWithFollowUp('eth_subscribe', async (_context, rpcRequest) => await subscribe(websiteTabConnections, socket, rpcRequest)),
-		eth_unsubscribe: rpcRequestHandler('eth_unsubscribe', async (_context, rpcRequest) => await unsubscribe(socket, rpcRequest)),
+		eth_subscribe: handledRpcRequestHandler('eth_subscribe', async (_context, rpcRequest) => await subscribe(socket, rpcRequest, request.uniqueRequestIdentifier)),
+		eth_unsubscribe: handledRpcRequestHandler('eth_unsubscribe', async (_context, rpcRequest) => await unsubscribe(socket, rpcRequest, request.uniqueRequestIdentifier)),
 		eth_chainId: rpcRequestHandler('eth_chainId', async () => await chainId(ethereum)),
 		net_version: rpcRequestHandler('net_version', async () => await netVersion(ethereum)),
 		eth_getCode: rpcRequestHandler('eth_getCode', async (_context, rpcRequest) => await withSimulationInput((simulationInput) => getCode(ethereum, simulationInput, rpcRequest))),
@@ -221,9 +222,9 @@ async function handleRPCRequest(
 		web3_clientVersion: rpcRequestHandler('web3_clientVersion', async () => await web3ClientVersion(ethereum)),
 		eth_feeHistory: rpcRequestHandler('eth_feeHistory', async (_context, rpcRequest) => await feeHistory(ethereum, rpcRequest)),
 		eth_maxPriorityFeePerGas: rpcRequestHandler('eth_maxPriorityFeePerGas', async () => await maxPriorityFeePerGas(ethereum)),
-		eth_newFilter: rpcRequestHandler('eth_newFilter', async (_context, rpcRequest) => await withSimulationInput((simulationInput) => installNewFilter(socket, rpcRequest, ethereum, simulationInput))),
-		eth_uninstallFilter: rpcRequestHandler('eth_uninstallFilter', async (_context, rpcRequest) => await uninstallNewFilter(socket, rpcRequest)),
-		eth_getFilterChanges: rpcRequestHandler('eth_getFilterChanges', async (_context, rpcRequest) => await withExecutionSimulationState((simulationState) => getFilterChanges(socket, rpcRequest, ethereum, simulationState))),
+		eth_newFilter: handledRpcRequestHandler('eth_newFilter', async (_context, rpcRequest) => await withSimulationInput((simulationInput) => installNewFilter(socket, rpcRequest, ethereum, simulationInput, request.uniqueRequestIdentifier))),
+		eth_uninstallFilter: handledRpcRequestHandler('eth_uninstallFilter', async (_context, rpcRequest) => await uninstallNewFilter(socket, rpcRequest, request.uniqueRequestIdentifier)),
+		eth_getFilterChanges: handledRpcRequestHandler('eth_getFilterChanges', async (_context, rpcRequest) => await withExecutionSimulationState((simulationState) => getFilterChanges(socket, rpcRequest, ethereum, simulationState, request.uniqueRequestIdentifier))),
 		eth_getFilterLogs: rpcRequestHandler('eth_getFilterLogs', async (_context, rpcRequest) => await withExecutionSimulationState((simulationState) => getFilterLogs(socket, rpcRequest, ethereum, simulationState))),
 		InterceptorError: rpcRequestHandler('InterceptorError', async (_context, rpcRequest) => await handleInterceptorError(rpcRequest)),
 	} as const satisfies Record<ParsedRpcRequest['method'], RpcRequestHandler>
@@ -525,31 +526,12 @@ const handleInterceptedRequestWithSettings = async (port: browser.runtime.Port |
 	}
 }
 
-async function handleContentScriptMessage(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, request: InterceptedRequest, website: Website, activeAddress: AddressBookEntry, publishRpcConnectionStatus: PublishRpcConnectionStatus) {
-	const { replyDelivered, afterReplyDelivered } = await replyToContentScriptMessage(simulationServicesOwner, websiteTabConnections, request, website, activeAddress, publishRpcConnectionStatus)
-	// Follow-up messages, such as notifications for a subscription id the reply carries, only make sense to a page that received the reply.
-	if (replyDelivered === true && afterReplyDelivered !== undefined) await runAfterReplyDelivered(afterReplyDelivered)
-	return replyDelivered
-}
-
-// Runs outside replyToContentScriptMessage's error boundary, like block-driven subscription notifications: the request is already answered, so a failure here is only reported and never becomes a second reply.
-export async function runAfterReplyDelivered(afterReplyDelivered: AfterReplyDelivered) {
-	try {
-		await afterReplyDelivered()
-	} catch (error: unknown) {
-		await reportUnexpectedError(error)
-	}
-}
-
-type ContentScriptMessageReply = { readonly replyDelivered: boolean | undefined, readonly afterReplyDelivered: AfterReplyDelivered | undefined }
-const replyDeliveredWithoutFollowUp = (replyDelivered: boolean | undefined): ContentScriptMessageReply => ({ replyDelivered, afterReplyDelivered: undefined })
-
 // The first route plus the re-routes allowed when simulation mode keeps being enabled before the signer forward is posted.
 const MAX_REQUEST_ROUTING_ATTEMPTS = 3
 
 type RequestRouting =
 	| { readonly kind: 'answeredAtAdmission', readonly reply: InterceptedRequestForward }
-	| { readonly kind: 'resolved', readonly resolved: RPCReply, readonly afterReplyDelivered: AfterReplyDelivered | undefined }
+	| { readonly kind: 'resolved', readonly handled: HandledRpcRequest }
 
 // One routing decision on the given settings. A re-route repeats all of it because every step depends on the mode: the Safe signing state, Safe Apps admission and rpcContext, the simulation overlay, and the services handleRPCRequest selects.
 async function routeRequest(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, request: InterceptedRequest, website: Website, activeAddress: AddressBookEntry, settings: Settings, publishRpcConnectionStatus: PublishRpcConnectionStatus): Promise<RequestRouting> {
@@ -566,8 +548,8 @@ async function routeRequest(simulationServicesOwner: SimulationServicesOwner, we
 	// The request's active entry is captured before async handling begins. Recheck Safe ownership without rerouting the request if the popup selects another account meanwhile.
 	const simulationOverlayEnabled = settings.simulationMode || safeSigningMode
 	const walletSelectedSafeSigner = safeSigningMode ? selectedWalletAccount : undefined
-	const { reply: resolved, afterReplyDelivered } = await handleRPCRequest(simulationServicesOwner, websiteTabConnections, request.uniqueRequestIdentifier.requestSocket, website, rpcContext, settings, activeAddress.address, publishRpcConnectionStatus, simulationOverlayEnabled, safeSigningMode, walletSelectedSafeSigner)
-	return { kind: 'resolved', resolved, afterReplyDelivered }
+	const handled = await handleRPCRequest(simulationServicesOwner, websiteTabConnections, request.uniqueRequestIdentifier.requestSocket, website, rpcContext, settings, activeAddress.address, publishRpcConnectionStatus, simulationOverlayEnabled, safeSigningMode, walletSelectedSafeSigner)
+	return { kind: 'resolved', handled }
 }
 
 // Website access itself does not change with the mode, but the mode selects the active address and access is granted per address. So a re-route keeps the earlier access decision only for the address that decision covered; any other address needs its own stored grant. Undefined means the website has no address to be routed on.
@@ -577,22 +559,31 @@ async function getActiveAddressForReroute(websiteTabConnections: WebsiteTabConne
 	return getWebsiteAddressAccessApprovalState(settings.websiteAccess, website.websiteOrigin, activeAddress) === 'hasAccess' ? activeAddress : undefined
 }
 
-// Sends the request's only reply, turning handling failures into an error reply. Follow-up work is returned instead of run, so its failures cannot reach this catch and send a second reply.
-async function replyToContentScriptMessage(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, request: InterceptedRequest, website: Website, activeAddressInitiallyVerified: AddressBookEntry, publishRpcConnectionStatus: PublishRpcConnectionStatus): Promise<ContentScriptMessageReply> {
+// Sends the request's only reply, turning handling failures into an error reply.
+async function handleContentScriptMessage(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, request: InterceptedRequest, website: Website, activeAddressInitiallyVerified: AddressBookEntry, publishRpcConnectionStatus: PublishRpcConnectionStatus) {
 	try {
 		const requestWithDefinedParams = getRequestWithDefinedParams(request)
-		const refuseModeChange = () => replyDeliveredWithoutFollowUp(replyToInterceptedRequest(websiteTabConnections, { type: 'result', ...requestWithDefinedParams, ...ERROR_SIMULATION_MODE_ENABLED_AFTER_REQUEST }))
+		const refuseModeChange = () => replyToInterceptedRequest(websiteTabConnections, { type: 'result', ...requestWithDefinedParams, ...ERROR_SIMULATION_MODE_ENABLED_AFTER_REQUEST })
 		for (let routingAttempt = 1; routingAttempt <= MAX_REQUEST_ROUTING_ATTEMPTS; routingAttempt++) {
 			const simulationModeGuard = captureSimulationModeGuard()
 			const settings = await requireSettingsWithReadableNetwork()
 			const activeAddress = routingAttempt === 1 ? activeAddressInitiallyVerified : await getActiveAddressForReroute(websiteTabConnections, request, website, activeAddressInitiallyVerified, settings)
-			if (activeAddress === undefined) return replyDeliveredWithoutFollowUp(refuseAccess(websiteTabConnections, request))
+			if (activeAddress === undefined) return refuseAccess(websiteTabConnections, request)
 			const routing = await routeRequest(simulationServicesOwner, websiteTabConnections, request, website, activeAddress, settings, publishRpcConnectionStatus)
-			if (routing.kind === 'answeredAtAdmission') return replyDeliveredWithoutFollowUp(replyToInterceptedRequest(websiteTabConnections, routing.reply))
-			const { resolved, afterReplyDelivered } = routing
+			if (routing.kind === 'answeredAtAdmission') return replyToInterceptedRequest(websiteTabConnections, routing.reply)
+			if (routing.handled.kind === 'committed') {
+				// Delivery errors cannot change the outcome of an already committed request.
+				try {
+					return await attemptQueuedTerminalReplyDelivery(websiteTabConnections, routing.handled.reply.uniqueRequestIdentifier)
+				} catch (error) {
+					await reportUnexpectedError(error)
+					return false
+				}
+			}
+			const { reply: resolved } = routing.handled
 			if (resolved.type === 'forwardToSigner') {
 				const forward = simulationModeGuard.postSignerForwardIfAllowed(() => replyToInterceptedRequest(websiteTabConnections, { ...requestWithDefinedParams, ...resolved }))
-				if (forward.posted) return { replyDelivered: forward.result, afterReplyDelivered }
+				if (forward.posted) return forward.result
 				if (!await simulationModeGuard.waitForPendingWrites()) return refuseModeChange()
 				continue
 			}
@@ -606,26 +597,26 @@ async function replyToContentScriptMessage(simulationServicesOwner: SimulationSe
 				activeAddress.address,
 			)
 			replayProviderStateForAccountRequest(websiteTabConnections, request, resolved, activeAddress.address)
-			return { replyDelivered: replyToInterceptedRequest(websiteTabConnections, { ...requestWithDefinedParams, ...resolved }), afterReplyDelivered }
+			return replyToInterceptedRequest(websiteTabConnections, { ...requestWithDefinedParams, ...resolved })
 		}
 		return refuseModeChange()
 	} catch (error: unknown) {
-		if (isRpcConfigurationUnavailableError(error)) return replyDeliveredWithoutFollowUp(replyWithUnavailableRpcConfiguration(websiteTabConnections, request, error.message))
+		if (isRpcConfigurationUnavailableError(error)) return replyWithUnavailableRpcConfiguration(websiteTabConnections, request, error.message)
 		if (isFailedToFetchError(error)) {
-			return replyDeliveredWithoutFollowUp(replyToInterceptedRequest(websiteTabConnections, { type: 'result', ...getRequestWithDefinedParams(request), ...METAMASK_ERROR_NOT_CONNECTED_TO_CHAIN }))
+			return replyToInterceptedRequest(websiteTabConnections, { type: 'result', ...getRequestWithDefinedParams(request), ...METAMASK_ERROR_NOT_CONNECTED_TO_CHAIN })
 		}
 		if (error instanceof JsonRpcResponseError) {
-			return replyDeliveredWithoutFollowUp(replyToInterceptedRequest(websiteTabConnections, { type: 'result', ...getRequestWithDefinedParams(request), ...error.serialize() }))
+			return replyToInterceptedRequest(websiteTabConnections, { type: 'result', ...getRequestWithDefinedParams(request), ...error.serialize() })
 		}
 		await reportUnexpectedError(error)
-		return replyDeliveredWithoutFollowUp(replyToInterceptedRequest(websiteTabConnections, {
+		return replyToInterceptedRequest(websiteTabConnections, {
 			type: 'result',
 			...getRequestWithDefinedParams(request),
 			error: {
 				code: 123456,
 				message: 'Unknown error'
 			},
-		}))
+		})
 	}
 }
 

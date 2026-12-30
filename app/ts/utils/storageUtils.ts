@@ -130,6 +130,8 @@ const LocalStorageItemsRuntype = funtypes.Intersect(funtypes.ReadonlyPartial({
 	userAddressBookEntries: funtypes.ReadonlyArray(funtypes.Union(AddressBookEntry, OldActiveAddressEntry)),
 	userAddressBookEntriesV2: AddressBookEntries,
 	userAddressBookEntriesV3: AddressBookEntries,
+	addressBookRevision: funtypes.String,
+	publishedAddressBookRevision: funtypes.String,
 	idsOfOpenedTabs: IdsOfOpenedTabs,
 	interceptorDisabled: funtypes.Boolean,
 	interceptorStartSleepingTimestamp: funtypes.Number,
@@ -173,6 +175,8 @@ const LocalStorageKey = funtypes.Union(
 	funtypes.Literal('userAddressBookEntries'),
 	funtypes.Literal('userAddressBookEntriesV2'),
 	funtypes.Literal('userAddressBookEntriesV3'),
+	funtypes.Literal('addressBookRevision'),
+	funtypes.Literal('publishedAddressBookRevision'),
 	funtypes.Literal('idsOfOpenedTabs'),
 	funtypes.Literal('interceptorStartSleepingTimestamp'),
 	funtypes.Literal('latestUnexpectedError'),
@@ -213,12 +217,25 @@ export async function browserStorageLocalGet2Result(keys: LocalStorageKey2 | Loc
 		return { success: true as const, value: LocalStorageItems2.parse(storedItems) }
 	} catch (error) {
 		if (!(error instanceof funtypes.ValidationError)) throw error
-		return { success: false as const, error }
+		return { success: false as const, error, storedItems }
 	}
 }
 
 export async function browserStorageLocalSet2(items: LocalStorageItems2) {
 	return await writeLocalStorage(serialize(LocalStorageItems2, items))
+}
+
+// Stored entries that could not be read. They are kept under a key of their own, which nothing reads back.
+type UnsupportedStorageEntries = { readonly kind: 'unsupportedPendingRequests' | 'unsupportedTerminalReplies', readonly entries: readonly unknown[] }
+export type CombinedLocalStorageItems = LocalStorageItems & LocalStorageItems2
+
+// Saves items of both schemas in one storage write, so either all of them are stored or none. Only the module that owns a key may pass it, like for the single-schema setters.
+export async function browserStorageLocalSetTogether({ pendingTransactionsAndMessages, ...items }: CombinedLocalStorageItems, unsupported?: UnsupportedStorageEntries) {
+	await writeLocalStorage({
+		...serialize<LocalStorageItems, typeof LocalStorageItems>(LocalStorageItems, items),
+		...pendingTransactionsAndMessages === undefined ? {} : serialize<LocalStorageItems2, typeof LocalStorageItems2>(LocalStorageItems2, { pendingTransactionsAndMessages }),
+		...unsupported === undefined ? {} : { [`${ unsupported.kind }:${ crypto.randomUUID() }`]: unsupported.entries },
+	})
 }
 
 export async function browserStorageLocalGet(keys: LocalStorageKey | LocalStorageKey[]): Promise<LocalStorageItems> {

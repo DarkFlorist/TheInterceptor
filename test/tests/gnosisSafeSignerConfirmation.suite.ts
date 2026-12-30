@@ -370,7 +370,7 @@ test('does not overwrite a request forwarded while its Gnosis Safe signer refres
 	try {
 		const refresh = modules.refreshPendingGnosisSafeSignerSelectionErrors(simulator.ethereum, simulator.tokenPriceService, uniqueRequestIdentifier.requestSocket.tabId)
 		await refreshStarted
-		await modules.updateStoredPendingRequest(uniqueRequestIdentifier, async (current) => ({
+		await modules.updateStoredPendingRequest(uniqueRequestIdentifier, (current) => ({
 			...current,
 			approvalStatus: { status: 'WaitingForSigner' as const },
 		}))
@@ -436,7 +436,7 @@ test('does not overwrite a newer Gnosis Safe proposal while signer refresh is in
 	try {
 		const refresh = modules.refreshPendingGnosisSafeSignerSelectionErrors(simulator.ethereum, simulator.tokenPriceService, uniqueRequestIdentifier.requestSocket.tabId)
 		await refreshStarted
-		await modules.updateStoredPendingRequest(uniqueRequestIdentifier, async (current) => current.type !== 'Transaction' || current.safeFlow.kind !== 'proposal' || current.safeFlow.state !== 'created'
+		await modules.updateStoredPendingRequest(uniqueRequestIdentifier, (current) => current.type !== 'Transaction' || current.safeFlow.kind !== 'proposal' || current.safeFlow.state !== 'created'
 			? current
 			: {
 				...current,
@@ -505,7 +505,7 @@ test('does not overwrite an edited Gnosis Safe proposal request while signer ref
 	try {
 		const refresh = modules.refreshPendingGnosisSafeSignerSelectionErrors(simulator.ethereum, simulator.tokenPriceService, uniqueRequestIdentifier.requestSocket.tabId)
 		await refreshStarted
-		await modules.updateStoredPendingRequest(uniqueRequestIdentifier, async (current) => current.type !== 'Transaction'
+		await modules.updateStoredPendingRequest(uniqueRequestIdentifier, (current) => current.type !== 'Transaction'
 			|| current.originalRequestParameters.method !== 'eth_sendTransaction'
 			? current
 			: {
@@ -1175,9 +1175,11 @@ test('adds an unsigned Gnosis Safe proposal and merges a later owner signature i
 	assert.equal(dappReply.result, modules.EthereumBytes32.serialize(safeTxHash))
 
 	const signature = await gnosisSafeTestOwnerAccount.signTypedData(EIP712Message.parse(gnosisSafeTxToTypedDataJson(safeTx)))
+	const signingRequest = { ...safePending, instanceId: crypto.randomUUID(), approvalStatus: { status: 'WaitingForSigner' as const } }
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [signingRequest] })
 	const signedResolution = await modules.resolveGnosisSafeSignerReply(
 		simulator.ethereum,
-		{ ...safePending, approvalStatus: { status: 'WaitingForSigner' } },
+		signingRequest,
 		signature,
 	)
 	assert.equal(signedResolution.status, 'success')

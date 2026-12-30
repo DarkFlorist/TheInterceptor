@@ -3,7 +3,7 @@ import type { AddressBookEntries, AddressBookEntry } from '../types/addressBookT
 import type { EthereumAddress } from '../types/wire-types.js'
 import { getUniqueItemsByProperties } from '../utils/typed-arrays.js'
 import { defaultActiveAddresses, defaultRpcs, metamaskCompatibilityModeStorageWrite, pageStorageWrite, gnosisSafeAppsCompatibilityModeStorageWrite, signingAddressPreferencesStorageWrite, simulationModeStorageWrite, useSignersAddressAsActiveAddressStorageWrite, useTabsInsteadOfPopupStorageWrite, websiteAccessStorageWrite } from './settings.js'
-import { getUserAddressBookEntries, userAddressBookEntriesStorageWrite } from './storageVariables.js'
+import { addressBookEditStorageWrite, getUserAddressBookEntries } from './storageVariables.js'
 import { runSettingsStorageTransaction } from './settingsStorageTransaction.js'
 
 function getImportedAddressBookEntries(exportedSettings: ExportedSettings, previousEntries: AddressBookEntries) {
@@ -34,7 +34,7 @@ export async function importSettingsAndAddressBook(exportedSettings: ExportedSet
 		result: undefined,
 		writes: [
 			...version === '1.3' || version === '1.4' || version === '1.5' || version === '1.6' ? [pageStorageWrite(exportedSettings.settings.openedPage)] : [],
-			userAddressBookEntriesStorageWrite(getImportedAddressBookEntries(exportedSettings, await getUserAddressBookEntries())),
+			addressBookEditStorageWrite(getImportedAddressBookEntries(exportedSettings, await getUserAddressBookEntries())),
 			getImportedSimulationModeStorageWrite(exportedSettings, defaultActiveAddress),
 			signingAddressPreferencesStorageWrite(version === '1.5' || version === '1.6' ? exportedSettings.settings.signingAddressPreferences : []),
 			useSignersAddressAsActiveAddressStorageWrite(exportedSettings.settings.useSignersAddressAsActiveAddress),

@@ -1,6 +1,9 @@
 import * as assert from 'assert'
 import { beforeEach, describe, test } from 'bun:test'
-import { getLatestUnexpectedError } from '../../app/ts/background/storageVariables.js'
+import { getInterceptorErrorDiagnostics, getLatestUnexpectedError } from '../../app/ts/background/storageVariables.js'
+import { replaceProperty } from '../harness/globals.js'
+import { withSilencedConsole } from './consoleSilence.js'
+import { currentWorkerId } from '../../app/ts/background/workerIdentity.js'
 import { getReviewedResultId, stringifyCanonically } from '../../app/ts/background/reviewedResult.js'
 import { activeAddress, addressString, browserMock, createAcceptConfirmation, createGnosisSafeAddressBookEntry, createGnosisSafeTx, createWebsitePort, EIP712Message, fakeRpcNetwork, fakeGnosisSafeContract, getPopupReviewedResultId, getPendingGnosisSafeProposal, getGnosisSafeTxHash, isRecord, modules, pendingTransaction, popupVisualisation, recipientAddress, gnosisSafeTestOwnerAddress, gnosisSafeTxToTypedDataJson, type SimulatedTransactionOutcome, simulator, uniqueRequestIdentifier, withSimulatedTransactionResult } from './confirmTransactionTestHarness.js'
 
@@ -168,23 +171,104 @@ test('the background stamps the reviewed-result id of the stored request on the 
 	assert.notEqual(getReviewedResultId({ ...coSignRequest, safeMessageCoSignSnapshot: { ...coSignRequest.safeMessageCoSignSnapshot, safeSignerAddress: gnosisSafeTestOwnerAddress } }), getReviewedResultId(coSignRequest))
 })
 
+// Returns a wait for storage reads to stop, which is when started work is blocked, such as on the pending-request lock.
+function countStorageReads() {
+	let storageReads = 0
+	browserMock.setStorageGetHandler(async (_keys, readStoredItems) => {
+		storageReads += 1
+		return readStoredItems()
+	})
+	return async () => {
+		let observedReads = -1
+		while (observedReads !== storageReads) {
+			observedReads = storageReads
+			for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setTimeout(resolve, 0))
+		}
+	}
+}
+
 test('honours an accept across approval-status changes and refuses it after the reviewed result changes', async () => {
 	const { websiteTabConnections, wasForwardedToSigner } = createSignerConnection()
 	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
 	const acceptBeforeSignerRoundTrip = await createAcceptConfirmation()
 	// A failed signer round trip changes only the approval status, so the result the user reviewed is unchanged.
-	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, async (pending) => ({ ...pending, approvalStatus: { status: 'SignerError' as const, code: 4001, message: 'User rejected' } }))
-	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, async (pending) => ({ ...pending, approvalStatus: { status: 'WaitingForUser' as const } }))
+	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, (pending) => ({ ...pending, approvalStatus: { status: 'SignerError' as const, code: 4001, message: 'User rejected' } }))
+	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, (pending) => ({ ...pending, approvalStatus: { status: 'WaitingForUser' as const } }))
 	assert.equal(await resolveAccept(websiteTabConnections, acceptBeforeSignerRoundTrip), true)
 	assert.equal(wasForwardedToSigner(), true)
 
 	const second = createSignerConnection()
 	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
 	const acceptBeforeResultChange = await createAcceptConfirmation()
-	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, async () => makeReviewedTransaction(succeeded, true))
+	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, () => makeReviewedTransaction(succeeded, true))
 	assert.equal(await resolveAccept(second.websiteTabConnections, acceptBeforeResultChange), false)
 	assert.equal(second.wasForwardedToSigner(), false)
 	assert.equal((await getStoredRequest()).approvalStatus.status, 'WaitingForUser')
+})
+
+test('a retried recovery marks only wallet requests left by an earlier worker as interrupted', async () => {
+	const { websiteTabConnections, wasForwardedToSigner } = createSignerConnection()
+	const reviewed = makeReviewedTransaction(succeeded, false)
+	const leftByEarlierWorker = { ...reviewed, instanceId: 'claimed by an earlier worker', uniqueRequestIdentifier: { ...uniqueRequestIdentifier, requestId: uniqueRequestIdentifier.requestId + 1 }, approvalStatus: { status: 'WaitingForSigner' as const, claimedByWorker: 'earlier worker' } }
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [reviewed, leftByEarlierWorker] })
+	assert.equal(await resolveAccept(websiteTabConnections, await createAcceptConfirmation()), true)
+	assert.equal(wasForwardedToSigner(), true)
+
+	browserMock.setLiveWindowIds([pendingTransaction.popupOrTabId.id])
+	await withSilencedConsole(async () => await modules.resolvePendingRequestsForMissingConfirmationWindows(simulator.ethereum, simulator.tokenPriceService, websiteTabConnections))
+
+	assert.deepEqual((await modules.getPendingTransactionsAndMessages()).map(({ approvalStatus }) => approvalStatus), [
+		{ status: 'WaitingForSigner', claimedByWorker: currentWorkerId },
+		{ status: 'WaitingForSigner', interrupted: true },
+	])
+})
+
+test('a recovery does not mark a request that this worker claims while the recovery waits for the pending requests', async () => {
+	const { websiteTabConnections, wasForwardedToSigner } = createSignerConnection()
+	const reviewed = makeReviewedTransaction(succeeded, false)
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [{ ...reviewed, approvalStatus: { status: 'WaitingForSigner' } }] })
+	browserMock.setLiveWindowIds([pendingTransaction.popupOrTabId.id])
+	const waitForStorageReadsToSettle = countStorageReads()
+	const windowLookupReached = Promise.withResolvers<void>()
+	const continueWindowLookup = Promise.withResolvers<void>()
+	const getWindow = browser.windows.get
+	const restoreGetWindow = replaceProperty(browser.windows, 'get', async (...parameters: Parameters<typeof getWindow>) => {
+		windowLookupReached.resolve()
+		await continueWindowLookup.promise
+		return await getWindow(...parameters)
+	})
+	const continueWrite = Promise.withResolvers<void>()
+	const diagnosticsBefore = (await getInterceptorErrorDiagnostics()).length
+	try {
+		// The recovery has read the claim of the earlier worker, which the wallet then declined.
+		const recovery = modules.resolvePendingRequestsForMissingConfirmationWindows(simulator.ethereum, simulator.tokenPriceService, websiteTabConnections)
+		await windowLookupReached.promise
+		await modules.updateStoredPendingRequest(uniqueRequestIdentifier, () => reviewed)
+		restoreGetWindow()
+
+		// A write that is held back keeps the lock, so the new claim and then the recovery line up behind it.
+		const accept = await createAcceptConfirmation()
+		browserMock.setStorageSetHandler(async (_items, writeStoredItems) => {
+			await continueWrite.promise
+			return writeStoredItems()
+		})
+		const lockHolder = modules.updateStoredPendingRequest(uniqueRequestIdentifier, (pending) => pending)
+		await waitForStorageReadsToSettle()
+		const acceptance = resolveAccept(websiteTabConnections, accept)
+		await waitForStorageReadsToSettle()
+		continueWindowLookup.resolve()
+		await waitForStorageReadsToSettle()
+		continueWrite.resolve()
+		await Promise.all([lockHolder, recovery])
+		assert.equal(await acceptance, true)
+	} finally {
+		restoreGetWindow()
+		browserMock.setStorageSetHandler(undefined)
+		browserMock.setStorageGetHandler(undefined)
+	}
+	assert.equal(wasForwardedToSigner(), true)
+	assert.deepEqual((await getStoredRequest()).approvalStatus, { status: 'WaitingForSigner', claimedByWorker: currentWorkerId })
+	assert.equal((await getInterceptorErrorDiagnostics()).length, diagnosticsBefore)
 })
 
 test('refuses an accept that names stale reviewed content and keeps the request pending', async () => {
@@ -192,7 +276,7 @@ test('refuses an accept that names stale reviewed content and keeps the request 
 	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
 	const acceptForReviewedResult = await createAcceptConfirmation()
 	// A new block re-simulates the request after the user clicked but before the background handled the accept.
-	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, async () => makeReviewedTransaction(succeeded, false, new Date('2024-01-01T00:00:12.000Z')))
+	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, () => makeReviewedTransaction(succeeded, false, new Date('2024-01-01T00:00:12.000Z')))
 
 	assert.equal(await resolveAccept(websiteTabConnections, acceptForReviewedResult), false)
 	assert.equal(wasForwardedToSigner(), false)
@@ -205,33 +289,24 @@ test('refuses an accept that names stale reviewed content and keeps the request 
 test('refuses an accept when a refresh holding the pending-request lock commits a quarantined result before the accept claims the request', async () => {
 	const { websiteTabConnections, wasForwardedToSigner } = createSignerConnection()
 	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [makeReviewedTransaction(succeeded, false)] })
-	let storageReads = 0
-	browserMock.setStorageGetHandler(async (_keys, readStoredItems) => {
-		storageReads += 1
-		return readStoredItems()
-	})
-	// Lets the accept run until it is blocked on the pending-request lock, which is when it stops reading storage.
-	const waitForStorageReadsToSettle = async () => {
-		let observedReads = -1
-		while (observedReads !== storageReads) {
-			observedReads = storageReads
-			for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setTimeout(resolve, 0))
-		}
-	}
+	const waitForStorageReadsToSettle = countStorageReads()
 	const acceptForReviewedResult = await createAcceptConfirmation()
 	const refreshEntered = Promise.withResolvers<void>()
 	const refreshReleased = Promise.withResolvers<void>()
-	const refresh = modules.updateStoredPendingRequest(uniqueRequestIdentifier, async () => {
+	// The refresh holds the lock for as long as its write is held back.
+	browserMock.setStorageSetHandler(async (_items, writeStoredItems) => {
 		refreshEntered.resolve()
 		await refreshReleased.promise
-		return makeReviewedTransaction(succeeded, true, new Date('2024-01-01T00:00:12.000Z'))
+		return writeStoredItems()
 	})
+	const refresh = modules.updateStoredPendingRequest(uniqueRequestIdentifier, () => makeReviewedTransaction(succeeded, true, new Date('2024-01-01T00:00:12.000Z')))
 	await refreshEntered.promise
 
 	const acceptance = resolveAccept(websiteTabConnections, acceptForReviewedResult)
 	await waitForStorageReadsToSettle()
 	refreshReleased.resolve()
 	await refresh
+	browserMock.setStorageSetHandler(undefined)
 
 	assert.equal(await acceptance, false)
 	assert.equal(wasForwardedToSigner(), false)
@@ -294,7 +369,7 @@ test('requires the send-anyway override for a quarantined signature request', as
 	const request = { ...signRequest, interceptorRequest: true as const, usingInterceptorWithoutSigner: false, uniqueRequestIdentifier }
 	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
 	assert.deepEqual(await modules.openConfirmTransactionDialogForMessage(simulator.ethereum, simulator.tokenPriceService, request, { kind: 'message', parameters: signRequest }, false, activeAddress, pendingTransaction.website, websiteTabConnections), { type: 'doNotReply' })
-	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, async (pending) => {
+	await modules.updateStoredPendingRequest(uniqueRequestIdentifier, (pending) => {
 		if (pending.type !== 'SignableMessage' || pending.transactionOrMessageCreationStatus !== 'Simulated') throw new Error('Expected a simulated signature request')
 		return { ...pending, visualizedPersonalSignRequest: { ...pending.visualizedPersonalSignRequest, quarantine: true, quarantineReasons: ['The message targets a known scam contract.'] } }
 	})

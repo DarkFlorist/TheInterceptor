@@ -4,6 +4,7 @@ import type { PendingAccessRequest } from '../../app/ts/types/accessRequest.js'
 import { MessageToPopup } from '../../app/ts/types/interceptor-messages.js'
 import type { Website } from '../../app/ts/types/websiteAccessTypes.js'
 import type { InterceptedRequest, WebsiteSocket } from '../../app/ts/utils/requests.js'
+import { replaceProperty } from '../harness/globals.js'
 import { METAMASK_ERROR_NOT_AUTHORIZED } from '../../app/ts/utils/constants.js'
 import { addressString, createEthereumWithGetBlockCounter, createPort, installLegacyBackgroundBrowserMock, loadModules, noopPublishRpcConnectionStatus } from './backgroundEthAccountsTestHarness.js'
 
@@ -66,7 +67,7 @@ async function setupTwoWebsites() {
 		})
 		return dialogUpdates.at(-1)?.map((pending) => pending.website.websiteOrigin)
 	}
-	return { addToAccessQueue, answerAccessRequest, browserMock, getLastDialogOrigins, getQueuedOrigins, queuedPort, requestingPort, sendFromWebsite }
+	return { websiteTabConnections, addToAccessQueue, answerAccessRequest, browserMock, getLastDialogOrigins, getQueuedOrigins, queuedPort, requestingPort, sendFromWebsite }
 }
 
 function getWebsiteReplies(messages: ReturnType<typeof createPort>['messages'], requestId: number) {
@@ -116,6 +117,40 @@ describe('resolving an access request while another request stays queued', () =>
 
 		assert.deepEqual(await getQueuedOrigins(), [])
 		assert.equal(browserMock.removedWindowIds.length, closedDialogsBeforeAnswering + 1)
+	})
+
+	for (const userReply of ['Approved', 'Rejected'] as const) test(`a page reconnecting while its ${ userReply } request is answered is not told that the request was interrupted`, async () => {
+		const { answerAccessRequest, requestingPort, sendFromWebsite, websiteTabConnections } = await setupTwoWebsites()
+		const { recoverAcknowledgedRequest } = await import('../../app/ts/background/dialogRecovery.js')
+		const { getPendingAccessRequests } = await import('../../app/ts/background/storageVariables.js')
+		const request = createRequest(REQUESTING_SOCKET, REQUESTING_REQUEST_ID, 'eth_requestAccounts')
+		await sendFromWebsite(REQUESTING_WEBSITE, REQUESTING_SOCKET, requestingPort.port, request)
+		const readStorage = browser.storage.local.get
+		let probes = 0
+		let probing = false
+		// Reconnect at every storage read between taking the request out of the queue and answering it.
+		const restoreGet = replaceProperty(browser.storage.local, 'get', async (keys?: Parameters<typeof readStorage>[0]) => {
+			if (!probing) {
+				probing = true
+				try {
+					if (getWebsiteReplies(requestingPort.messages, REQUESTING_REQUEST_ID).length === 0 && (await getPendingAccessRequests()).length === 0) {
+						probes += 1
+						await recoverAcknowledgedRequest(websiteTabConnections, request.uniqueRequestIdentifier, request.method)
+					}
+				} finally {
+					probing = false
+				}
+			}
+			return await readStorage.call(browser.storage.local, keys)
+		})
+		try {
+			await answerAccessRequest(REQUESTING_WEBSITE, userReply)
+		} finally {
+			restoreGet()
+		}
+		assert.ok(probes > 0)
+		const expectedReply = userReply === 'Approved' ? { result: [addressString(ACTIVE_ACCOUNT)] } : { errorCode: METAMASK_ERROR_NOT_AUTHORIZED }
+		assert.deepEqual(getWebsiteReplies(requestingPort.messages, REQUESTING_REQUEST_ID), [expectedReply])
 	})
 
 	const expectedRejectionReplies = [

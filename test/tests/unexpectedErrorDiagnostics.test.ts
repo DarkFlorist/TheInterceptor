@@ -149,6 +149,7 @@ const browserMock = createBrowserMock()
 async function loadModules() {
 	return {
 		...await import('../../app/ts/utils/errors.js'),
+		...await import('../../app/ts/utils/errorReports.js'),
 		...await import('../../app/ts/utils/requests.js'),
 		...await import('../../app/ts/background/storageVariables.js'),
 		...await import('../../app/ts/components/subcomponents/Error.js'),

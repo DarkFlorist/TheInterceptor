@@ -2,25 +2,29 @@ import { isSamePendingRequestInstance } from '../utils/pendingRequestIdentity.js
 import { DEFAULT_TAB_CONNECTION } from '../utils/constants.js'
 import { Semaphore } from '../utils/semaphore.js'
 import type { PendingChainChangeConfirmationPromise, PendingFetchSimulationStackRequestPromise, RpcConnectionStatus, StoredWatchAssetRequest, TabState } from '../types/user-interface-types.js'
-import { type PartialIdsOfOpenedTabs, browserStorageLocalGet, browserStorageLocalGet2Result, browserStorageLocalRemove, browserStorageLocalSet, browserStorageLocalSet2, getTabStateFromStorage, parseTabStateItems, removeTabStateFromStorage, setTabStateToStorage } from '../utils/storageUtils.js'
+import { type PartialIdsOfOpenedTabs, browserStorageLocalGet, browserStorageLocalGet2Result, browserStorageLocalRemove, browserStorageLocalSet, browserStorageLocalSet2, browserStorageLocalSetTogether, getTabStateFromStorage, parseTabStateItems, removeTabStateFromStorage, setTabStateToStorage } from '../utils/storageUtils.js'
 import { type EthereumSubscriptionsAndFilters, InterceptorTransactionStack, type StoredCompleteVisualizedSimulation, StoredCompleteVisualizedSimulationCodec, createPassthroughCompleteVisualizedSimulation, toPopupVisualisation } from '../types/visualizer-types.js'
 import { browserStorageLocalSafeParseGet } from '../utils/storageUtils.js'
 import { DEFAULT_ACTIVE_ADDRESSES } from '../config/defaults.js'
 import { type UniqueRequestIdentifier, doesUniqueRequestIdentifiersMatch } from '../utils/requests.js'
 import { AddressBookEntry, doAddressBookChainIdsMatch, LegacyErc20TokenEntry, type AddressBookEntries, type ChainIdWithUniversal } from '../types/addressBookTypes.js'
 import type { SignerName } from '../types/signerTypes.js'
-import type { PendingRequestInstance, PendingAccessRequests, PendingTransactionOrSignableMessage } from '../types/accessRequest.js'
+import { type PendingRequestInstance, type PendingAccessRequests, PendingTransactionOrSignableMessage } from '../types/accessRequest.js'
 import { replaceElementInReadonlyArray } from '../utils/typed-arrays.js'
 import { keccak256, namehash, stringToBytes } from '../utils/ethereumPrimitives.js'
 import { isValidEnsName } from '../utils/ens.js'
 import type { UnexpectedErrorOccured } from '../types/interceptor-reply-messages.js'
 import { getLargeStateValue, prepareLargeStateWrite, setLargeStateValue, setLargeStateValues } from '../utils/largeStateStore.js'
-import type { InterceptorErrorDiagnostic } from '../types/errorDiagnostics.js'
 import { GnosisSafeTransactionStacks } from '../types/gnosisSafeTypes.js'
 import { createStoredValueRepository, reportCorruptStoredValue } from '../utils/storedValue.js'
 import { isValidErc20Decimals } from '../utils/erc20.js'
 import { getAddressBookEntriesForChainIdMorePreciseFirst } from '../utils/addressBook.js'
 import { runSettingsStorageTransaction, type StorageWrite } from './settingsStorageTransaction.js'
+import { saveTerminalReplyWithState } from './pendingTerminalReplies.js'
+import type { InterceptedRequestForward } from '../types/interceptor-messages.js'
+import { type ConfirmationReceiptLookup, lookUpConfirmationReceipt, prepareConfirmationReceiptWrite } from './confirmationReceipts.js'
+import { newAddressBookRevisionStorageWrite } from './addressBookRevision.js'
+export { clearInterceptorErrorDiagnostics, getInterceptorErrorDiagnostics } from './errorDiagnosticsStorage.js'
 
 const idsOfOpenedTabsRepository = createStoredValueRepository({
 	read: async () => (await browserStorageLocalGet('idsOfOpenedTabs')).idsOfOpenedTabs,
@@ -31,6 +35,7 @@ const idsOfOpenedTabsRepository = createStoredValueRepository({
 export const getIdsOfOpenedTabs = idsOfOpenedTabsRepository.get
 export const setIdsOfOpenedTabs = async (ids: PartialIdsOfOpenedTabs) => { await idsOfOpenedTabsRepository.update((previous) => ({ ...previous, ...ids })) }
 
+// Lock order: transactionStateSemaphore, pendingTransactionsSemaphore, then the locks inside largeStateStore.ts and pendingTerminalReplies.ts. Those two are private to their modules, which take none of the others while holding them, so they always come last. Only this module takes the first two, and the callbacks it accepts from callers are synchronous, so no caller can take a lock out of order. A request is checked and concluded under the pending lock even though that reads its receipt, because it could otherwise be reported as denied after it was added to the stack.
 const pendingTransactionsSemaphore = new Semaphore(1)
 async function readPendingTransactionsAndMessages() {
 	const result = await browserStorageLocalGet2Result('pendingTransactionsAndMessages')
@@ -41,10 +46,18 @@ async function readPendingTransactionsAndMessages() {
 async function readPendingTransactionsAndMessagesWithRecovery(): Promise<readonly PendingTransactionOrSignableMessage[]> {
 	const result = await readPendingTransactionsAndMessages()
 	if (result.success) return result.value
-	console.warn('Pending transactions were corrupt:')
-	console.warn(result.error)
-	await browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
-	return []
+	const { pendingTransactionsAndMessages: raw } = result.storedItems
+	const recovered: PendingTransactionOrSignableMessage[] = []
+	const unsupported: unknown[] = []
+	for (const item of Array.isArray(raw) ? raw : [raw]) {
+		const parsed = PendingTransactionOrSignableMessage.safeParse(item)
+		if (parsed.success) recovered.push(parsed.value)
+		else unsupported.push(item)
+	}
+	console.warn('Quarantined unsupported pending requests', unsupported.length)
+	// One write, so a restart cannot copy the same unreadable requests again.
+	await browserStorageLocalSetTogether({ pendingTransactionsAndMessages: recovered }, { kind: 'unsupportedPendingRequests', entries: unsupported })
+	return recovered
 }
 
 export async function getPendingTransactionsAndMessages(): Promise<readonly PendingTransactionOrSignableMessage[]> {
@@ -53,56 +66,76 @@ export async function getPendingTransactionsAndMessages(): Promise<readonly Pend
 	return await pendingTransactionsSemaphore.execute(readPendingTransactionsAndMessagesWithRecovery)
 }
 
-export const clearPendingTransactions = async () => await updatePendingTransactionOrMessages(async () => [])
-async function updatePendingTransactionOrMessages(update: (pendingTransactionsOrMessages: readonly PendingTransactionOrSignableMessage[]) => Promise<readonly PendingTransactionOrSignableMessage[]>) {
+export const clearPendingTransactions = async () => await updatePendingTransactionOrMessages(() => [])
+async function updatePendingTransactionOrMessages(update: (pendingTransactionsOrMessages: readonly PendingTransactionOrSignableMessage[]) => readonly PendingTransactionOrSignableMessage[]) {
 	return await pendingTransactionsSemaphore.execute(async () => {
-		const pendingTransactionsAndMessages = await update(await readPendingTransactionsAndMessagesWithRecovery())
+		const pendingTransactionsAndMessages = update(await readPendingTransactionsAndMessagesWithRecovery())
 		await browserStorageLocalSet2({ pendingTransactionsAndMessages })
 	})
 }
 
 // For signer replies, which name only the request id. The wallet answers over the page's own connection, so the page owns that channel and could forge a reply for any of its ids; this is no defence against the page itself. It does make sure a reply only reaches the request under that id once it was forwarded to the signer, never a newer request under a reused id that the user has not approved. Work that read a pending request and writes back uses updatePendingTransactionOrMessageInstance.
-export async function updatePendingRequestWaitingForSigner(uniqueRequestIdentifier: UniqueRequestIdentifier, update: (pendingTransactionOrMessage: PendingTransactionOrSignableMessage) => Promise<PendingTransactionOrSignableMessage | undefined>) {
-	await updatePendingTransactionOrMessages(async (pendingTransactionsOrMessages) => {
+export async function updatePendingRequestWaitingForSigner(uniqueRequestIdentifier: UniqueRequestIdentifier, update: (pendingTransactionOrMessage: PendingTransactionOrSignableMessage) => PendingTransactionOrSignableMessage | undefined) {
+	await updatePendingTransactionOrMessages((pendingTransactionsOrMessages) => {
 		const match = pendingTransactionsOrMessages.findIndex((pending) => doesUniqueRequestIdentifiersMatch(pending.uniqueRequestIdentifier, uniqueRequestIdentifier))
 		if (match < 0) return pendingTransactionsOrMessages
 		const found = pendingTransactionsOrMessages[match]
 		if (found === undefined || found.approvalStatus.status !== 'WaitingForSigner') return pendingTransactionsOrMessages
-		const updated = await update(found)
+		const updated = update(found)
 		if (updated === undefined) return pendingTransactionsOrMessages
 		return replaceElementInReadonlyArray(pendingTransactionsOrMessages, match, updated)
 	})
 }
 
 // Updates only the pending request instance that was read earlier, so work that awaited in between never stores into a different request the page sent under the same request id. Returns whether that instance is still pending.
-export async function updatePendingTransactionOrMessageInstance(instance: PendingRequestInstance, update: (pendingTransactionOrMessage: PendingTransactionOrSignableMessage) => Promise<PendingTransactionOrSignableMessage | undefined>) {
+export async function updatePendingTransactionOrMessageInstance(instance: PendingRequestInstance, update: (pendingTransactionOrMessage: PendingTransactionOrSignableMessage) => PendingTransactionOrSignableMessage | undefined) {
 	let instanceIsPending = false
-	await updatePendingTransactionOrMessages(async (pendingTransactionsOrMessages) => {
+	await updatePendingTransactionOrMessages((pendingTransactionsOrMessages) => {
 		const match = pendingTransactionsOrMessages.findIndex((pending) => isSamePendingRequestInstance(pending, instance))
 		if (match < 0) return pendingTransactionsOrMessages
 		const found = pendingTransactionsOrMessages[match]
 		if (found === undefined) return pendingTransactionsOrMessages
 		instanceIsPending = true
-		const updated = await update(found)
+		const updated = update(found)
 		if (updated === undefined) return pendingTransactionsOrMessages
 		return replaceElementInReadonlyArray(pendingTransactionsOrMessages, match, updated)
 	})
 	return instanceIsPending
 }
 
+// Removes the pending request and saves its reply in one storage write. Returns the saved reply, or undefined when the instance is no longer pending.
+export async function finishPendingRequestInstance<Reply extends InterceptedRequestForward>(instance: PendingRequestInstance, createReply: (request: PendingTransactionOrSignableMessage, receipt: ConfirmationReceiptLookup) => Reply) {
+	return await pendingTransactionsSemaphore.execute(async () => {
+		const pending = await readPendingTransactionsAndMessagesWithRecovery()
+		const request = pending.find((other) => isSamePendingRequestInstance(other, instance))
+		if (request === undefined) return undefined
+		const reply = createReply(request, await lookUpConfirmationReceipt(request))
+		await saveTerminalReplyWithState(reply, { pendingTransactionsAndMessages: pending.filter((other) => other !== request) })
+		return reply
+	})
+}
+
 export async function appendPendingTransactionOrMessage(pendingTransactionOrMessage: PendingTransactionOrSignableMessage) {
-	await updatePendingTransactionOrMessages(async (pendingTransactionsOrMessages) => [...pendingTransactionsOrMessages, pendingTransactionOrMessage])
+	await updatePendingTransactionOrMessages((pendingTransactionsOrMessages) => [...pendingTransactionsOrMessages, pendingTransactionOrMessage])
 }
 
 // Removes only the instance read by the caller, so an awaited rejection or terminal-reply write cannot delete a replacement under the same page request id.
 export async function removePendingTransactionOrMessage(instance: PendingRequestInstance) {
-	await updatePendingTransactionOrMessages(async (pending) => pending.filter((request) => !isSamePendingRequestInstance(request, instance)))
+	await updatePendingTransactionOrMessages((pending) => pending.filter((request) => !isSamePendingRequestInstance(request, instance)))
 }
 
-export const getChainChangeConfirmationPromise = async() => (await browserStorageLocalGet('chainChangeConfirmationPromise'))?.chainChangeConfirmationPromise ?? undefined
-export async function setChainChangeConfirmationPromise(chainChangeConfirmationPromise: PendingChainChangeConfirmationPromise | undefined) {
-	if (chainChangeConfirmationPromise === undefined) return await browserStorageLocalRemove('chainChangeConfirmationPromise')
-	return await browserStorageLocalSet({ chainChangeConfirmationPromise })
+const chainChangeConfirmationRepository = createStoredValueRepository<PendingChainChangeConfirmationPromise | undefined>({
+	read: async () => (await browserStorageLocalGet('chainChangeConfirmationPromise'))?.chainChangeConfirmationPromise ?? undefined,
+	write: async (chainChangeConfirmationPromise) => {
+		if (chainChangeConfirmationPromise === undefined) return await browserStorageLocalRemove('chainChangeConfirmationPromise')
+		await browserStorageLocalSet({ chainChangeConfirmationPromise })
+	},
+	getDefault: () => undefined,
+})
+export const getChainChangeConfirmationPromise = chainChangeConfirmationRepository.get
+export const setChainChangeConfirmationPromise = chainChangeConfirmationRepository.set
+export async function clearChainChangeConfirmationPromiseIfOwnedBy(uniqueRequestIdentifier: UniqueRequestIdentifier) {
+	await chainChangeConfirmationRepository.update((stored) => stored !== undefined && doesUniqueRequestIdentifiersMatch(stored.request.uniqueRequestIdentifier, uniqueRequestIdentifier) ? undefined : stored)
 }
 
 const fetchSimulationStackRequestRepository = createStoredValueRepository<PendingFetchSimulationStackRequestPromise | undefined>({
@@ -119,6 +152,7 @@ export async function clearFetchSimulationStackRequestPromiseIfOwnedBy(uniqueReq
 	await fetchSimulationStackRequestRepository.update((storedRequest) => storedRequest !== undefined && doesUniqueRequestIdentifiersMatch(storedRequest.uniqueRequestIdentifier, uniqueRequestIdentifier) ? undefined : storedRequest)
 }
 
+const watchAssetLock = new Semaphore(1)
 const pendingWatchAssetRequestsRepository = createStoredValueRepository<readonly StoredWatchAssetRequest[]>({
 	read: async () => (await browserStorageLocalGet('pendingWatchAssetRequests')).pendingWatchAssetRequests,
 	write: async (pendingWatchAssetRequests) => { await browserStorageLocalSet({ pendingWatchAssetRequests }) },
@@ -126,7 +160,17 @@ const pendingWatchAssetRequestsRepository = createStoredValueRepository<readonly
 })
 export const getPendingWatchAssetRequests = pendingWatchAssetRequestsRepository.get
 export async function updatePendingWatchAssetRequests(update: (requests: readonly StoredWatchAssetRequest[]) => readonly StoredWatchAssetRequest[]) {
-	return (await pendingWatchAssetRequestsRepository.update(update)).current
+	return await watchAssetLock.execute(async () => (await pendingWatchAssetRequestsRepository.update(update)).current)
+}
+
+export async function commitWatchedAsset(id: UniqueRequestIdentifier, add: (entries: AddressBookEntries) => AddressBookEntries, refresh: (requests: readonly StoredWatchAssetRequest[], entries: AddressBookEntries) => readonly StoredWatchAssetRequest[]) {
+	return await watchAssetLock.execute(async () => await runSettingsStorageTransaction(async () => {
+		const requests = await getPendingWatchAssetRequests()
+		const remaining = requests.filter((request) => !doesUniqueRequestIdentifiersMatch(request.request.uniqueRequestIdentifier, id))
+		if (remaining.length === requests.length) return { writes: [], result: false }
+		const entries = add(await getUserAddressBookEntries())
+		return { writes: [addressBookEditStorageWrite(entries), { pendingWatchAssetRequests: refresh(remaining, entries) }], result: true }
+	}))
 }
 
 const popupRefreshGenerationRepository = createStoredValueRepository({
@@ -137,13 +181,14 @@ const popupRefreshGenerationRepository = createStoredValueRepository({
 export const getPopupRefreshGeneration = popupRefreshGenerationRepository.get
 export const setPopupRefreshGeneration = popupRefreshGenerationRepository.set
 
-// Large-state getters share getLargeStateValue's failure contract: defaults apply only to successful absent/invalid reads. Rejections abort updates and reach the owning request/task boundary (e.g. catchAllErrorsAndCall in background-startup.ts), which reports the error; recovery is a later retry, never an empty-state write.
+// Large-state getters share getLargeStateValue's failure contract: defaults apply only to absent values. Invalid stored data is preserved and rejects the read, except for the rebuildable popup visualisation. Rejections abort updates and reach the owning request/task boundary (e.g. catchAllErrorsAndCall in background-startup.ts), which reports the error; recovery is a later retry, never an empty-state write.
 const simulationResultsSemaphore = new Semaphore(1)
 // Advanced by every committed write in updateStoredPopupVisualisation, the only writer of the popup visualisation, even when the written state equals the old one. Kept in memory because readers compare it within one background lifetime, and a restart discards both the counter and every in-flight reader.
 let popupVisualisationRevision = 0
 
 export async function getStoredPopupVisualisationState(): Promise<StoredCompleteVisualizedSimulation> {
-	const stored = await getLargeStateValue('popupVisualisation', StoredCompleteVisualizedSimulationCodec)
+	// The visualisation is derived from the transaction stack, so an unsupported format is replaced by the next refresh instead of blocking every update.
+	const stored = await getLargeStateValue('popupVisualisation', StoredCompleteVisualizedSimulationCodec, 'treatAsMissing')
 	return { ...(stored ?? createPassthroughCompleteVisualizedSimulation()), recordedVisualisationLookups: stored?.recordedVisualisationLookups }
 }
 
@@ -236,15 +281,20 @@ const rpcConnectionStatusRepository = createStoredValueRepository<RpcConnectionS
 export const setRpcConnectionStatus = rpcConnectionStatusRepository.set
 export const getRpcConnectionStatus = rpcConnectionStatusRepository.get
 
-const ethereumSubscriptionsRepository = createStoredValueRepository<EthereumSubscriptionsAndFilters>({
-	read: async () => (await browserStorageLocalGet('ethereumSubscriptionsAndFilters')).ethereumSubscriptionsAndFilters,
-	write: async (ethereumSubscriptionsAndFilters) => { await browserStorageLocalSet({ ethereumSubscriptionsAndFilters }) },
-	getDefault: () => [],
-})
-export const getEthereumSubscriptionsAndFilters = ethereumSubscriptionsRepository.get
-export async function updateEthereumSubscriptionsAndFilters(updateFunc: (prevState: EthereumSubscriptionsAndFilters) => EthereumSubscriptionsAndFilters) {
-	const { previous, current } = await ethereumSubscriptionsRepository.update(updateFunc)
-	return { oldSubscriptions: previous, newSubscriptions: current }
+const subscriptionsLock = new Semaphore(1)
+export const getEthereumSubscriptionsAndFilters = async () => (await browserStorageLocalGet('ethereumSubscriptionsAndFilters')).ethereumSubscriptionsAndFilters ?? []
+
+export async function updateEthereumSubscriptionsAndFilters(update: (previous: EthereumSubscriptionsAndFilters) => EthereumSubscriptionsAndFilters) {
+	await subscriptionsLock.execute(async () => await browserStorageLocalSet({ ethereumSubscriptionsAndFilters: update(await getEthereumSubscriptionsAndFilters()) }))
+}
+
+// Saves the change and the reply that reports it in one storage write, and returns the saved reply.
+export async function updateEthereumSubscriptionsAndFiltersWithReply<Reply extends InterceptedRequestForward>(update: (previous: EthereumSubscriptionsAndFilters) => { readonly subscriptions: EthereumSubscriptionsAndFilters, readonly reply: Reply }) {
+	return await subscriptionsLock.execute(async () => {
+		const { subscriptions, reply } = update(await getEthereumSubscriptionsAndFilters())
+		await saveTerminalReplyWithState(reply, { ethereumSubscriptionsAndFilters: subscriptions })
+		return reply
+	})
 }
 
 export const setInterceptorStartSleepingTimestamp = async(interceptorStartSleepingTimestamp: number) => await browserStorageLocalSet({ interceptorStartSleepingTimestamp })
@@ -285,16 +335,22 @@ export async function getUserAddressBookEntries(): Promise<AddressBookEntries> {
 export const getUserAddressBookEntriesForChainId = async (chainId: ChainIdWithUniversal) => (await getUserAddressBookEntries()).filter((entry) => entry.chainId === chainId || (entry.chainId === undefined && chainId === 1n) || entry.chainId === 'AllChains')
 export const getUserAddressBookEntriesForChainIdMorePreciseFirst = async (chainId: ChainIdWithUniversal) => getAddressBookEntriesForChainIdMorePreciseFirst(await getUserAddressBookEntries(), chainId)
 
-export const userAddressBookEntriesStorageWrite = (userAddressBookEntriesV3: AddressBookEntries): StorageWrite => ({ userAddressBookEntriesV3 })
+// A write that changes which entries are stored is one of the following two, so its caller has to say whether stored results need relabelling. Repairs that only bring stored entries into a readable form are not changes in this sense.
+export const addressBookEditStorageWrite = (userAddressBookEntriesV3: AddressBookEntries): StorageWrite => ({ userAddressBookEntriesV3, ...newAddressBookRevisionStorageWrite() })
+
+// Keeps the revision, because no publication follows a cached on-chain lookup: the simulation that looked the address up already carries the name in its own result. A new revision would make the next startup resume a publication that was never interrupted.
+const addressBookLookupCacheStorageWrite = (userAddressBookEntriesV3: AddressBookEntries): StorageWrite => ({ userAddressBookEntriesV3 })
 
 export async function updateUserAddressBookEntries(updateFunc: (prevState: AddressBookEntries) => AddressBookEntries) {
-	await runSettingsStorageTransaction(async () => ({ writes: [userAddressBookEntriesStorageWrite(updateFunc(await getUserAddressBookEntries()))], result: undefined }))
+	await runSettingsStorageTransaction(async () => ({ writes: [addressBookEditStorageWrite(updateFunc(await getUserAddressBookEntries()))], result: undefined }))
 }
 
-export async function updateUserAddressBookEntriesV2Old(updateFunc: (prevState: AddressBookEntries) => AddressBookEntries) {
+// Empty the migration source in the destination commit so a crash before removing the old key cannot replay old labels over subsequent edits.
+export async function commitAddressBookMigration(source: 'v1' | 'v2', updateFunc: (prevState: AddressBookEntries) => AddressBookEntries) {
 	await runSettingsStorageTransaction(async () => {
+		if (source === 'v2') return { writes: [{ ...addressBookEditStorageWrite(updateFunc(await getUserAddressBookEntries())), userAddressBookEntriesV2: [] }], result: undefined }
 		const entries = (await browserStorageLocalGet('userAddressBookEntriesV2')).userAddressBookEntriesV2 ?? DEFAULT_ACTIVE_ADDRESSES
-		return { writes: [{ userAddressBookEntriesV2: updateFunc(entries) }], result: undefined }
+		return { writes: [{ userAddressBookEntries: [], userAddressBookEntriesV2: updateFunc(entries) }], result: undefined }
 	})
 }
 
@@ -302,7 +358,7 @@ export async function addUserAddressBookEntryIfItDoesNotExist(newEntry: AddressB
 	await runSettingsStorageTransaction(async () => {
 		const entries = await getUserAddressBookEntries()
 		const existingEntry = entries.find((entry) => entry.address === newEntry.address && doAddressBookChainIdsMatch(entry.chainId, newEntry.chainId))
-		return { writes: existingEntry === undefined ? [userAddressBookEntriesStorageWrite(entries.concat(newEntry))] : [], result: undefined }
+		return { writes: existingEntry === undefined ? [addressBookLookupCacheStorageWrite(entries.concat(newEntry))] : [], result: undefined }
 	})
 }
 
@@ -320,33 +376,6 @@ export async function getLatestUnexpectedError(): Promise<UnexpectedErrorOccured
 	console.warn(rawError)
 	await browserStorageLocalRemove('latestUnexpectedError')
 	return undefined
-}
-
-const MAX_INTERCEPTOR_ERROR_DIAGNOSTICS = 50
-const interceptorErrorDiagnosticsSemaphore = new Semaphore(1)
-
-export async function getInterceptorErrorDiagnostics(): Promise<readonly InterceptorErrorDiagnostic[]> {
-	try {
-		return (await browserStorageLocalGet('interceptorErrorDiagnostics'))?.interceptorErrorDiagnostics ?? []
-	} catch (error) {
-		console.warn('interceptorErrorDiagnostics were corrupt:')
-		console.warn(error)
-		await browserStorageLocalRemove('interceptorErrorDiagnostics')
-		return []
-	}
-}
-
-export async function appendInterceptorErrorDiagnostic(diagnostic: InterceptorErrorDiagnostic) {
-	await interceptorErrorDiagnosticsSemaphore.execute(async () => {
-		const diagnostics = await getInterceptorErrorDiagnostics()
-		await browserStorageLocalSet({
-			interceptorErrorDiagnostics: [...diagnostics, diagnostic].slice(-MAX_INTERCEPTOR_ERROR_DIAGNOSTICS),
-		})
-	})
-}
-
-export async function clearInterceptorErrorDiagnostics() {
-	await browserStorageLocalRemove('interceptorErrorDiagnostics')
 }
 
 export const getEnsNodeHashes = async () => (await browserStorageLocalGet('ensNameHashes'))?.ensNameHashes ?? []
@@ -374,17 +403,37 @@ export async function addEnsLabelHash(label: string) {
 	})
 }
 
+// See pendingTransactionsSemaphore for the lock order.
 const transactionStateSemaphore = new Semaphore(1)
+
+type StackConfirmation = { readonly instance: PendingRequestInstance, readonly result: string }
+type StackWrites = readonly ReturnType<typeof prepareLargeStateWrite>[]
+type CommitStackWrites = (writes: StackWrites) => Promise<void>
+
+// Holds the pending lock, so the request cannot be closed as denied between the check and the commit.
+const commitWithConfirmationReceipt = ({ instance, result }: StackConfirmation): CommitStackWrites => async (writes) => {
+	await pendingTransactionsSemaphore.execute(async () => {
+		const pending = await readPendingTransactionsAndMessagesWithRecovery()
+		if (!pending.some((request) => isSamePendingRequestInstance(request, instance))) throw new Error('Confirmation closed before stack commit.')
+		const receiptWrite = await prepareConfirmationReceiptWrite(instance, result, pending)
+		// The operation is already on the stack when its receipt exists.
+		if (receiptWrite === undefined) return
+		await setLargeStateValues([...writes, receiptWrite])
+	})
+}
 export const getInterceptorTransactionStack = async () => await getLargeStateValue('interceptorTransactionStack', InterceptorTransactionStack) ?? { operations: [] }
-export async function updateInterceptorTransactionStack(updateFunc: (prevStack: InterceptorTransactionStack) => InterceptorTransactionStack): Promise<InterceptorTransactionStack> {
+async function changeInterceptorTransactionStack(updateFunc: (prevStack: InterceptorTransactionStack) => InterceptorTransactionStack, commit: CommitStackWrites) {
 	return await transactionStateSemaphore.execute(async () => {
 		const prevStack = await getInterceptorTransactionStack()
 		const interceptorTransactionStack = updateFunc(prevStack)
 		assertUniqueInterceptorTransactionIds(interceptorTransactionStack)
-		await setLargeStateValue('interceptorTransactionStack', InterceptorTransactionStack, interceptorTransactionStack)
+		await commit([prepareLargeStateWrite('interceptorTransactionStack', InterceptorTransactionStack, interceptorTransactionStack)])
 		return interceptorTransactionStack
 	})
 }
+export const updateInterceptorTransactionStack = async (updateFunc: (prevStack: InterceptorTransactionStack) => InterceptorTransactionStack) => await changeInterceptorTransactionStack(updateFunc, setLargeStateValues)
+// Saves the stack together with a receipt of the confirmed request's result. Throws without saving anything when the request is no longer pending.
+export const confirmRequestIntoInterceptorTransactionStack = async (confirmation: StackConfirmation, updateFunc: (prevStack: InterceptorTransactionStack) => InterceptorTransactionStack) => await changeInterceptorTransactionStack(updateFunc, commitWithConfirmationReceipt(confirmation))
 
 export const getGnosisSafeTransactionStacks = async () => await getLargeStateValue('safeTransactionStacks', GnosisSafeTransactionStacks) ?? []
 
@@ -407,14 +456,16 @@ async function readTransactionState(): Promise<TransactionState> {
 // Capture related stores under the same lock as proposal creation, import and removal.
 export const getTransactionStateSnapshot = async () => await transactionStateSemaphore.execute(readTransactionState)
 
-export async function updateTransactionStateWithResult<Result>(updateFunc: (previousState: TransactionState) => { readonly commit: false, readonly result: Result } | { readonly commit: true, readonly state: TransactionState, readonly result: Result }): Promise<Result> {
+type TransactionStateUpdate<Result> = { readonly commit: false, readonly result: Result } | { readonly commit: true, readonly state: TransactionState, readonly result: Result }
+
+async function changeTransactionState<Result>(updateFunc: (previousState: TransactionState) => TransactionStateUpdate<Result>, commit: CommitStackWrites): Promise<Result> {
 	return await transactionStateSemaphore.execute(async () => {
 		const previousState = await readTransactionState()
 		const update = updateFunc(previousState)
 		if (!update.commit) return update.result
 		const updatedState = update.state
 		assertUniqueInterceptorTransactionIds(updatedState.interceptorTransactionStack)
-		await setLargeStateValues([
+		await commit([
 			prepareLargeStateWrite('interceptorTransactionStack', InterceptorTransactionStack, updatedState.interceptorTransactionStack),
 			prepareLargeStateWrite('safeTransactionStacks', GnosisSafeTransactionStacks, updatedState.safeTransactionStacks),
 		])
@@ -422,9 +473,12 @@ export async function updateTransactionStateWithResult<Result>(updateFunc: (prev
 	})
 }
 
-export async function updateTransactionState(updateFunc: (previousState: TransactionState) => TransactionState): Promise<TransactionState> {
-	return await updateTransactionStateWithResult((previous) => {
-		const state = updateFunc(previous)
-		return { commit: true, state, result: state }
-	})
+const alwaysCommit = (updateFunc: (previousState: TransactionState) => TransactionState) => (previousState: TransactionState) => {
+	const state = updateFunc(previousState)
+	return { commit: true as const, state, result: state }
 }
+
+export const updateTransactionStateWithResult = async <Result>(updateFunc: (previousState: TransactionState) => TransactionStateUpdate<Result>) => await changeTransactionState(updateFunc, setLargeStateValues)
+export const updateTransactionState = async (updateFunc: (previousState: TransactionState) => TransactionState) => await changeTransactionState(alwaysCommit(updateFunc), setLargeStateValues)
+// The same guarantees as confirmRequestIntoInterceptorTransactionStack.
+export const confirmRequestIntoTransactionState = async (confirmation: StackConfirmation, updateFunc: (previousState: TransactionState) => TransactionState) => await changeTransactionState(alwaysCommit(updateFunc), commitWithConfirmationReceipt(confirmation))

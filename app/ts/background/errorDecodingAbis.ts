@@ -1,5 +1,6 @@
 import { needsAbiToDecodeError } from '../utils/errorDecoding.js'
-import { isFailedToFetchError, reportLocalRecoveryBestEffort } from '../utils/errors.js'
+import { isFailedToFetchError } from '../utils/errors.js'
+import { reportLocalRecoveryBestEffort } from '../utils/errorReports.js'
 
 type AddressMetadataWithOptionalAbi = {
 	abi?: string

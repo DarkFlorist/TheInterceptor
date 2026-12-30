@@ -1,3 +1,4 @@
+import { settleWithin, waitFor } from '../harness/async.js'
 import { waitForBackgroundTasks } from './backgroundTasksTestHarness.js'
 import * as assert from 'assert'
 import { setSystemTime, test } from 'bun:test'
@@ -403,7 +404,7 @@ for (const { branch, reply, fromReplacedConnection } of signerReplyCases) {
 		await closeConfirmationPopup(connections)
 		await sendTransactionFromPage(connections, ONE_ETHER)
 		// The newer request is blocked by an error the user has to clear, so each branch shows whether it touched it, including a user-rejected reply that would reset it to waiting for the user.
-		await modules.updateStoredPendingRequest(pageRequestIdentifier, async (pending) => ({ ...pending, approvalStatus: { status: 'SignerError' as const, code: -32010, message: 'Select a current Gnosis Safe owner in the signer wallet.' } }))
+		await modules.updateStoredPendingRequest(pageRequestIdentifier, (pending) => ({ ...pending, approvalStatus: { status: 'SignerError' as const, code: -32010, message: 'Select a current Gnosis Safe owner in the signer wallet.' } }))
 		const newer = await getOnlyPendingRequest()
 		const messagesPostedBeforeReply = messagesPostedToPage.length
 
@@ -489,26 +490,75 @@ test('a metadata refresh does not store its visualisation over a re-simulation o
 	}
 })
 
-test.each(['reject', 'noResponse'] as const)('a %s awaiting its terminal-reply write cannot remove a replacement request instance', async (action) => {
+test.each(['reject', 'noResponse'] as const)('a %s saving its atomic terminal reply cannot remove a replacement request instance', async (action) => {
 	const connections = await startPageConnection()
 	await sendPersonalSignFromPage(connections, FIRST_MESSAGE)
 	const original = await getOnlyPendingRequest()
 	const replacement = { ...original, instanceId: crypto.randomUUID() }
-	let replacedDuringReplyWrite = false
-	browserMock.setStorageSetHandler(async (items, writeStoredItems) => {
-		if (!replacedDuringReplyWrite && 'pendingTerminalReplies' in items) {
-			replacedDuringReplyWrite = true
-			await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [replacement] })
-		}
-		writeStoredItems()
+	let storeReplacement: Promise<void> | undefined
+	browserMock.setStorageGetHandler(async (keys, readStoredItems) => {
+		// Every writer of the pending requests takes their lock, so the replacement is stored after the original has been removed.
+		if (storeReplacement === undefined && Array.isArray(keys) && keys.includes('pendingTerminalReplies')) storeReplacement = modules.appendPendingTransactionOrMessage(replacement)
+		return readStoredItems()
 	})
 	try {
 		await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, connections, { method: 'popup_confirmDialog', data: { action, uniqueRequestIdentifier: pageRequestIdentifier } })
-		assert.equal(replacedDuringReplyWrite, true)
+		assert.ok(storeReplacement, 'Expected the reply to be saved')
+		await storeReplacement
 		assert.equal((await getOnlyPendingRequest()).instanceId, replacement.instanceId)
 	} finally {
-		browserMock.setStorageSetHandler(undefined)
+		browserMock.setStorageGetHandler(undefined)
 	}
+})
+
+test('a confirmation waiting for the pending requests does not hold up the reply of another request', async () => {
+	const connections = await startPageConnection()
+	await sendPersonalSignFromPage(connections, FIRST_MESSAGE)
+	const original = await getOnlyPendingRequest()
+	const readStarted = Promise.withResolvers<void>()
+	const continueRead = Promise.withResolvers<void>()
+	browserMock.setStorageGetHandler(async (keys, readStoredItems) => {
+		if (Array.isArray(keys) && keys.includes('pendingTransactionsAndMessages')) {
+			readStarted.resolve()
+			await continueRead.promise
+		}
+		return readStoredItems()
+	})
+	const rejection = { type: 'result' as const, method: 'personal_sign' as const, error: { code: 4001, message: 'Rejected' } }
+	const confirmation = modules.queueConfirmationReply(original, { ...rejection, uniqueRequestIdentifier: pageRequestIdentifier })
+	try {
+		await readStarted.promise
+		const otherIdentifier = { ...pageRequestIdentifier, requestId: pageRequestIdentifier.requestId + 1 }
+		await settleWithin(modules.queueTerminalReply({ ...rejection, uniqueRequestIdentifier: otherIdentifier }), 1000, 'The other reply was held up')
+	} finally {
+		continueRead.resolve()
+		await confirmation
+		browserMock.setStorageGetHandler(undefined)
+	}
+	assert.equal((await modules.getPendingTerminalReplies()).length, 2)
+	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
+})
+
+test.each(['confirming', 'closing'] as const)('a request confirmed and closed at the same moment gets one outcome when %s starts first', async (first) => {
+	const connections = await startPageConnection()
+	await modules.updateInterceptorTransactionStack(() => ({ operations: [] }))
+	await sendPersonalSignFromPage(connections, FIRST_MESSAGE, true)
+	const pending = await getOnlyPendingRequest()
+	const operation = { type: 'TimeManipulation' as const, blockTimeManipulation: { type: 'AddToTimestamp' as const, deltaToAdd: 1n, deltaUnit: 'Seconds' as const } }
+	const confirm = async () => await modules.confirmRequestIntoInterceptorTransactionStack({ instance: pending, result: '0xsigned' }, ({ operations }) => ({ operations: [...operations, operation] }))
+	const close = async () => await modules.queueConfirmationReply(pending, { type: 'result', method: 'personal_sign', error: { code: 4001, message: 'Rejected' }, uniqueRequestIdentifier: pageRequestIdentifier })
+	const actions = first === 'confirming' ? { confirming: confirm(), closing: close() } : { closing: close(), confirming: confirm() }
+	const [confirmed, closed] = await settleWithin(Promise.allSettled([actions.confirming, actions.closing]), 1000, 'Confirming and closing waited for each other')
+
+	if (closed.status === 'rejected') throw closed.reason
+	const { operations } = await modules.getInterceptorTransactionStack()
+	const wasConfirmed = confirmed.status === 'fulfilled'
+	assert.equal(operations.length, wasConfirmed ? 1 : 0)
+	assert.equal(closed.value !== undefined && 'result' in closed.value, wasConfirmed)
+	assert.deepEqual(await modules.getPendingTransactionsAndMessages(), [])
+	// Without a confirmation, a stack change does not depend on any pending request.
+	await modules.updateInterceptorTransactionStack(() => ({ operations: [] }))
+	assert.equal((await modules.getInterceptorTransactionStack()).operations.length, 0)
 })
 
 test('an orphan-window lookup cannot reject a replacement that arrived during the lookup', async () => {
@@ -558,4 +608,65 @@ test('a scheduled popup-close retry cannot reject a replacement under the same p
 	} finally {
 		browserMock.setStorageGetHandler(undefined)
 	}
+})
+
+test('a scheduled popup-close retry delivers the saved reply when a replacement is pending under the same page request id', async () => {
+	const messagesPostedToPage: unknown[] = []
+	const connections = await startPageConnection(messagesPostedToPage)
+	await sendPersonalSignFromPage(connections, FIRST_MESSAGE)
+	const original = await getOnlyPendingRequest()
+	let replyIsSaved = false
+	browserMock.setStorageSetHandler(async (items, writeStoredItems) => {
+		writeStoredItems()
+		if ('pendingTerminalReplies' in items) replyIsSaved = true
+	})
+	browserMock.setStorageGetHandler(async (keys, readStoredItems) => {
+		if (replyIsSaved && Array.isArray(keys) && keys.includes('pendingTerminalReplies')) throw new Error('Terminal reply storage temporarily unavailable')
+		return readStoredItems()
+	})
+	try {
+		await modules.onCloseWindowOrTab(original.popupOrTabId, simulator.ethereum, simulator.tokenPriceService, connections)
+	} finally {
+		browserMock.setStorageSetHandler(undefined)
+		browserMock.setStorageGetHandler(undefined)
+	}
+	assert.equal((await modules.getPendingTerminalReplies()).length, 1)
+	const replacement = { ...original, instanceId: crypto.randomUUID() }
+	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [replacement] })
+	await waitFor(async () => (await modules.getPendingTerminalReplies()).length === 0)
+	const rejections = messagesPostedToPage.filter((message) => isRecord(message) && message.requestId === pageRequestIdentifier.requestId && isRecord(message.error))
+	assert.equal(rejections.length, 1)
+	assert.equal((await getOnlyPendingRequest()).instanceId, replacement.instanceId)
+})
+
+test('a scheduled popup-close retry delivers a reply that another handler saved while the retry was looking the request up', async () => {
+	const messagesPostedToPage: unknown[] = []
+	const connections = await startPageConnection(messagesPostedToPage)
+	await sendPersonalSignFromPage(connections, FIRST_MESSAGE)
+	const original = await getOnlyPendingRequest()
+	const replacement = { ...original, instanceId: crypto.randomUUID() }
+	browserMock.setStorageSetHandler(async (items, writeStoredItems) => {
+		if ('pendingTerminalReplies' in items) throw new Error('Terminal reply storage temporarily unavailable')
+		writeStoredItems()
+	})
+	await modules.onCloseWindowOrTab(original.popupOrTabId, simulator.ethereum, simulator.tokenPriceService, connections)
+	browserMock.setStorageSetHandler(undefined)
+	let finishedByAnotherHandler = false
+	browserMock.setStorageGetHandler(async (keys, readStoredItems) => {
+		const storedItems = readStoredItems()
+		if (!finishedByAnotherHandler && Array.isArray(keys) && keys.includes('pendingTransactionsAndMessages')) {
+			finishedByAnotherHandler = true
+			await modules.queueTerminalReply({ type: 'result', method: 'personal_sign', error: { code: 4001, message: 'Rejected by another handler' }, uniqueRequestIdentifier: pageRequestIdentifier })
+			await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [replacement] })
+		}
+		return storedItems
+	})
+	try {
+		await waitFor(async () => finishedByAnotherHandler && (await modules.getPendingTerminalReplies()).length === 0)
+	} finally {
+		browserMock.setStorageGetHandler(undefined)
+	}
+	const rejections = messagesPostedToPage.flatMap((message) => isRecord(message) && isRecord(message.error) ? [message.error.message] : [])
+	assert.deepEqual(rejections, ['Rejected by another handler'])
+	assert.equal((await getOnlyPendingRequest()).instanceId, replacement.instanceId)
 })
