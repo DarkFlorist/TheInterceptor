@@ -336,6 +336,89 @@ describe('inpage account exposure and request-scoped provider events', () => {
 		})
 	})
 
+	test('drops stale request-scoped provider events after eth_requestAccounts settles', async () => {
+		const signerAccount = '0x1111111111111111111111111111111111111111'
+		const staleAccount = '0x2222222222222222222222222222222222222222'
+		let accountRequest: InpageRequest | undefined
+		let sendForAccountRequest: ((data: unknown) => void) | undefined
+		const { fakeWindow, signerRequests } = createFakeWindow({
+			handleRequest: (request, sendBackgroundMessageForRequest) => {
+				if (request.method !== 'eth_requestAccounts') return false
+				accountRequest = request
+				sendForAccountRequest = sendBackgroundMessageForRequest
+				sendBackgroundMessageForRequest({
+					interceptorApproved: true,
+					requestId: request.requestId,
+					type: 'result',
+					method: 'eth_accounts',
+					result: [signerAccount],
+				})
+				return true
+			},
+		})
+
+		await withFakeInpageWindow(fakeWindow, 'stale-request-scoped-events', async () => {
+			const provider = getPageProvider(fakeWindow)
+			await waitFor(() => signerRequests.includes('eth_chainId'))
+			const events: string[] = []
+			provider.on('connect', () => {
+				events.push('connect')
+			})
+			provider.on('accountsChanged', () => {
+				events.push('accountsChanged')
+			})
+			provider.on('disconnect', () => {
+				events.push('disconnect')
+			})
+			provider.on('chainChanged', () => {
+				events.push('chainChanged')
+			})
+
+			assert.deepEqual(await provider.request({ method: 'eth_requestAccounts' }), [signerAccount])
+			const connectedAfterRequest = provider.isConnected()
+			const chainIdAfterRequest = provider.chainId
+			assert.equal(provider.selectedAddress, undefined)
+			assert.deepEqual(readProperty(fakeWindow.web3, 'accounts'), [])
+			if (accountRequest === undefined || sendForAccountRequest === undefined) throw new Error('eth_requestAccounts was not captured')
+			sendForAccountRequest({
+				interceptorApproved: true,
+				requestId: accountRequest.requestId,
+				type: 'result',
+				method: 'connect',
+				result: ['0x1'],
+			})
+			sendForAccountRequest({
+				interceptorApproved: true,
+				requestId: accountRequest.requestId,
+				type: 'result',
+				method: 'accountsChanged',
+				result: [staleAccount],
+			})
+			sendForAccountRequest({
+				interceptorApproved: true,
+				requestId: accountRequest.requestId,
+				type: 'result',
+				method: 'disconnect',
+				result: [],
+			})
+			sendForAccountRequest({
+				interceptorApproved: true,
+				requestId: accountRequest.requestId,
+				type: 'result',
+				method: 'chainChanged',
+				result: '0x2',
+			})
+			await waitOneEventLoopTurn()
+			await waitOneEventLoopTurn()
+
+			assert.deepEqual(events, [])
+			assert.equal(provider.isConnected(), connectedAfterRequest)
+			assert.equal(provider.chainId, chainIdAfterRequest)
+			assert.equal(provider.selectedAddress, undefined)
+			assert.deepEqual(readProperty(fakeWindow.web3, 'accounts'), [])
+		})
+	})
+
 	test('resolves eth_requestAccounts when request-scoped provider listeners throw', async () => {
 		const signerAccount = '0x1111111111111111111111111111111111111111'
 		const { fakeWindow, signerRequests, interceptorErrorPayloads } = createFakeWindow({
@@ -423,88 +506,5 @@ describe('inpage account exposure and request-scoped provider events', () => {
 		} finally {
 			timerErrors.restore()
 		}
-	})
-
-	test('drops stale request-scoped provider events after eth_requestAccounts settles', async () => {
-		const signerAccount = '0x1111111111111111111111111111111111111111'
-		const staleAccount = '0x2222222222222222222222222222222222222222'
-		let accountRequest: InpageRequest | undefined
-		let sendForAccountRequest: ((data: unknown) => void) | undefined
-		const { fakeWindow, signerRequests } = createFakeWindow({
-			handleRequest: (request, sendBackgroundMessageForRequest) => {
-				if (request.method !== 'eth_requestAccounts') return false
-				accountRequest = request
-				sendForAccountRequest = sendBackgroundMessageForRequest
-				sendBackgroundMessageForRequest({
-					interceptorApproved: true,
-					requestId: request.requestId,
-					type: 'result',
-					method: 'eth_accounts',
-					result: [signerAccount],
-				})
-				return true
-			},
-		})
-
-		await withFakeInpageWindow(fakeWindow, 'stale-request-scoped-events', async () => {
-			const provider = getPageProvider(fakeWindow)
-			await waitFor(() => signerRequests.includes('eth_chainId'))
-			const events: string[] = []
-			provider.on('connect', () => {
-				events.push('connect')
-			})
-			provider.on('accountsChanged', () => {
-				events.push('accountsChanged')
-			})
-			provider.on('disconnect', () => {
-				events.push('disconnect')
-			})
-			provider.on('chainChanged', () => {
-				events.push('chainChanged')
-			})
-
-			assert.deepEqual(await provider.request({ method: 'eth_requestAccounts' }), [signerAccount])
-			const connectedAfterRequest = provider.isConnected()
-			const chainIdAfterRequest = provider.chainId
-			assert.equal(provider.selectedAddress, undefined)
-			assert.deepEqual(readProperty(fakeWindow.web3, 'accounts'), [])
-			if (accountRequest === undefined || sendForAccountRequest === undefined) throw new Error('eth_requestAccounts was not captured')
-			sendForAccountRequest({
-				interceptorApproved: true,
-				requestId: accountRequest.requestId,
-				type: 'result',
-				method: 'connect',
-				result: ['0x1'],
-			})
-			sendForAccountRequest({
-				interceptorApproved: true,
-				requestId: accountRequest.requestId,
-				type: 'result',
-				method: 'accountsChanged',
-				result: [staleAccount],
-			})
-			sendForAccountRequest({
-				interceptorApproved: true,
-				requestId: accountRequest.requestId,
-				type: 'result',
-				method: 'disconnect',
-				result: [],
-			})
-			sendForAccountRequest({
-				interceptorApproved: true,
-				requestId: accountRequest.requestId,
-				type: 'result',
-				method: 'chainChanged',
-				result: '0x2',
-			})
-			await waitOneEventLoopTurn()
-			await waitOneEventLoopTurn()
-
-			assert.deepEqual(events, [])
-			assert.equal(provider.isConnected(), connectedAfterRequest)
-			assert.equal(provider.chainId, chainIdAfterRequest)
-			assert.equal(provider.selectedAddress, undefined)
-			assert.deepEqual(readProperty(fakeWindow.web3, 'accounts'), [])
-		})
 	})
 })

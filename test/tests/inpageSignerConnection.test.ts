@@ -2,7 +2,8 @@ import * as assert from 'node:assert'
 import { describe, test } from 'bun:test'
 import { waitFor } from '../harness/async.js'
 import { replaceProperty } from '../harness/globals.js'
-import { createFakeWindow, isChainSwitchReplyCandidate, isRpcErrorCandidate, waitOneEventLoopTurn, withFakeInpageWindow } from './inpageSignerBridgeHarness.js'
+import { installManualTimers } from '../harness/timers.js'
+import { createFakeWindow, getPageProvider, isChainSwitchReplyCandidate, isRpcErrorCandidate, waitOneEventLoopTurn, withFakeInpageWindow } from './inpageSignerBridgeHarness.js'
 
 describe('inpage signer connection, account discovery and chain switching', () => {
 	for (const blockedStage of ['wallet', 'background']) {
@@ -40,30 +41,31 @@ describe('inpage signer connection, account discovery and chain switching', () =
 	test('settles signer account discovery when no signer initializes', async () => {
 		const connectedToSignerParams: (readonly unknown[])[] = []
 		const { fakeWindow, backgroundEthAccountsReplies, sendBackgroundMessage } = createFakeWindow({
-			handleRequest: (request, sendBackgroundReply) => {
-				if (request.method !== 'connected_to_signer') return false
-				connectedToSignerParams.push(request.params ?? [])
-				sendBackgroundReply({
-					interceptorApproved: true,
-					requestId: request.requestId,
-					type: 'result',
-					method: 'connected_to_signer',
-					result: { metamaskCompatibilityMode: true },
-				})
-				return true
+			handleRequest: (request) => {
+				if (request.method === 'connected_to_signer') connectedToSignerParams.push(request.params ?? [])
+				return false
 			},
 		})
 		Reflect.deleteProperty(fakeWindow, 'ethereum')
 
-		await withFakeInpageWindow(fakeWindow, 'unavailable-signer-account-reply', async () => {
-			sendBackgroundMessage({
-				interceptorApproved: true,
-				type: 'result',
-				method: 'request_signer_to_eth_requestAccounts',
-				result: [],
+		// inpage.ts gives up on signer discovery after this delay; the test fires that timer itself instead of waiting for it.
+		const discoveryTimeout = installManualTimers({ onlyDelayMs: 3000 })
+		try {
+			await withFakeInpageWindow(fakeWindow, 'unavailable-signer-account-reply', async () => {
+				sendBackgroundMessage({
+					interceptorApproved: true,
+					type: 'result',
+					method: 'request_signer_to_eth_requestAccounts',
+					result: [],
+				})
+				await waitFor(() => discoveryTimeout.pendingCount() === 1)
+				assert.deepEqual(backgroundEthAccountsReplies, [])
+				discoveryTimeout.runPending()
+				await waitFor(() => backgroundEthAccountsReplies.length === 1)
 			})
-			await waitFor(() => backgroundEthAccountsReplies.length === 1, { timeoutMs: 3500 })
-		})
+		} finally {
+			discoveryTimeout.restore()
+		}
 
 		assert.deepEqual(backgroundEthAccountsReplies, [{
 			type: 'error',
@@ -75,20 +77,57 @@ describe('inpage signer connection, account discovery and chain switching', () =
 		assert.deepEqual(connectedToSignerParams, [[false, 'NoSigner', 1]])
 	})
 
+	for (const { method, params, result } of [
+		{ method: 'eth_requestAccounts', params: undefined, result: ['0x1111111111111111111111111111111111111111'] },
+		{ method: 'wallet_requestPermissions', params: [{ eth_accounts: {} }], result: [{ parentCapability: 'eth_accounts' }] },
+	]) {
+		test(`account connections wait for the latest startup signer handshake: ${ method }`, async () => {
+			const handshakes: (() => void)[] = []
+			let accountRequests = 0
+			const { fakeWindow, sendBackgroundMessage } = createFakeWindow({
+				handleRequest: (request, reply) => {
+					const replyWithResult = (value: unknown) => reply({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: request.method, result: value })
+					switch (request.method) {
+						case 'connected_to_signer':
+							handshakes.push(() => replyWithResult({ metamaskCompatibilityMode: false }))
+							return true
+						case 'eth_chainId':
+							replyWithResult('0x1')
+							return true
+						case method:
+							accountRequests++
+							replyWithResult(result)
+							return true
+						default: return false
+					}
+				},
+			})
+			await withFakeInpageWindow(fakeWindow, `startup-account-handshake-${ method }`, async () => {
+				await waitFor(() => handshakes.length === 1)
+				const provider = getPageProvider(fakeWindow)
+				const pending = provider.request({ method, ...(params === undefined ? {} : { params }) })
+				await waitOneEventLoopTurn()
+				assert.equal(accountRequests, 0, 'connection must not use an unconfirmed signer epoch')
+				assert.equal(await provider.request({ method: 'eth_chainId' }), '0x1', 'independent RPC reads remain available during signer initialization')
+				// The content script asks for a fresh status while the initial report is in flight.
+				sendBackgroundMessage({ interceptorApproved: true, type: 'result', method: 'request_signer_connection_status', result: [] })
+				await waitFor(() => handshakes.length === 2)
+				handshakes[0]?.()
+				await waitOneEventLoopTurn()
+				assert.equal(accountRequests, 0, 'the superseded report must not release account requests')
+				handshakes[1]?.()
+				assert.deepEqual(await pending, result)
+				assert.equal(accountRequests, 1, 'dispatch once after initialization, without retrying wallet prompts')
+			})
+		})
+	}
+
 	test('reports a fresh signer epoch when the background requests reconnect status', async () => {
 		const connectedToSignerParams: (readonly unknown[])[] = []
 		const { fakeWindow, sendBackgroundMessage } = createFakeWindow({
-			handleRequest: (request, sendBackgroundReply) => {
-				if (request.method !== 'connected_to_signer') return false
-				connectedToSignerParams.push(request.params ?? [])
-				sendBackgroundReply({
-					interceptorApproved: true,
-					requestId: request.requestId,
-					type: 'result',
-					method: 'connected_to_signer',
-					result: { metamaskCompatibilityMode: true },
-				})
-				return true
+			handleRequest: (request) => {
+				if (request.method === 'connected_to_signer') connectedToSignerParams.push(request.params ?? [])
+				return false
 			},
 		})
 
@@ -115,18 +154,11 @@ describe('inpage signer connection, account discovery and chain switching', () =
 	test('reports reconnect status without waiting for a lost previous status reply', async () => {
 		const connectedToSignerParams: (readonly unknown[])[] = []
 		const { backgroundEthAccountsReplies, fakeWindow, sendBackgroundMessage, signerRequests } = createFakeWindow({
-			handleRequest: (request, sendBackgroundReply) => {
+			handleRequest: (request) => {
 				if (request.method !== 'connected_to_signer') return false
 				connectedToSignerParams.push(request.params ?? [])
-				if (connectedToSignerParams.length === 1) return true
-				sendBackgroundReply({
-					interceptorApproved: true,
-					requestId: request.requestId,
-					type: 'result',
-					method: 'connected_to_signer',
-					result: { metamaskCompatibilityMode: true },
-				})
-				return true
+				// Swallows the first report as if its reply was lost; the harness answers the later ones.
+				return connectedToSignerParams.length === 1
 			},
 		})
 

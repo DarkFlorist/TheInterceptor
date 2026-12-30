@@ -1,10 +1,11 @@
+import { getExtensionPagePath, type HTMLFile } from '../app/ts/utils/extensionPages.js'
 import * as path from 'node:path'
 import * as url from 'node:url'
 
 type PolyfillPosition = 'before-root' | 'after-root'
 
 export type PageDefinition = {
-	name: string
+	name: HTMLFile
 	entryName?: string
 	title: string
 	htmlStyle: string
@@ -117,11 +118,11 @@ export function renderExtensionPage(definition: PageDefinition, manifestVersion:
 
 export const generatedPages = pageDefinitions.flatMap((definition) => [
 	{
-		path: path.join(projectRoot, 'app', 'html', `${ definition.name }.html`),
+		path: path.join(projectRoot, 'app', getExtensionPagePath(definition.name, 2)),
 		contents: renderExtensionPage(definition, 2),
 	},
 	{
-		path: path.join(projectRoot, 'app', 'html3', `${ definition.name }V3.html`),
+		path: path.join(projectRoot, 'app', getExtensionPagePath(definition.name, 3)),
 		contents: renderExtensionPage(definition, 3),
 	},
 ])

@@ -1,15 +1,14 @@
-import { afterAll, describe, test } from 'bun:test'
+import { describe, test } from 'bun:test'
 import * as assert from 'node:assert'
 import { EthereumClientService } from '../../app/ts/simulation/services/EthereumClientService.js'
 import type { EthereumJsonRpcRequest } from '../../app/ts/types/JsonRpc-types.js'
 import type { RpcEntry } from '../../app/ts/types/rpc.js'
 import { toResolvedSimulationInput } from '../../app/ts/types/visualizer-types.js'
 import { bytes32String } from '../../app/ts/utils/bigint.js'
-import { installBrowserMock } from '../harness/browserMock.js'
+import { installBrowserMockForModuleLoad } from '../harness/perTest.js'
 
-// simulationModeHandlers.ts still imports background.ts, whose module setup needs the extension globals, so install them before loading it. The imported background graph captures these globals, so keep one file-lifetime install and restore it after this isolated suite.
-const moduleBrowserMock = installBrowserMock({ extensionId: 'test-extension' })
-afterAll(moduleBrowserMock.restore)
+// simulationModeHandlers.ts still imports background.ts, whose module setup needs the extension globals, so install them before loading it.
+installBrowserMockForModuleLoad({ extensionId: 'test-extension' })
 
 const { getStorageAt } = await import('../../app/ts/background/simulationModeHandlers.js')
 

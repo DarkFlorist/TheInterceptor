@@ -14,7 +14,7 @@ describe('background eth_requestAccounts address consent', () => {
 			setUseSignersAddressAsActiveAddress,
 			updateWebsiteAccess,
 			getPendingAccessRequests,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			resolveInterceptorAccess,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
@@ -59,7 +59,7 @@ describe('background eth_requestAccounts address consent', () => {
 		if (pendingRequest === undefined) throw new Error('Missing address access request')
 		assert.equal(pendingRequest.requestAccessToAddress?.address, account)
 		assert.deepEqual(pendingRequest.signerAccounts, [account])
-		assert.deepEqual((await getSettings()).websiteAccess[0]?.addressAccess, undefined)
+		assert.deepEqual((await requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, undefined)
 
 		await resolveInterceptorAccess(simulationServicesOwner, websiteTabConnections, {
 			userReply: 'Approved',
@@ -71,7 +71,7 @@ describe('background eth_requestAccounts address consent', () => {
 		assert.deepEqual(messages.filter((message) => message.method === 'accountsChanged').map((message) => message.result), [[accountString]])
 		assert.deepEqual(messages.filter((message) => message.method === 'eth_accounts' && message.requestId === 10).map((message) => message.result), [[accountString]])
 		assert.equal((await getPendingAccessRequests()).length, 0)
-		assert.deepEqual((await getSettings()).websiteAccess[0]?.addressAccess, [{ address: account, access: true }])
+		assert.deepEqual((await requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, [{ address: account, access: true }])
 	})
 
 	test('does not override an explicitly denied address for site-approved eth_requestAccounts', async () => {
@@ -124,7 +124,7 @@ describe('background eth_requestAccounts address consent', () => {
 			updateWebsiteAccess,
 			updateTabState,
 			getPendingAccessRequests,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			resolveInterceptorAccess,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
@@ -161,7 +161,7 @@ describe('background eth_requestAccounts address consent', () => {
 
 		assert.equal(connection.approved, false)
 		assert.deepEqual(messages.filter((message) => message.method === 'eth_accounts' && message.requestId === 24).map((message) => message.result), [[]])
-		assert.equal((await getSettings()).websiteAccess[0]?.addressAccess, undefined)
+		assert.equal((await requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, undefined)
 
 		pendingWebsite.resolve(website)
 		await requestAccountsPromise
@@ -171,7 +171,7 @@ describe('background eth_requestAccounts address consent', () => {
 		assert.equal(pendingRequest.requestAccessToAddress?.address, account)
 		assert.equal(connection.approved, false)
 		assert.deepEqual(messages.filter((message) => message.method === 'eth_accounts' && message.requestId === 23), [])
-		assert.equal((await getSettings()).websiteAccess[0]?.addressAccess, undefined)
+		assert.equal((await requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, undefined)
 
 		await resolveInterceptorAccess(simulationServicesOwner, websiteTabConnections, {
 			userReply: 'Approved',
@@ -182,7 +182,7 @@ describe('background eth_requestAccounts address consent', () => {
 
 		assert.equal(connection.approved, true)
 		assert.deepEqual(messages.filter((message) => message.method === 'eth_accounts' && message.requestId === 23).map((message) => message.result), [[accountString]])
-		assert.deepEqual((await getSettings()).websiteAccess[0]?.addressAccess, [{ address: account, access: true }])
+		assert.deepEqual((await requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, [{ address: account, access: true }])
 	})
 
 	test('does not overwrite an address denial made while site-approved eth_requestAccounts is pending', async () => {
@@ -194,7 +194,7 @@ describe('background eth_requestAccounts address consent', () => {
 			setUseSignersAddressAsActiveAddress,
 			updateWebsiteAccess,
 			updateTabState,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
@@ -226,10 +226,10 @@ describe('background eth_requestAccounts address consent', () => {
 
 		assert.equal(connection.approved, false)
 		assert.equal(messages.filter((message) => message.method === 'eth_requestAccounts' && message.requestId === 25).at(-1)?.error?.code, 4100)
-		assert.deepEqual((await getSettings()).websiteAccess[0]?.addressAccess, [{ address: account, access: false }])
+		assert.deepEqual((await requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, [{ address: account, access: false }])
 	})
 
-	test('uses wallet metadata for cached signer address consent when a same-address Safe exists', async () => {
+	test('uses wallet metadata for cached signer address consent when a same-address Gnosis Safe exists', async () => {
 		installBackgroundBrowserMockForTest()
 		const {
 			handleInterceptedRequest,
@@ -240,7 +240,7 @@ describe('background eth_requestAccounts address consent', () => {
 			updateTabState,
 			updateUserAddressBookEntries,
 			getPendingAccessRequests,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			resolveInterceptorAccess,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
@@ -251,7 +251,7 @@ describe('background eth_requestAccounts address consent', () => {
 		await updateWebsiteAccess(() => [{ website, access: true, addressAccess: undefined }])
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Same-address Safe',
+			name: 'Same-address Gnosis Safe',
 			address: account,
 			chainId: 1n,
 			entrySource: 'User',
@@ -299,7 +299,7 @@ describe('background eth_requestAccounts address consent', () => {
 		assert.deepEqual(messages.filter((message) => message.method === 'accountsChanged').map((message) => message.result), [['0x6666666666666666666666666666666666666666']])
 		assert.deepEqual(messages.filter((message) => message.method === 'eth_accounts' && message.requestId === 11).at(-1)?.result, ['0x6666666666666666666666666666666666666666'])
 		assert.equal((await getPendingAccessRequests()).length, 0)
-		assert.deepEqual((await getSettings()).websiteAccess[0]?.addressAccess, [{ address: account, access: true }])
+		assert.deepEqual((await requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, [{ address: account, access: true }])
 	})
 
 	test('uses refreshed website access after signer account discovery', async () => {
@@ -367,7 +367,7 @@ describe('background eth_requestAccounts address consent', () => {
 			updateWebsiteAccess,
 			updateTabState,
 			getPendingAccessRequests,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			resolveInterceptorAccess,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
@@ -421,7 +421,7 @@ describe('background eth_requestAccounts address consent', () => {
 		assert.deepEqual(siblingLifecycleMessages.map((message) => message.method), ['connect', 'accountsChanged', 'chainChanged'])
 		assert.deepEqual(siblingLifecycleMessages.map((message) => message.requestId), [undefined, undefined, undefined])
 		assert.deepEqual(siblingLifecycleMessages.map((message) => message.result), [['0x1'], [accountString], '0x1'])
-		const access = (await getSettings()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
+		const access = (await requireSettingsWithReadableNetwork()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
 		assert.equal(access?.access, true)
 		assert.deepEqual(access?.addressAccess, [{ address: account, access: true }])
 	})

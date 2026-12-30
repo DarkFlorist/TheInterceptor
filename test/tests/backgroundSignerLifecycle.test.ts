@@ -189,9 +189,9 @@ describe('background eth_accounts', () => {
 		assert.deepEqual(messages.find((message) => message.method === 'wallet_getCapabilities'), {
 			interceptorApproved: true,
 			requestId: 8,
+			bridgeRequestHandedOver: true,
 			type: 'forwardToSigner',
 			replyWithSignersReply: true,
-			signerReplyMode: 'request',
 			method: 'wallet_getCapabilities',
 			params: [accountString, ['0x2105']],
 		})
@@ -500,7 +500,7 @@ describe('background eth_accounts', () => {
 		installLegacyBackgroundBrowserMock()
 		const {
 			changeSimulationMode,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			handleInterceptedRequest,
 			popupChangeActiveRpc,
 			resolveChainChange,

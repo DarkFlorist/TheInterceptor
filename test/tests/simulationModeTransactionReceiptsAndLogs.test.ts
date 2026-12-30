@@ -10,40 +10,40 @@ beforeEach(reset)
 describe('SimulationModeEthereumClientService', () => {
 	test('input-based transaction lookup uses execution block positions after gas splitting', async () => {
 		const splitSimulationStateInput = [{
-		stateOverrides: {},
-		transactions: [
-			{
-				signedTransaction: mockSignTransaction({
-					...exampleTransaction,
-					nonce: 0n,
-					gas: 20_000_000n,
-				}),
-				website: { websiteOrigin: 'test', icon: undefined, title: undefined },
-				created: new Date(),
-				originalRequestParameters: { method: 'eth_sendTransaction', params: [{}]},
-				transactionIdentifier: 5n,
-			},
-			{
-				signedTransaction: mockSignTransaction({
-					...exampleTransaction,
-					nonce: 1n,
-					gas: 20_000_000n,
-				}),
-				website: { websiteOrigin: 'test', icon: undefined, title: undefined },
-				created: new Date(),
-				originalRequestParameters: { method: 'eth_sendTransaction', params: [{}]},
-				transactionIdentifier: 6n,
-			},
-		],
-		signedMessages: [],
-		blockTimeManipulation: { type: 'AddToTimestamp', deltaToAdd: 12n, deltaUnit: 'Seconds' },
-		simulateWithZeroBaseFee: false,
-	}] as const
+			stateOverrides: {},
+			transactions: [
+				{
+					signedTransaction: mockSignTransaction({
+						...exampleTransaction,
+						nonce: 0n,
+						gas: 20_000_000n,
+					}),
+					website: { websiteOrigin: 'test', icon: undefined, title: undefined },
+					created: new Date(),
+					originalRequestParameters: { method: 'eth_sendTransaction', params: [{}]},
+					transactionIdentifier: 5n,
+				},
+				{
+					signedTransaction: mockSignTransaction({
+						...exampleTransaction,
+						nonce: 1n,
+						gas: 20_000_000n,
+					}),
+					website: { websiteOrigin: 'test', icon: undefined, title: undefined },
+					created: new Date(),
+					originalRequestParameters: { method: 'eth_sendTransaction', params: [{}]},
+					transactionIdentifier: 6n,
+				},
+			],
+			signedMessages: [],
+			blockTimeManipulation: { type: 'AddToTimestamp', deltaToAdd: 12n, deltaUnit: 'Seconds' },
+			simulateWithZeroBaseFee: false,
+		}] as const
 
-	const secondHash = splitSimulationStateInput[0].transactions[1]?.signedTransaction.hash
-	if (secondHash === undefined) throw new Error('second transaction hash missing')
-	const found = await getTransactionByHashFromInput(splitSimulationStateInput, secondHash)
-	if (found === null) throw new Error('second transaction not found in input-only lookup')
+		const secondHash = splitSimulationStateInput[0].transactions[1]?.signedTransaction.hash
+		if (secondHash === undefined) throw new Error('second transaction hash missing')
+		const found = await getTransactionByHashFromInput(splitSimulationStateInput, secondHash)
+		if (found === null) throw new Error('second transaction not found in input-only lookup')
 
 		assert.equal(found.blockNumber, blockNumber + 2n)
 		assert.equal(found.transactionIndex, 0n)

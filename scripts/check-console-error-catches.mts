@@ -3,7 +3,7 @@ import ts from 'typescript'
 import { collectFilePaths, scriptKindForPath } from './typescript-lint-utils.mts'
 
 const filePatterns = ['app/ts/**/*.ts', 'app/ts/**/*.tsx'] as const
-const allowedFiles = new Set(['app/ts/utils/errors.ts'])
+const allowedFiles = new Set(['app/ts/utils/errors.ts', 'app/ts/utils/errorReports.ts'])
 const allowedComments = ['error-reporting: console-only']
 
 type Diagnostic = { file: string, line: number, column: number, text: string }

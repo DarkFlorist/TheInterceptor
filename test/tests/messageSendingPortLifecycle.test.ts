@@ -1,7 +1,9 @@
 import * as assert from 'assert'
 import { describe, test } from 'bun:test'
+import { readProperty } from '../harness/assertions.js'
 import { replyToInterceptedRequest, replyToInterceptedRequestAfterManifestV2Reconnect, sendSubscriptionReplyOrCallBack, sendSubscriptionReplyOrCallBackAfterManifestV2Reconnect, sendSubscriptionReplyOrCallBackToPort } from '../../app/ts/background/messageSending.js'
 import { websiteSocketToString } from '../../app/ts/background/backgroundUtils.js'
+import { InterceptorMessageToInpage } from '../../app/ts/types/interceptor-messages.js'
 
 function installBrowserMock() {
 	globalThis.browser = {
@@ -27,6 +29,24 @@ function createPort(postMessage: (message: unknown) => void): browser.runtime.Po
 }
 
 describe('background messageSending port lifecycle', () => {
+	test('error callbacks preserve optional request IDs and data without adding settlement metadata', () => {
+		installBrowserMock()
+		const postedMessages: unknown[] = []
+		const port = createPort((message) => { postedMessages.push(message) })
+		for (const requestId of [undefined, 7]) {
+			const message = {
+				type: 'result' as const,
+				method: 'unknown_callback',
+				error: { code: 4100, message: 'Unauthorized', data: 'Permission denied' },
+				...(requestId === undefined ? {} : { requestId }),
+			}
+			assert.equal(sendSubscriptionReplyOrCallBackToPort(port, message), true)
+			const wireMessage = postedMessages.at(-1)
+			assert.equal(InterceptorMessageToInpage.safeParse(wireMessage).success, true)
+			assert.deepEqual(JSON.parse(JSON.stringify(wireMessage)), { ...message, interceptorApproved: true })
+		}
+	})
+
 	test('ignores disconnected runtime lastError after posting to a content-script port', () => {
 		installBrowserMock()
 		let postedMessages = 0
@@ -245,6 +265,21 @@ describe('background messageSending port lifecycle', () => {
 		const intermediateEvent = postedMessages[1]
 		assert.equal(typeof terminalReply === 'object' && terminalReply !== null && 'bridgeRequestSettled' in terminalReply && terminalReply.bridgeRequestSettled === true, true)
 		assert.equal(typeof intermediateEvent === 'object' && intermediateEvent !== null && 'bridgeRequestSettled' in intermediateEvent, false)
+	})
+
+	test('marks a request forwarded to the signer as handed over instead of settled', () => {
+		installBrowserMock()
+		const socket = { tabId: 1, connectionName: 0n }
+		const postedMessages: unknown[] = []
+		const port = createPort((message) => postedMessages.push(message))
+		const websiteTabConnections = new Map([[socket.tabId, { connections: {
+			[websiteSocketToString(socket)]: { port, socket, websiteOrigin: 'https://example.test', approved: true, wantsToConnect: true, supportsDeliveryReceipts: true },
+		} }]])
+
+		replyToInterceptedRequest(websiteTabConnections, { type: 'forwardToSigner', replyWithSignersReply: true, method: 'eth_chainId', uniqueRequestIdentifier: { requestId: 7, requestSocket: socket } })
+
+		assert.equal(readProperty(postedMessages[0], 'bridgeRequestHandedOver'), true)
+		assert.equal(readProperty(postedMessages[0], 'bridgeRequestSettled'), undefined)
 	})
 
 	test('keeps standalone eth_accounts bridge replies free of console warnings', () => {

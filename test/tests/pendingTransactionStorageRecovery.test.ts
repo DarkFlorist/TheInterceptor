@@ -27,7 +27,7 @@ globalThis.browser = {
 	},
 } as unknown as typeof globalThis.browser
 
-const { clearPendingTransactions } = await import('../../app/ts/background/storageVariables.js')
+const { clearPendingTransactions } = await import('../../app/ts/background/requestStateStorage.js')
 
 beforeEach(() => {
 	for (const key of Object.keys(storageState)) delete storageState[key]

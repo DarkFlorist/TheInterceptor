@@ -4,11 +4,11 @@ import { addressString, checksummedAddress } from '../../utils/bigint.js'
 import { getDefaultBlockExplorer } from '../../background/settings.js'
 import type { ChainIdWithUniversal } from '../../types/addressBookTypes.js'
 import type { BlockExplorer, RpcEntries } from '../../types/rpc.js'
-import { getRpcList } from '../../background/storageVariables.js'
+import { getRpcList } from '../../background/rpcListStorage.js'
 import type { Result } from 'funtypes'
 import { isValidAbiString } from '../../utils/abiRuntime.js'
 import { fetchWithTimeout } from '../../utils/requests.js'
-import { reportLocalRecovery } from '../../utils/errors.js'
+import { reportLocalRecovery } from '../../utils/errorReports.js'
 
 const BLOCK_EXPLORER_FETCH_TIMEOUT_MS = 15_000
 

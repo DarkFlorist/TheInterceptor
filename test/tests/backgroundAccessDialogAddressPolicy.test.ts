@@ -7,7 +7,7 @@ import { createEthereumWithGetBlockCounter, createPort, createRestoringBrowserMo
 const installBackgroundBrowserMockForTest = createRestoringBrowserMockInstaller()
 
 describe('background access dialog address policy', () => {
-	test('keeps a newly selected self-owned Safe distinct from its signer EOA in the access dialog', async () => {
+	test('keeps a newly selected self-owned Gnosis Safe distinct from its signer EOA in the access dialog', async () => {
 		installBackgroundBrowserMockForTest()
 		const {
 			changeSimulationMode,
@@ -20,7 +20,7 @@ describe('background access dialog address policy', () => {
 		const safeAndSignerAddress = 0x5151515151515151515151515151515151515151n
 		const originalAddress = 0x5252525252525252525252525252525252525252n
 		const originalEntry: AddressBookEntry = { type: 'contact', name: 'Original', address: originalAddress, entrySource: 'User', useAsActiveAddress: true, askForAddressAccess: true }
-		const selfOwnedSafe: AddressBookEntry = { type: 'safe', name: 'Self-owned Safe', address: safeAndSignerAddress, chainId: 1n, entrySource: 'User', useAsActiveAddress: true, safeSignerAddresses: [safeAndSignerAddress] }
+		const selfOwnedSafe: AddressBookEntry = { type: 'safe', name: 'Self-owned Gnosis Safe', address: safeAndSignerAddress, chainId: 1n, entrySource: 'User', useAsActiveAddress: true, safeSignerAddresses: [safeAndSignerAddress] }
 		const tabId = 196
 		const socket = { tabId, connectionName: 0n }
 		const website = { websiteOrigin: 'https://self-owned-safe.example', icon: undefined, title: undefined }
@@ -56,12 +56,12 @@ describe('background access dialog address policy', () => {
 		assert.deepEqual((await getPendingAccessRequests())[0]?.requestAccessToAddress, selfOwnedSafe)
 	})
 
-	test('activates a self-owned Safe selected over its same-address signer EOA when access is approved', async () => {
+	test('activates a self-owned Gnosis Safe selected over its same-address signer EOA when access is approved', async () => {
 		installBackgroundBrowserMockForTest()
 		const {
 			changeSimulationMode,
 			getPendingAccessRequests,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			requestAddressChange,
 			resolveInterceptorAccess,
 			updatePendingAccessRequests,
@@ -70,7 +70,7 @@ describe('background access dialog address policy', () => {
 		} = await loadModules()
 		const address = 0x5353535353535353535353535353535353535353n
 		const signerEntry: AddressBookEntry = { type: 'contact', name: 'Signer', address, entrySource: 'User', useAsActiveAddress: true, askForAddressAccess: true }
-		const selfOwnedSafe: AddressBookEntry = { type: 'safe', name: 'Self-owned Safe', address, chainId: 1n, entrySource: 'User', useAsActiveAddress: true, safeSignerAddresses: [address] }
+		const selfOwnedSafe: AddressBookEntry = { type: 'safe', name: 'Self-owned Gnosis Safe', address, chainId: 1n, entrySource: 'User', useAsActiveAddress: true, safeSignerAddresses: [address] }
 		const tabId = 195
 		const socket = { tabId, connectionName: 0n }
 		const website = { websiteOrigin: 'https://same-address-safe.example', icon: undefined, title: undefined }
@@ -112,7 +112,7 @@ describe('background access dialog address policy', () => {
 			accessRequestId: 'same-address-safe-selection',
 		}, noopPublishRpcConnectionStatus)
 
-		assert.equal((await getSettings()).activeSigningSafeAddress, address)
+		assert.equal((await requireSettingsWithReadableNetwork()).activeSigningSafeAddress, address)
 	})
 
 	test('does not inherit wrong-chain address access policy during requests or access-dialog changes', async () => {
@@ -122,7 +122,7 @@ describe('background access dialog address policy', () => {
 			getActiveAddress,
 			getPendingAccessRequests,
 			getAddressMetadataForAccess,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			hasAddressAccess,
 			handleInterceptedRequest,
 			requestAddressChange,
@@ -138,7 +138,7 @@ describe('background access dialog address policy', () => {
 			{ type: 'contact', name: 'Wrong-chain address', address: activeAddress, chainId: 10n, entrySource: 'User', useAsActiveAddress: true, askForAddressAccess: false },
 		])
 
-		const activeAddressEntry = await getActiveAddress(await getSettings(), 198)
+		const activeAddressEntry = await getActiveAddress(await requireSettingsWithReadableNetwork(), 198)
 		if (activeAddressEntry === undefined) throw new Error('Missing active simulation address metadata')
 		assert.notEqual(activeAddressEntry.name, 'Wrong-chain address')
 		assert.equal(activeAddressEntry.askForAddressAccess, true)
@@ -167,7 +167,7 @@ describe('background access dialog address policy', () => {
 		assert.notEqual(pendingRequest.requestAccessToAddress?.name, 'Wrong-chain address')
 		assert.equal(pendingRequest.associatedAddresses.some((entry) => entry.name === 'Wrong-chain address'), false)
 		assert.equal(messages.some((message) => message.method === 'eth_requestAccounts' && message.requestId === 42), false)
-		assert.equal((await getAddressMetadataForAccess((await getSettings()).websiteAccess, 1n))[0]?.name === 'Wrong-chain address', false)
+		assert.equal((await getAddressMetadataForAccess((await requireSettingsWithReadableNetwork()).websiteAccess, 1n))[0]?.name === 'Wrong-chain address', false)
 
 		await updateUserAddressBookEntries(() => [
 			{ type: 'contact', name: 'Wrong-chain address', address: activeAddress, chainId: 10n, entrySource: 'User', useAsActiveAddress: true, askForAddressAccess: false },
@@ -186,12 +186,12 @@ describe('background access dialog address policy', () => {
 		assert.equal((await getPendingAccessRequests())[0]?.requestAccessToAddress?.name, 'Current-chain address')
 	})
 
-	test('rechecks Safe ownership against the live signer when website access is approved', async () => {
+	test('rechecks Gnosis Safe ownership against the live signer when website access is approved', async () => {
 		installBackgroundBrowserMockForTest()
 		const {
 			changeSimulationMode,
 			getPendingAccessRequests,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			resolveInterceptorAccess,
 			setUseSignersAddressAsActiveAddress,
 			updatePendingAccessRequests,
@@ -207,7 +207,7 @@ describe('background access dialog address policy', () => {
 		const website = { websiteOrigin: 'https://safe-owner-change.example', icon: undefined, title: undefined }
 		const safeEntry: AddressBookEntry = {
 			type: 'safe',
-			name: 'Owned Safe',
+			name: 'Owned Gnosis Safe',
 			address: safeAddress,
 			chainId: 1n,
 			entrySource: 'User',
@@ -242,12 +242,12 @@ describe('background access dialog address policy', () => {
 		}, noopPublishRpcConnectionStatus)
 
 		await assert.rejects(approve, /not available for the current signing wallet/)
-		assert.equal((await getSettings()).websiteAccess.some((entry) => entry.website.websiteOrigin === website.websiteOrigin), false)
+		assert.equal((await requireSettingsWithReadableNetwork()).websiteAccess.some((entry) => entry.website.websiteOrigin === website.websiteOrigin), false)
 		assert.equal((await getPendingAccessRequests()).length, 1)
 
 		await updateTabState(tabId, (previousState) => ({ ...previousState, signerAccounts: [ownerAtPrompt], activeSigningAddress: ownerAtPrompt }))
 		await approve()
-		const access = (await getSettings()).websiteAccess.find((entry) => entry.website.websiteOrigin === website.websiteOrigin)
+		const access = (await requireSettingsWithReadableNetwork()).websiteAccess.find((entry) => entry.website.websiteOrigin === website.websiteOrigin)
 		assert.deepEqual(access?.addressAccess, [{ address: safeAddress, access: true }])
 	})
 
@@ -265,18 +265,34 @@ describe('background access dialog address policy', () => {
 
 	test('verifyAccess requires an address decision despite website approval', async () => {
 		installBackgroundBrowserMockForTest()
-		const { getSettings, updateWebsiteAccess, verifyAccess } = await loadModules()
+		const { requireSettingsWithReadableNetwork, updateWebsiteAccess, verifyAccess } = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
 		const address: AddressBookEntry = { address: 0x1111111111111111111111111111111111111111n, askForAddressAccess: true, type: 'contact', name: 'Test Address', entrySource: 'User' }
 		const socket = { tabId: 1, connectionName: 0n }
 		const websiteTabConnections: WebsiteTabConnections = new Map()
 		await updateWebsiteAccess(() => [{ website, access: true, addressAccess: [] }])
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 
-		assert.equal(verifyAccess(websiteTabConnections, socket, true, websiteOrigin, address, settings), 'askAccess')
+		assert.equal(await verifyAccess(websiteTabConnections, socket, true, websiteOrigin, address, settings), 'askAccess')
 
 		await updateWebsiteAccess(() => [{ website, access: true, addressAccess: [{ address: address.address, access: false }] }])
-		assert.equal(verifyAccess(websiteTabConnections, socket, true, websiteOrigin, address, await getSettings()), 'noAccess')
+		assert.equal(await verifyAccess(websiteTabConnections, socket, true, websiteOrigin, address, await requireSettingsWithReadableNetwork()), 'noAccess')
+	})
+
+	test('verifyAccess cannot grant from a previously readable snapshot after RPC configuration becomes unusable', async () => {
+		installBackgroundBrowserMockForTest()
+		const { requireSettingsWithReadableNetwork, updateWebsiteAccess, verifyAccess, websiteSocketToString } = await loadModules()
+		const websiteOrigin = 'https://stale-grant.test'
+		await updateWebsiteAccess(() => [{ website: { websiteOrigin }, access: true }])
+		const settings = await requireSettingsWithReadableNetwork()
+		await browser.storage.local.set({ rpcEntries: [] })
+		const socket = { tabId: 1, connectionName: 0n }
+		const { port, messages } = createPort(socket.tabId)
+		const connection = { port, socket, websiteOrigin, approved: false, wantsToConnect: true }
+		const connections: WebsiteTabConnections = new Map([[socket.tabId, { connections: { [websiteSocketToString(socket)]: connection } }]])
+		assert.equal(await verifyAccess(connections, socket, true, websiteOrigin, undefined, settings), 'noAccess')
+		assert.equal(connection.approved, false)
+		assert.deepEqual(messages, [])
 	})
 })

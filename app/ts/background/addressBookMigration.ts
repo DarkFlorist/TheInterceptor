@@ -1,8 +1,8 @@
-import { type AddressBookEntries, type AddressBookEntry, SafeEntry } from '../types/addressBookTypes.js'
+import { type AddressBookEntries, type AddressBookEntry, GnosisSafeEntry } from '../types/addressBookTypes.js'
 import { EthereumAddress } from '../types/wire-types.js'
-import { type OldActiveAddressEntry, OldActiveAddressEntry as OldActiveAddressEntryRuntype, browserStorageLocalRemove, browserStorageLocalSet } from '../utils/storageUtils.js'
+import { type OldActiveAddressEntry, OldActiveAddressEntry as OldActiveAddressEntryRuntype } from '../utils/storageUtils.js'
 import { getUniqueItemsByProperties } from '../utils/typed-arrays.js'
-import { repairLegacyAddressBookEntries, repairLegacyAddressBookEntry, updateUserAddressBookEntries, updateUserAddressBookEntriesV2Old } from './storageVariables.js'
+import { repairLegacyAddressBookEntries, repairLegacyAddressBookEntry, commitAddressBookMigration, migrateUserAddressBookEntryFormat, removeLegacyAddressBook } from './addressBookStorage.js'
 
 async function getLegacyAddressBookEntriesV1ForMigration(): Promise<readonly (AddressBookEntry | OldActiveAddressEntry)[] | undefined> {
 	const storageEntries: Partial<Record<'userAddressBookEntries', unknown>> = await browser.storage.local.get('userAddressBookEntries')
@@ -17,7 +17,7 @@ async function getLegacyAddressBookEntriesV1ForMigration(): Promise<readonly (Ad
 	}
 	console.warn('userAddressBookEntries was corrupt during migration:')
 	console.warn(rawEntries)
-	await browserStorageLocalRemove(['userAddressBookEntries'])
+	await removeLegacyAddressBook('userAddressBookEntries')
 	return undefined
 }
 
@@ -25,13 +25,13 @@ async function getLegacyAddressBookEntriesV2ForMigration(): Promise<AddressBookE
 	const storageEntries: Partial<Record<'userAddressBookEntriesV2', unknown>> = await browser.storage.local.get('userAddressBookEntriesV2')
 	const rawEntries = storageEntries.userAddressBookEntriesV2
 	if (rawEntries === undefined) return undefined
-	const entriesWithMigratedSafeSigners = migrateLegacySafeAddressBookEntries(rawEntries)
+	const entriesWithMigratedSafeSigners = migrateLegacyGnosisSafeAddressBookEntries(rawEntries)
 	if (entriesWithMigratedSafeSigners !== undefined) return entriesWithMigratedSafeSigners
 	const parsedEntries = repairLegacyAddressBookEntries(rawEntries)
 	if (parsedEntries !== undefined) return parsedEntries
 	console.warn('userAddressBookEntriesV2 was corrupt during migration:')
 	console.warn(rawEntries)
-	await browserStorageLocalRemove(['userAddressBookEntriesV2'])
+	await removeLegacyAddressBook('userAddressBookEntriesV2')
 	return undefined
 }
 
@@ -44,8 +44,8 @@ async function migrateAddressInfoAndContactsFromV1ToV2() {
 	if (userAddressBookEntries === undefined) return
 	const updated: AddressBookEntries = userAddressBookEntries.map(convertOldActiveAddressToAddressBookEntry)
 	if (updated.length > 0) {
-		await updateUserAddressBookEntriesV2Old((previousEntries) => getUniqueItemsByProperties(updated.concat(previousEntries), ['address']))
-		await browserStorageLocalRemove(['userAddressBookEntries'])
+		await commitAddressBookMigration('v1', (previousEntries) => getUniqueItemsByProperties(updated.concat(previousEntries), ['address']))
+		await removeLegacyAddressBook('userAddressBookEntries')
 	}
 }
 
@@ -59,12 +59,12 @@ async function migrateAddressInfoAndContactsFromV2ToV3() {
 	if (userAddressBookEntries === undefined) return
 	const updated: AddressBookEntries = userAddressBookEntries.map(convertOldActiveAddressToAddressBookEntry)
 	if (updated.length > 0) {
-		await updateUserAddressBookEntries((previousEntries) => getUniqueItemsByProperties(updated.concat(previousEntries), ['address', 'chainId']))
-		await browserStorageLocalRemove(['userAddressBookEntriesV2'])
+		await commitAddressBookMigration('v2', (previousEntries) => getUniqueItemsByProperties(updated.concat(previousEntries), ['address', 'chainId']))
+		await removeLegacyAddressBook('userAddressBookEntriesV2')
 	}
 }
 
-export function migrateLegacySafeAddressBookEntries(rawEntries: unknown): AddressBookEntries | undefined {
+export function migrateLegacyGnosisSafeAddressBookEntries(rawEntries: unknown): AddressBookEntries | undefined {
 	if (!Array.isArray(rawEntries)) return undefined
 	let migrationNeeded = false
 	const migratedEntries: AddressBookEntry[] = []
@@ -81,7 +81,7 @@ export function migrateLegacySafeAddressBookEntries(rawEntries: unknown): Addres
 			continue
 		}
 		migrationNeeded = true
-		const parsedSafe = SafeEntry.safeParse(rawEntry)
+		const parsedSafe = GnosisSafeEntry.safeParse(rawEntry)
 		const parsedLegacySigner = EthereumAddress.safeParse(rawEntry.safeSignerAddress)
 		if (!parsedSafe.success || !parsedLegacySigner.success) return undefined
 		const legacySigner = parsedLegacySigner.value
@@ -94,15 +94,8 @@ export function migrateLegacySafeAddressBookEntries(rawEntries: unknown): Addres
 	return migrationNeeded ? migratedEntries : undefined
 }
 
-async function migrateLegacySafeSignerFieldInV3() {
-	const { userAddressBookEntriesV3: rawEntries } = await browser.storage.local.get('userAddressBookEntriesV3')
-	const migratedEntries = migrateLegacySafeAddressBookEntries(rawEntries)
-	if (migratedEntries === undefined) return
-	await browserStorageLocalSet({ userAddressBookEntriesV3: migratedEntries })
-}
-
 export async function migrateAddressBook() {
 	await migrateAddressInfoAndContactsFromV1ToV2()
-	await migrateLegacySafeSignerFieldInV3()
+	await migrateUserAddressBookEntryFormat(migrateLegacyGnosisSafeAddressBookEntries)
 	await migrateAddressInfoAndContactsFromV2ToV3()
 }

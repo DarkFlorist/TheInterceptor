@@ -1,26 +1,41 @@
-import { describe, test } from 'bun:test'
-import * as assert from 'node:assert'
-import { decodeEthereumError } from '../../app/ts/utils/errorDecoding.js'
-import { encodeAbiValues } from '../../app/ts/utils/abiRuntime.js'
+import { describe, expect, test } from 'bun:test'
+import { encodeErrorString, encodePanic } from './errorDataFixtures.js'
+import { decodeEthereumError, ErrorType, needsAbiToDecodeError } from '../../app/ts/utils/errorDecoding.js'
 
-const ERROR_STRING_SELECTOR = '0x08c379a0'
-const PANIC_SELECTOR = '0x4e487b71'
+const errorDataCases = [
+	{ name: 'missing data', data: undefined },
+	{ name: 'empty data', data: '0x' },
+	{ name: 'Error(string)', data: encodeErrorString('STF') },
+	{ name: 'Panic(uint256)', data: encodePanic(0x11n) },
+	{ name: 'custom error selector', data: '0x12345678' },
+	{ name: 'non-hex data', data: 'not hex' },
+]
 
 describe('decodeEthereumError', () => {
 	test('decodes Error(string) revert data', () => {
-		const data = `${ ERROR_STRING_SELECTOR }${ encodeAbiValues(['string'], ['insufficient allowance']).slice(2) }`
+		const data = encodeErrorString('insufficient allowance')
 		const decoded = decodeEthereumError([], { code: 3, message: 'execution reverted', data })
 
-		assert.equal(decoded.type, 'RevertError')
-		assert.equal(decoded.reason, 'insufficient allowance')
-		assert.equal(decoded.data, data)
+		expect(decoded.type).toBe(ErrorType.RevertError)
+		expect(decoded.reason).toBe('insufficient allowance')
+		expect(decoded.data).toBe(data)
 	})
 
 	test('decodes Panic(uint256) revert data', () => {
-		const data = `${ PANIC_SELECTOR }${ encodeAbiValues(['uint256'], [0x11n]).slice(2) }`
-		const decoded = decodeEthereumError([], { code: 3, message: 'execution reverted', data })
+		const decoded = decodeEthereumError([], { code: 3, message: 'execution reverted', data: encodePanic(0x11n) })
 
-		assert.equal(decoded.type, 'PanicError')
-		assert.equal(decoded.reason, 'Arithmetic operation underflowed or overflowed outside of an unchecked block')
+		expect(decoded.type).toBe(ErrorType.PanicError)
+		expect(decoded.reason).toBe('Arithmetic operation underflowed or overflowed outside of an unchecked block')
+	})
+})
+
+describe('needsAbiToDecodeError', () => {
+	test.each(errorDataCases)('agrees with decodeEthereumError for $name', ({ data }) => {
+		const decodedError = decodeEthereumError([], { code: 3, message: 'execution reverted', data })
+		expect(needsAbiToDecodeError(data)).toBe(decodedError.type === ErrorType.CustomError && data?.startsWith('0x') === true)
+	})
+
+	test('only requires an ABI for custom error selectors', () => {
+		expect(errorDataCases.filter(({ data }) => needsAbiToDecodeError(data)).map(({ name }) => name)).toEqual(['custom error selector'])
 	})
 })

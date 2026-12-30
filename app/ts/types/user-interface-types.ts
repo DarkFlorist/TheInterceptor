@@ -137,11 +137,15 @@ export type NonLogAnalysisParams = {
 export type RenameAddressCallBack = (addressBookEntry: AddressBookEntry) => void
 
 type SocketConnection = {
+	// Captured with websiteOrigin when the port connects; absent origins fail the SIWE check closed.
+	readonly requestOrigin?: string,
 	port: browser.runtime.Port,
 	socket: WebsiteSocket,
 	websiteOrigin: string,
 	approved: boolean, // if user has approved connection
 	wantsToConnect: boolean,
+	// Set by the first message that announces it, because a content script of an earlier version does not confirm replies.
+	supportsDeliveryReceipts: boolean,
 }
 
 export type TabIcon = funtypes.Static<typeof TabIcon>

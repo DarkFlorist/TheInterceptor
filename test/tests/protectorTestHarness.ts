@@ -1,81 +1,53 @@
-import { beforeEach } from 'bun:test'
-import type { RpcEntry } from '../../app/ts/types/rpc.js'
-import type { SimulationState } from '../../app/ts/types/visualizer-types.js'
+import type { ProtectorContext } from '../../app/ts/simulation/protectorTypes.js'
+import type { AddressBookEntry } from '../../app/ts/types/addressBookTypes.js'
 import type { EthereumAddress, EthereumUnsignedTransaction } from '../../app/ts/types/wire-types.js'
 import { stringToUint8Array } from '../../app/ts/utils/bigint.js'
-import { createPerTestBrowserMockInstaller } from '../harness/perTest.js'
-import { createStubEthereumClient, rejectRpcRequest } from './stubEthereumClient.js'
 
 export const NANOETH = 10n ** 9n
+export const MAINNET_CHAIN_ID = 1n
 
 export const SENDER_ADDRESS = 0x1111111111111111111111111111111111111111n
 export const TOKEN_ADDRESS = 0x2222222222222222222222222222222222222222n
 export const EOA_ADDRESS = 0x3333333333333333333333333333333333333333n
+export const CONTRACT_ADDRESS = 0x4444444444444444444444444444444444444444n
+export const UNVERIFIED_ADDRESS = 0x5555555555555555555555555555555555555555n
+export const SAFE_ADDRESS = 0x6666666666666666666666666666666666666666n
 
-export const mainnetRpcEntry: RpcEntry = {
-	name: 'Ethereum Mainnet',
-	chainId: 1n,
-	httpsRpc: 'https://ethereum.dark.florist',
-	currencyName: 'Ether',
-	currencyTicker: 'ETH',
-	primary: true,
-	minimized: true,
-}
+type CodeState = Awaited<ReturnType<ProtectorContext['chainReads']['readCode']>>
 
-// Protectors cache token metadata in browser.storage.local, so every test starts from a fresh, empty shared browser mock.
-export function installFreshBrowserMockForEachTest() {
-	const installBrowserMock = createPerTestBrowserMockInstaller()
-	beforeEach(() => { installBrowserMock() })
-}
+const codeByAddress: ReadonlyMap<EthereumAddress, CodeState> = new Map([
+	[EOA_ADDRESS, 'absent'],
+	[CONTRACT_ADDRESS, 'present'],
+	[UNVERIFIED_ADDRESS, 'unverified'],
+	[SAFE_ADDRESS, 'present'],
+])
 
-type MockNode = {
-	readonly codeByAddress?: ReadonlyMap<EthereumAddress, `0x${ string }`>
-	readonly gasPrice?: bigint
-}
+const addressBookEntries: readonly AddressBookEntry[] = [
+	{ type: 'contract', name: 'Known contract', address: CONTRACT_ADDRESS, entrySource: 'OnChain' },
+	{ type: 'contact', name: 'Unverified recipient', address: UNVERIFIED_ADDRESS, entrySource: 'OnChain', chainId: MAINNET_CHAIN_ID },
+	{ type: 'safe', name: 'Treasury Safe', address: SAFE_ADDRESS, entrySource: 'User', chainId: MAINNET_CHAIN_ID, useAsActiveAddress: false },
+]
 
-// A mainnet stub client that answers only the node lookups protectors make (eth_getCode and eth_gasPrice) and records every requested method.
-export const createMockEthereumClient = ({ codeByAddress = new Map(), gasPrice = NANOETH }: MockNode = {}) => {
-	const requestedMethods: string[] = []
-	const ethereum = createStubEthereumClient(async (request) => {
-		requestedMethods.push(request.method)
-		if (request.method === 'eth_getCode') return codeByAddress.get(request.params[0]) ?? '0x'
-		if (request.method === 'eth_gasPrice') return `0x${ gasPrice.toString(16) }`
-		return await rejectRpcRequest(request)
-	}, mainnetRpcEntry)
-	return { ethereum, requestedMethods }
-}
-
-const simulationTimestamp = new Date('2024-01-01T00:00:00.000Z')
-
-// With no simulated blocks, code lookups are answered directly by the node
-export const nodeBackedSimulationState: SimulationState = {
-	success: true,
-	simulationStateInput: [],
-	simulatedBlocks: [],
-	blockNumber: 1n,
-	blockTimestamp: simulationTimestamp,
-	baseFeePerGas: 1n,
-	simulationConductedTimestamp: simulationTimestamp,
-	rpcNetwork: mainnetRpcEntry,
-}
-
-// A failed simulation cannot answer code lookups, so protectors report that verification failed
-export const failedSimulationState: SimulationState = {
-	success: false,
-	simulationStateInput: [],
-	jsonRpcError: {
-		jsonrpc: '2.0',
-		id: 1,
-		error: {
-			code: -32000,
-			message: 'simulation unavailable',
+// Answers code reads and identification for the addresses above and records which addresses had their code read. Any other lookup throws, so a test fails when a protector makes an unexpected one.
+export const createProtectorLookups = () => {
+	const codeReadAddresses: EthereumAddress[] = []
+	const lookups: Pick<ProtectorContext, 'chainReads' | 'identify'> = {
+		chainReads: {
+			readCode: async (address) => {
+				codeReadAddresses.push(address)
+				const code = codeByAddress.get(address)
+				if (code === undefined) throw new Error(`Unexpected code read for address ${ address }`)
+				return code
+			},
+			readGasPrice: async () => { throw new Error('Unexpected gas price read') },
 		},
-	},
-	blockNumber: 1n,
-	blockTimestamp: simulationTimestamp,
-	baseFeePerGas: 1n,
-	simulationConductedTimestamp: simulationTimestamp,
-	rpcNetwork: mainnetRpcEntry,
+		identify: async (address) => {
+			const entry = addressBookEntries.find((candidate) => candidate.address === address)
+			if (entry === undefined) throw new Error(`Unexpected identification of address ${ address }`)
+			return entry
+		},
+	}
+	return { lookups, codeReadAddresses }
 }
 
 export const createTransaction = ({ to = TOKEN_ADDRESS, input = '0x', value = 0n }: {
@@ -92,5 +64,5 @@ export const createTransaction = ({ to = TOKEN_ADDRESS, input = '0x', value = 0n
 	to,
 	value,
 	input: stringToUint8Array(input),
-	chainId: mainnetRpcEntry.chainId,
+	chainId: MAINNET_CHAIN_ID,
 })

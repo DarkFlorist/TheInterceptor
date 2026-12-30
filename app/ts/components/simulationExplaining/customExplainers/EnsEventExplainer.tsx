@@ -2,6 +2,7 @@ import type { EnsEvent } from '../../../types/EnrichedEthereumData.js'
 import type { RpcNetwork } from '../../../types/rpc.js'
 import type { RenameAddressCallBack } from '../../../types/user-interface-types.js'
 import { bigintSecondsToDate, dataStringWith0xStart } from '../../../utils/bigint.js'
+import { decodeEnsContentHash } from '../../../utils/ensContentHash.js'
 import { assertNever } from '../../../utils/typescript.js'
 import { SmallAddress } from '../../subcomponents/address.js'
 import { Ether } from '../../subcomponents/coins.js'
@@ -16,6 +17,18 @@ type EnsEvenExplainerParam = {
 }
 
 const expiresToDateString = (expires: bigint) => bigintSecondsToDate(expires).toISOString()
+
+const EnsContentHash = ({ contentHash }: { contentHash: Uint8Array }) => {
+	const rawContentHash = dataStringWith0xStart(contentHash)
+	const decoded = decodeEnsContentHash(contentHash)
+	if (decoded === undefined) return <div class = 'textbox' style = 'white-space: normal;'>
+		<p class = 'paragraph' style = 'color: var(--subtitle-text-color)'>{ rawContentHash }</p>
+		<p class = 'paragraph' style = 'color: var(--warning-color); word-break: normal; overflow-wrap: normal;'>Unknown protocol or malformed content hash (EIP-1577), showing raw bytes</p>
+	</div>
+	return <div class = 'textbox' style = 'white-space: normal;' title = { rawContentHash }>
+		<p class = 'paragraph' style = 'color: var(--subtitle-text-color); word-break: break-all;'>{ decoded.uri }</p>
+	</div>
+}
 
 const VisualizeEnsEvent = ({ ensEvent, textColor, editEnsNamedHashCallBack, renameAddressCallBack, rpcNetwork }: EnsEvenExplainerParam) => {
 	const textStyle = `color: ${ textColor }; margin-bottom: 0px; display: inline-block`
@@ -78,9 +91,7 @@ const VisualizeEnsEvent = ({ ensEvent, textColor, editEnsNamedHashCallBack, rena
 				</p>
 			</div>
 			<div class = 'log-cell'>
-				<div class = 'textbox' style = 'white-space: normal;'>
-					<p class = 'paragraph' style = 'color: var(--subtitle-text-color)'>{ dataStringWith0xStart(ensEvent.logInformation.hash) }</p>
-				</div>
+				<EnsContentHash contentHash = { ensEvent.logInformation.hash }/>
 			</div>
 		</div>
 		case 'ENSControllerNameRegistered': return <div class = 'ens-table'>

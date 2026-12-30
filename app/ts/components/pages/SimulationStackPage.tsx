@@ -15,8 +15,8 @@ import { SimulationSummary } from '../simulationExplaining/SimulationSummary.js'
 import { AddNewAddress } from './AddNewAddress.js'
 import { EditEnsLabelHash } from './EditEnsLabelHash.js'
 import { ImportSimulationStack } from './ImportSimulationStack.js'
-import { ImportSafeStack } from './ImportSafeStack.js'
-import { NetworkErrors } from '../subcomponents/NetworkErrors.js'
+import { ImportGnosisSafeStack } from './ImportGnosisSafeStack.js'
+import { NetworkErrors, NetworkWithoutRpcError } from '../subcomponents/NetworkErrors.js'
 import { useLiveSimulationHomeData } from '../hooks/useLiveSimulationHomeData.js'
 import { useResetSimulation } from '../hooks/useResetSimulation.js'
 import { useEffect } from 'preact/hooks'
@@ -26,7 +26,7 @@ import type { EnrichedRichListElement } from '../../types/interceptor-reply-mess
 import { createUnexpectedErrorPopupMessage } from '../../utils/unexpectedErrorPopupMessage.js'
 import { useAsyncState } from '../../utils/preact-utilities.js'
 import { AsyncActionButton } from '../subcomponents/AsyncAction.js'
-import { CopySafeTransactionsButton } from '../subcomponents/CopySafeTransactionsButton.js'
+import { CopyGnosisSafeTransactionsButton } from '../subcomponents/CopyGnosisSafeTransactionsButton.js'
 import { Tooltip } from '../subcomponents/Tooltip.js'
 import { useCopyFeedback } from '../hooks/useCopyFeedback.js'
 import { useModeActiveAddress } from '../hooks/useModeActiveAddress.js'
@@ -54,12 +54,11 @@ function getMadeRichAddressBookEntries(
 	return [...entries, getActiveAddressEntry(activeAddress, activeAddresses, activeChainId)]
 }
 
-function SimulationStackToolbar({ openImportSimulation, openImportSafe, resetSimulation, disableReset, simulationMode, showSafeSigningActions, hasSafeTransactionsToExport }: {
+function SimulationStackToolbar({ openImportSimulation, openImportSafe, resetSimulation, disableReset, showSafeSigningActions, hasSafeTransactionsToExport }: {
 	openImportSimulation: () => void
 	openImportSafe: () => void
 	resetSimulation: () => Promise<void>
 	disableReset: Signal<boolean>
-	simulationMode: boolean
 	showSafeSigningActions: boolean
 	hasSafeTransactionsToExport: boolean
 }) {
@@ -70,7 +69,7 @@ function SimulationStackToolbar({ openImportSimulation, openImportSafe, resetSim
 	const { coolingDown: simulationExportCoolingDown, tooltip: simulationExportTooltip, showCopied: showSimulationExportCopied } = useCopyFeedback()
 	const exportError = latestExportType.value === 'safe'
 		? showSafeSigningActions ? safeCopyError.value : undefined
-		: latestExportType.value === 'simulation' && simulationMode && exportSimulationStackState.value.state === 'rejected'
+		: latestExportType.value === 'simulation' && exportSimulationStackState.value.state === 'rejected'
 			? exportSimulationStackState.value.error.message
 			: undefined
 
@@ -97,10 +96,10 @@ function SimulationStackToolbar({ openImportSimulation, openImportSafe, resetSim
 		<div class = 'simulation-stack-page-heading'>
 			<div class = 'simulation-stack-page-title'>
 				<h1>{ showSafeSigningActions ? 'Gnosis Safe Stack' : 'Simulation Stack' }</h1>
-				<p>{ showSafeSigningActions ? 'Import, export, and review Gnosis Safe proposals.' : 'Import, export, and adjust the simulation stack.' }</p>
+				<p>{ showSafeSigningActions ? 'Import, export, and review Gnosis Safe proposals.' : 'Share simulation operations and SAFE proposals with their owner signatures.' }</p>
 			</div>
 			<nav class = 'simulation-stack-page-controls' aria-label = { `${ stackName } actions` }>
-				{ simulationMode ? <>
+				<>
 					<button class = 'btn btn--outline' type = 'button' onClick = { openImportSimulation } title = 'Import simulation stack' aria-label = 'Import simulation stack'>
 						<span class = 'simulation-stack-action-icon'><ImportIcon/></span>
 						<span>Import</span>
@@ -121,21 +120,21 @@ function SimulationStackToolbar({ openImportSimulation, openImportSafe, resetSim
 						pendingIndicatorPlacement = 'overlay'
 					/>
 					<Tooltip config = { simulationExportTooltip } />
-				</> : <></> }
+				</>
 				{ showSafeSigningActions ? <>
-					<button class = 'btn btn--outline' type = 'button' onClick = { openImportSafe } title = 'Import Gnosis Safe stack' aria-label = 'Import Gnosis Safe stack'>
+					<button class = 'btn btn--outline' type = 'button' onClick = { openImportSafe } title = 'Merge Gnosis Safe signatures' aria-label = 'Merge Gnosis Safe signatures'>
 						<span class = 'simulation-stack-action-icon'><ImportIcon/></span>
-						<span>Import</span>
+						<span>Merge signatures</span>
 					</button>
-					<CopySafeTransactionsButton
+					<CopyGnosisSafeTransactionsButton
 						class = 'btn btn--outline'
 						disabled = { !hasSafeTransactionsToExport }
 						disabledTitle = 'There are no Gnosis Safe proposals to export on the selected chain.'
-						ariaLabel = 'Export Gnosis Safe stack'
-						pendingText = 'Exporting Gnosis Safe stack...'
+						ariaLabel = 'Copy Gnosis Safe signatures'
+						pendingText = 'Copying Gnosis Safe signatures...'
 						text = { <>
 							<span class = 'simulation-stack-action-icon'><ExportIcon/></span>
-							<span>Export</span>
+							<span>Copy signatures</span>
 						</> }
 						onCopyStart = { () => {
 							latestExportType.value = 'safe'
@@ -395,6 +394,8 @@ export function SimulationStackPage() {
 		await sendPopupMessageToBackgroundPage({ method: 'popup_clearUnexpectedError' })
 	}
 
+	// This page is not tied to the requesting website's tab, so it cannot know whether that website has a signer available.
+	const requestingWebsiteSignerAvailability = 'unknown'
 	const currentResults = simVisResults.value
 	const shouldBlurSimulationContent = simulationResultState.value === 'invalid' || simulationUpdatingState.value === 'failed'
 	const simulationErrorText = currentResults.kind === 'simulated' && currentResults.value.visualizedSimulationState.success === false
@@ -406,26 +407,22 @@ export function SimulationStackPage() {
 			{ !isFreshHomeDataLoaded.value ? <>
 				<UnexpectedError close = { clearUnexpectedError } error = { unexpectedError.value === undefined ? undefined : unexpectedError.value.data }/>
 				<NetworkErrors rpcConnectionStatus = { rpcConnectionStatus }/>
-				{ rpcNetwork.value?.httpsRpc === undefined && rpcNetwork.value !== undefined ?
-					<ErrorComponent text = { `${ rpcNetwork.value.name } is not a supported network. The Interceptor is disabled while you are using ${ rpcNetwork.value.name }.` }/>
-				: <></> }
+				<NetworkWithoutRpcError rpcNetwork = { rpcNetwork.value } simulationMode = { simulationMode.value } signerAvailability = { requestingWebsiteSignerAvailability }/>
 				<CenterToPageTextSpinner/>
 			</> : <>
 				{ stackModeActive.value ? <SimulationStackToolbar
+					key = { simulationMode.value ? `simulation:${ rpcNetwork.value?.chainId }` : `safe:${ rpcNetwork.value?.chainId }:${ activeSigningSafeAddress.value }` }
 					openImportSimulation = { () => { modalState.value = { page: 'importSimulation', state: new Signal('') } } }
 					openImportSafe = { () => { modalState.value = { page: 'importSafe', state: new Signal('') } } }
 					resetSimulation = { resetSimulation }
 					disableReset = { disableReset }
-					simulationMode = { simulationMode.value }
 					showSafeSigningActions = { safeStackMode.value }
 					hasSafeTransactionsToExport = { hasSafeTransactionsToExport.value }
 				/> : <></> }
 				<div class = 'simulation-stack-page-body'>
 					<UnexpectedError close = { clearUnexpectedError } error = { unexpectedError.value === undefined ? undefined : unexpectedError.value.data }/>
 					<NetworkErrors rpcConnectionStatus = { rpcConnectionStatus }/>
-					{ rpcNetwork.value?.httpsRpc === undefined && rpcNetwork.value !== undefined ?
-						<ErrorComponent text = { `${ rpcNetwork.value.name } is not a supported network. The Interceptor is disabled while you are using ${ rpcNetwork.value.name }.` }/>
-					: <></> }
+					<NetworkWithoutRpcError rpcNetwork = { rpcNetwork.value } simulationMode = { simulationMode.value } signerAvailability = { requestingWebsiteSignerAvailability }/>
 					<ErrorBoundary key = { boundaryResetKey.value } onError = { onRenderError }>
 					{ !stackModeActive.value ?
 						<article class = 'simulation-stack-page-content'><DinoSays text = { 'Select simulation mode or a Gnosis Safe to view a transaction stack.' } /></article>
@@ -491,7 +488,7 @@ export function SimulationStackPage() {
 			: <></> }
 			{ modalState.value.page === 'importSafe' ?
 				<ErrorBoundary key = { boundaryResetKey.value } onError = { onRenderError }>
-					<ImportSafeStack
+					<ImportGnosisSafeStack
 						close = { () => { modalState.value = { page: 'noModal' } } }
 						safeStackInput = { modalState.value.state }
 					/>

@@ -11,7 +11,6 @@ beforeEach(reset)
 
 describe('SimulationModeEthereumClientService', () => {
 	test('input-based eth_simulateV1 prepends simulated stack for latest parent block', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
 		const simulationStateInput = createSimulationStateInput()
 		const simulatedLatestBlock = await getBlockFromInput(simulationStateInput, 'latest')
 		if (simulatedLatestBlock === null) throw new Error('missing simulated latest block')
@@ -27,8 +26,6 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 	test('input-based eth_simulateV1 rejects validation true when a simulated stack prefix is needed', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
-
 		await assert.rejects(
 			async () => await ethSimulateV1FromInput(ethereum, undefined, toResolvedSimulationInput(createSimulationStateInput()), createDappEthSimulateV1Request('latest', true)),
 			(error: unknown) => {
@@ -42,8 +39,6 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 	test('input-based eth_simulateV1 does not prepend simulated stack for explicit real parent block', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
-
 		const result = await ethSimulateV1FromInput(ethereum, undefined, toResolvedSimulationInput(createSimulationStateInput()), createDappEthSimulateV1Request(blockNumber))
 
 		assert.equal(requestHandler.ethSimulateV1Calls.at(-1)?.blockStateCallCount, 1)
@@ -51,8 +46,6 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 	test('input-based eth_simulateV1 preserves validation true for explicit real parent block passthrough', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
-
 		const result = await ethSimulateV1FromInput(ethereum, undefined, toResolvedSimulationInput(createSimulationStateInput()), createDappEthSimulateV1Request(blockNumber, true))
 
 		assert.equal(requestHandler.ethSimulateV1Calls.at(-1)?.blockStateCallCount, 1)
@@ -61,7 +54,6 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 	test('input-based eth_simulateV1 real parent block passthrough does not prepare the simulation stack', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
 		const throwingClient = createEthereumWithThrowingSimulationPreparation()
 
 		const result = await ethSimulateV1FromInput(throwingClient.ethereum, undefined, toResolvedSimulationInput(createSimulationStateInput()), createDappEthSimulateV1Request(blockNumber))
@@ -72,7 +64,6 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 	test('input-based eth_simulateV1 prepends simulated stack for explicit simulated parent block', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
 		const simulationStateInput = createSimulationStateInput()
 		const simulatedLatestBlock = await getBlockFromInput(simulationStateInput, 'latest')
 		if (simulatedLatestBlock === null) throw new Error('missing simulated latest block')
@@ -87,7 +78,6 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 	test('input-based eth_simulateV1 prepends only relevant simulated stack prefix for explicit simulated parent block', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
 		const simulationStateInput = createTwoBlockSimulationStateInput()
 		const firstSimulatedBlock = await getBlockFromInput(simulationStateInput, blockNumber + 1n)
 		if (firstSimulatedBlock === null) throw new Error('missing first simulated block')
@@ -103,7 +93,6 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 	test('input-based eth_simulateV1 preserves explicit parent block hashes', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
 		const parentBlockHash = testBytes32('abcd')
 
 		const result = await ethSimulateV1FromInput(ethereum, undefined, toResolvedSimulationInput(createSimulationStateInput()), createDappEthSimulateV1Request(parentBlockHash))
@@ -114,7 +103,6 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 	test('input-based eth_simulateV1 real parent block hash passthrough does not prepare the simulation stack', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
 		const parentBlockHash = testBytes32('abcd')
 		const throwingClient = createEthereumWithThrowingSimulationPreparation()
 
@@ -127,24 +115,18 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 	test('input-based eth_simulateV1 parent block hash classification failure forwards the dapp request', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
 		const parentBlockHash = testBytes32('c0de')
 		requestHandler.ethGetBlockByHashErrorsByHash.set(BigInt(parentBlockHash), new Error('block hash lookup failed'))
 		const throwingClient = createEthereumWithThrowingSimulationPreparation()
-		try {
-			const result = await ethSimulateV1FromInput(throwingClient.ethereum, undefined, toResolvedSimulationInput(createSimulationStateInput()), createDappEthSimulateV1Request(parentBlockHash))
+		const result = await ethSimulateV1FromInput(throwingClient.ethereum, undefined, toResolvedSimulationInput(createSimulationStateInput()), createDappEthSimulateV1Request(parentBlockHash))
 
-			assert.equal(throwingClient.getPrepareCallCount(), 0)
-			assert.equal(requestHandler.ethSimulateV1Calls.at(-1)?.blockStateCallCount, 1)
-			assert.equal(requestHandler.ethSimulateV1Calls.at(-1)?.parentBlockTag, parentBlockHash)
-			assert.equal(result.length, 1)
-		} finally {
-			requestHandler.ethGetBlockByHashErrorsByHash.clear()
-		}
+		assert.equal(throwingClient.getPrepareCallCount(), 0)
+		assert.equal(requestHandler.ethSimulateV1Calls.at(-1)?.blockStateCallCount, 1)
+		assert.equal(requestHandler.ethSimulateV1Calls.at(-1)?.parentBlockTag, parentBlockHash)
+		assert.equal(result.length, 1)
 	})
 
 	test('input-based eth_simulateV1 unknown parent block hash falls back when simulation stack preparation fails', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
 		const parentBlockHash = testBytes32('beef')
 		const throwingClient = createEthereumWithThrowingSimulationPreparation()
 
@@ -157,7 +139,6 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 	test('input-based eth_simulateV1 prepends simulated stack for explicit simulated parent block hashes', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
 		const simulationStateInput = createSimulationStateInput()
 		const simulatedLatestBlock = await getBlockFromInput(simulationStateInput, 'latest')
 		if (simulatedLatestBlock === null) throw new Error('missing simulated latest block')
@@ -172,7 +153,6 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 	test('input-based eth_simulateV1 treats a missing parent block as latest', async () => {
-		requestHandler.ethSimulateV1Calls.length = 0
 		const simulationStateInput = createSimulationStateInput()
 		const simulatedLatestBlock = await getBlockFromInput(simulationStateInput, 'latest')
 		if (simulatedLatestBlock === null) throw new Error('missing simulated latest block')

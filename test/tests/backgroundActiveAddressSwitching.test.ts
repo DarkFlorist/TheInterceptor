@@ -2,6 +2,7 @@ import * as assert from 'node:assert'
 import { describe, test } from 'bun:test'
 import type { WebsiteTabConnections } from '../../app/ts/types/user-interface-types.js'
 import { addressString, confirmedSignerOwnership, createEthereumWithGetBlockCounter, createPort, createRestoringBrowserMockInstaller, loadModules, noopPublishRpcConnectionStatus } from './backgroundEthAccountsTestHarness.js'
+import { waitForBackgroundTasks } from './backgroundTasksTestHarness.js'
 import { hasMessageMethod } from './runtimeMessageMatchers.js'
 
 const installBackgroundBrowserMockForTest = createRestoringBrowserMockInstaller()
@@ -15,7 +16,7 @@ describe('background active address switching', () => {
 	test('confirms a persisted popup address before slow permission work completes', async () => {
 		const browserMock = installBackgroundBrowserMockForTest()
 		const { runtimeMessages } = browserMock
-		const { changeActiveAddress, changeSimulationMode, getSettings, updateUserAddressBookEntries, updateWebsiteAccess } = await loadModules()
+		const { changeActiveAddress, changeSimulationMode, requireSettingsWithReadableNetwork, updateUserAddressBookEntries, updateWebsiteAccess } = await loadModules()
 		const { MessageToPopup } = await import('../../app/ts/types/interceptor-messages.js')
 		const previousAddress = 1n
 		const nextAddress = 2n
@@ -38,7 +39,7 @@ describe('background active address switching', () => {
 		try {
 			await permissionWorkStarted.promise
 			assert.equal(completed, false)
-			assert.equal((await getSettings()).activeSimulationAddress, nextAddress)
+			assert.equal((await requireSettingsWithReadableNetwork()).activeSimulationAddress, nextAddress)
 			const committed = runtimeMessages.map((message) => MessageToPopup.safeParse(message)).find((parsed) => parsed.success && parsed.value.method === 'popup_settingsUpdated')
 			assert.ok(committed?.success && committed.value.method === 'popup_settingsUpdated')
 			if (committed?.success && committed.value.method === 'popup_settingsUpdated') {
@@ -53,9 +54,9 @@ describe('background active address switching', () => {
 		assert.equal(settingsBroadcasts.length, 1, 'One authoritative settings broadcast must cover the entire transition')
 	})
 
-	test('refreshes the cached signing visualization when selecting another Safe on the same chain', async () => {
+	test('refreshes the cached signing visualization when selecting another Gnosis Safe on the same chain', async () => {
 		const { runtimeMessages } = installBackgroundBrowserMockForTest({ handlers: { runtimeMessage: replyVisualizerClosed } })
-		const { changeActiveAddressAndChain, changeSimulationMode, getSettings } = await loadModules()
+		const { changeActiveAddressAndChain, changeSimulationMode, requireSettingsWithReadableNetwork } = await loadModules()
 		const firstSafe = 0x1010101010101010101010101010101010101010n
 		const secondSafe = 0x2020202020202020202020202020202020202020n
 		await changeSimulationMode({ simulationMode: false, activeSigningSafeAddress: firstSafe })
@@ -67,17 +68,19 @@ describe('background active address switching', () => {
 			signingAddressSelection: 'safe',
 			promptForAccessesIfNeeded: false,
 		})
+		// The transition's refresh starts after it settles and runs in the background.
+		await waitForBackgroundTasks()
 
-		assert.equal((await getSettings()).activeSigningSafeAddress, secondSafe)
+		assert.equal((await requireSettingsWithReadableNetwork()).activeSigningSafeAddress, secondSafe)
 		assert.equal(runtimeMessages.some(isVisualizerOpenRequest), true)
 	})
 
-	test('refreshes the cached signing visualization when the active Safe context changes chain', async () => {
+	test('refreshes the cached signing visualization when the active Gnosis Safe context changes chain', async () => {
 		const { runtimeMessages } = installBackgroundBrowserMockForTest({ handlers: { runtimeMessage: replyVisualizerClosed } })
-		const { changeActiveAddressAndChain, changeSimulationMode, getSettings } = await loadModules()
+		const { changeActiveAddressAndChain, changeSimulationMode, requireSettingsWithReadableNetwork } = await loadModules()
 		const safeAddress = 0x3030303030303030303030303030303030303030n
 		await changeSimulationMode({ simulationMode: false, activeSigningSafeAddress: safeAddress })
-		const previousNetwork = (await getSettings()).activeRpcNetwork
+		const previousNetwork = (await requireSettingsWithReadableNetwork()).activeRpcNetwork
 		const nextNetwork = {
 			...previousNetwork,
 			name: 'Other chain',
@@ -92,8 +95,10 @@ describe('background active address switching', () => {
 			rpcNetwork: nextNetwork,
 			promptForAccessesIfNeeded: false,
 		})
+		// The transition's refresh starts after it settles and runs in the background.
+		await waitForBackgroundTasks()
 
-		assert.equal((await getSettings()).activeSigningSafeAddress, safeAddress)
+		assert.equal((await requireSettingsWithReadableNetwork()).activeSigningSafeAddress, safeAddress)
 		assert.equal(runtimeMessages.some(isVisualizerOpenRequest), true)
 	})
 
@@ -102,7 +107,7 @@ describe('background active address switching', () => {
 		const {
 			changeActiveAddress,
 			changeSimulationMode,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			saveCurrentTabId,
 			setUseSignersAddressAsActiveAddress,
 			updateTabState,
@@ -126,7 +131,7 @@ describe('background active address switching', () => {
 			},
 			{
 				type: 'safe',
-				name: 'Unowned Safe',
+				name: 'Unowned Gnosis Safe',
 				address: unownedSafe,
 				chainId: 1n,
 				entrySource: 'User',
@@ -135,7 +140,7 @@ describe('background active address switching', () => {
 			},
 			{
 				type: 'safe',
-				name: 'Unverified Safe',
+				name: 'Unverified Gnosis Safe',
 				address: unverifiedSafe,
 				chainId: 1n,
 				entrySource: 'User',
@@ -159,17 +164,17 @@ describe('background active address switching', () => {
 			data: { activeAddress: unverifiedSafe, simulationMode: false },
 		})
 
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 		assert.equal(readStoredValue('activeSigningAddress'), signerAddress)
 		assert.equal(settings.useSignersAddressAsActiveAddress, true)
 	})
 
-	test('rejects a wrong-chain Safe selected through a simulation-mode popup bypass', async () => {
+	test('rejects a wrong-chain Gnosis Safe selected through a simulation-mode popup bypass', async () => {
 		installBackgroundBrowserMockForTest()
 		const {
 			changeActiveAddress,
 			changeSimulationMode,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			updateUserAddressBookEntries,
 		} = await loadModules()
 		const originalAddress = 0x3131313131313131313131313131313131313131n
@@ -177,7 +182,7 @@ describe('background active address switching', () => {
 		await changeSimulationMode({ simulationMode: true, activeSimulationAddress: originalAddress })
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Wrong-chain Safe',
+			name: 'Wrong-chain Gnosis Safe',
 			address: wrongChainSafe,
 			chainId: 10n,
 			entrySource: 'User',
@@ -197,24 +202,24 @@ describe('background active address switching', () => {
 				message: 'The selected Gnosis Safe is configured for another chain.',
 			},
 		)
-		assert.equal((await getSettings()).activeSimulationAddress, originalAddress)
+		assert.equal((await requireSettingsWithReadableNetwork()).activeSimulationAddress, originalAddress)
 	})
 
-	test('does not classify a signer EOA as a Safe from another chain', async () => {
+	test('does not classify a signer EOA as a Gnosis Safe from another chain', async () => {
 		const { readStoredValue } = installBackgroundBrowserMockForTest()
 		const {
 			changeActiveAddressAndChain,
 			activateAddressSelection,
 			changeSimulationMode,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			updateUserAddressBookEntries,
 		} = await loadModules()
 		const signerAddress = 0x4141414141414141414141414141414141414141n
 		await changeSimulationMode({ simulationMode: false, activeSigningAddress: undefined, activeSigningSafeAddress: undefined })
-		const activeChainId = (await getSettings()).activeRpcNetwork.chainId
+		const activeChainId = (await requireSettingsWithReadableNetwork()).activeRpcNetwork.chainId
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Other-chain Safe with signer address',
+			name: 'Other-chain Gnosis Safe with signer address',
 			address: signerAddress,
 			chainId: activeChainId + 1n,
 			entrySource: 'User',
@@ -230,13 +235,13 @@ describe('background active address switching', () => {
 			promptForAccessesIfNeeded: false,
 		})
 
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 		assert.equal(readStoredValue('activeSigningAddress'), signerAddress)
 		assert.equal(settings.activeSigningSafeAddress, undefined)
 
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Current-chain Safe with signer address',
+			name: 'Current-chain Gnosis Safe with signer address',
 			address: signerAddress,
 			chainId: activeChainId,
 			entrySource: 'User',
@@ -249,16 +254,16 @@ describe('background active address switching', () => {
 			promptForAccessesIfNeeded: false,
 		})
 		assert.equal(readStoredValue('activeSigningAddress'), signerAddress)
-		assert.equal((await getSettings()).activeSigningSafeAddress, undefined)
+		assert.equal((await requireSettingsWithReadableNetwork()).activeSigningSafeAddress, undefined)
 	})
 
-	test('clears a stale signing-mode Safe when the popup selects a disconnected signer', async () => {
+	test('clears a stale signing-mode Gnosis Safe when the popup selects a disconnected signer', async () => {
 		installBackgroundBrowserMockForTest()
 		const {
 			changeActiveAddress,
 			changeSimulationMode,
 			getActiveAddress,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			saveCurrentTabId,
 			setUseSignersAddressAsActiveAddress,
 			updateTabState,
@@ -271,7 +276,7 @@ describe('background active address switching', () => {
 		await setUseSignersAddressAsActiveAddress(false)
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Disconnected Safe',
+			name: 'Disconnected Gnosis Safe',
 			address: safeAddress,
 			chainId: 1n,
 			entrySource: 'User',
@@ -287,12 +292,12 @@ describe('background active address switching', () => {
 			data: { activeAddress: 'signer', simulationMode: false },
 		})
 
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 		assert.equal(settings.activeSigningSafeAddress, undefined)
 		assert.equal(await getActiveAddress(settings, tabId), undefined)
 	})
 
-	test('remembers whether a signer account last selected its Safe or the external EOA', async () => {
+	test('remembers whether a signer account last selected its Gnosis Safe or the external EOA', async () => {
 		installBackgroundBrowserMockForTest()
 		const {
 			changeActiveAddress,
@@ -308,7 +313,7 @@ describe('background active address switching', () => {
 		await changeSimulationMode({ simulationMode: false, activeSigningAddress: signerAddress })
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Signer Safe',
+			name: 'Signer Gnosis Safe',
 			address: safeAddress,
 			chainId: 1n,
 			entrySource: 'User',
@@ -364,14 +369,14 @@ describe('background active address switching', () => {
 		assert.deepEqual(messages.find((message) => message.method === 'accountsChanged')?.result, ['0x2222222222222222222222222222222222222222'])
 	})
 
-	test('advertises the signer account when switching from a Safe to the MetaMask address', async () => {
+	test('advertises the signer account when switching from a Gnosis Safe to the MetaMask address', async () => {
 		// The signer refresh only reaches website tabs that still exist, so this test opens its tab 173.
 		installBackgroundBrowserMockForTest({ tabs: [{ id: 173 }] })
 		const {
 			changeActiveAddress,
 			changeSimulationMode,
 			getActiveAddress,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			handleInterceptedRequest,
 			saveCurrentTabId,
 			setUseSignersAddressAsActiveAddress,
@@ -389,7 +394,7 @@ describe('background active address switching', () => {
 		await setUseSignersAddressAsActiveAddress(false)
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Treasury Safe',
+			name: 'Treasury Gnosis Safe',
 			address: safeAddress,
 			chainId: 1n,
 			entrySource: 'User',
@@ -437,13 +442,13 @@ describe('background active address switching', () => {
 		const accountChanges = messages.filter((message) => message.method === 'accountsChanged')
 		assert.equal(accountChanges.length > 0, true)
 		assert.deepEqual(accountChanges.at(-1)?.result, [addressString(signerAddress)])
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 		assert.equal(settings.activeSimulationAddress, safeAddress)
 		assert.equal(settings.activeSigningSafeAddress, undefined)
 		assert.equal((await getActiveAddress(settings, socket.tabId))?.address, signerAddress)
 	})
 
-	test('clears dapp accounts and finishes opening access approval when the active address is unapproved', async () => {
+	test('clears dapp accounts before deferred access approval opens for an unapproved address', async () => {
 		installBackgroundBrowserMockForTest()
 		const {
 			changeActiveAddressAndChain,
@@ -483,6 +488,7 @@ describe('background active address switching', () => {
 		assert.deepEqual(messages.map((message) => message.method), ['accountsChanged', 'disconnect'])
 		assert.deepEqual(messages[0]?.result, [])
 		assert.equal(websiteTabConnections.get(socket.tabId)?.connections[connectionKey]?.approved, false)
+		await waitForBackgroundTasks()
 		const pendingRequest = (await getPendingAccessRequests()).find((request) => request.requestAccessToAddress?.address === nextAccount)
 		if (pendingRequest === undefined) throw new Error('Missing address access request')
 		assert.equal(pendingRequest.requestAccessToAddress?.address, nextAccount)
@@ -505,7 +511,7 @@ describe('background active address switching', () => {
 		const {
 			changeSimulationMode,
 			enableSimulationMode,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			saveCurrentTabId,
 			setUseSignersAddressAsActiveAddress,
 			updateTabState,
@@ -528,7 +534,7 @@ describe('background active address switching', () => {
 			method: 'popup_enableSimulationMode',
 			data: false,
 		})
-		const signingSettings = await getSettings()
+		const signingSettings = await requireSettingsWithReadableNetwork()
 		assert.equal(signingSettings.simulationMode, false)
 		assert.equal(signingSettings.activeSimulationAddress, simulationAddress)
 		assert.equal(signingSettings.activeSigningSafeAddress, undefined)
@@ -538,19 +544,19 @@ describe('background active address switching', () => {
 			data: true,
 		})
 
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 		assert.equal(settings.simulationMode, true)
 		assert.equal(settings.activeSimulationAddress, simulationAddress)
 		assert.equal(settings.useSignersAddressAsActiveAddress, false)
 	})
 
-	test('restores the simulation signer after selecting a Safe in signing mode', async () => {
+	test('restores the simulation signer after selecting a Gnosis Safe in signing mode', async () => {
 		installBackgroundBrowserMockForTest()
 		const {
 			changeActiveAddress,
 			changeSimulationMode,
 			enableSimulationMode,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			saveCurrentTabId,
 			setUseSignersAddressAsActiveAddress,
 			updateTabState,
@@ -563,7 +569,7 @@ describe('background active address switching', () => {
 		await setUseSignersAddressAsActiveAddress(true, signerAddress)
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Signer-owned Safe',
+			name: 'Signer-owned Gnosis Safe',
 			address: safeAddress,
 			chainId: 1n,
 			entrySource: 'User',
@@ -587,7 +593,7 @@ describe('background active address switching', () => {
 			method: 'popup_changeActiveAddress',
 			data: { activeAddress: safeAddress, simulationMode: false },
 		})
-		let settings = await getSettings()
+		let settings = await requireSettingsWithReadableNetwork()
 		assert.equal(settings.activeSigningSafeAddress, safeAddress)
 		assert.equal(settings.activeSimulationAddress, signerAddress)
 
@@ -595,18 +601,18 @@ describe('background active address switching', () => {
 			method: 'popup_enableSimulationMode',
 			data: true,
 		}, { passiveReplyTimeoutMs: 10 })
-		settings = await getSettings()
+		settings = await requireSettingsWithReadableNetwork()
 		assert.equal(settings.activeSimulationAddress, signerAddress)
 		assert.equal(settings.activeSigningSafeAddress, safeAddress)
 	})
 
-	test('keeps simulation and Safe signing addresses independent across mode switches', async () => {
+	test('keeps simulation and Gnosis Safe signing addresses independent across mode switches', async () => {
 		installBackgroundBrowserMockForTest()
 		const {
 			changeSimulationMode,
 			enableSimulationMode,
 			getActiveAddress,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			getTabState,
 			saveCurrentTabId,
 			setUseSignersAddressAsActiveAddress,
@@ -625,7 +631,7 @@ describe('background active address switching', () => {
 		await setUseSignersAddressAsActiveAddress(false)
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Treasury Safe',
+			name: 'Treasury Gnosis Safe',
 			address: safeAddress,
 			chainId: 1n,
 			entrySource: 'User',
@@ -652,7 +658,7 @@ describe('background active address switching', () => {
 			data: false,
 		}, { passiveReplyTimeoutMs: 10 })
 
-		const settings = await getSettings()
+		const settings = await requireSettingsWithReadableNetwork()
 		assert.equal(settings.simulationMode, false)
 		assert.equal(settings.activeSimulationAddress, simulationAddress)
 		assert.equal(settings.activeSigningSafeAddress, undefined)
@@ -667,7 +673,7 @@ describe('background active address switching', () => {
 			data: false,
 		}, { passiveReplyTimeoutMs: 10 })
 
-		const ownedSafeSettings = await getSettings()
+		const ownedSafeSettings = await requireSettingsWithReadableNetwork()
 		assert.equal(ownedSafeSettings.simulationMode, false)
 		assert.equal(ownedSafeSettings.activeSimulationAddress, simulationAddress)
 		assert.equal(ownedSafeSettings.activeSigningSafeAddress, safeAddress)
@@ -677,14 +683,14 @@ describe('background active address switching', () => {
 			method: 'popup_enableSimulationMode',
 			data: true,
 		})
-		const restoredSimulationSettings = await getSettings()
+		const restoredSimulationSettings = await requireSettingsWithReadableNetwork()
 		assert.equal(restoredSimulationSettings.activeSimulationAddress, simulationAddress)
 		assert.equal(restoredSimulationSettings.activeSigningSafeAddress, safeAddress)
 		await enableSimulationMode(simulationServicesOwner, websiteTabConnections, {
 			method: 'popup_enableSimulationMode',
 			data: false,
 		})
-		assert.equal((await getActiveAddress(await getSettings(), socket.tabId))?.address, safeAddress)
+		assert.equal((await getActiveAddress(await requireSettingsWithReadableNetwork(), socket.tabId))?.address, safeAddress)
 
 		await updateTabState(socket.tabId, (previousState) => ({ ...previousState, signerAccounts: [], activeSigningAddress: undefined }))
 		await changeSimulationMode({ simulationMode: true, activeSimulationAddress: simulationAddress, activeSigningAddress: undefined })
@@ -694,7 +700,7 @@ describe('background active address switching', () => {
 			data: false,
 		})
 
-		const noSignerSettings = await getSettings()
+		const noSignerSettings = await requireSettingsWithReadableNetwork()
 		assert.equal(noSignerSettings.simulationMode, false)
 		assert.equal(noSignerSettings.activeSimulationAddress, simulationAddress)
 		assert.equal((await getTabState(socket.tabId)).activeSigningAddress, undefined)
@@ -702,13 +708,13 @@ describe('background active address switching', () => {
 		assert.equal((await getActiveAddress(noSignerSettings, socket.tabId)), undefined)
 	})
 
-	test('switching a Safe to signing mode refreshes only the current signer tab', async () => {
+	test('switching a Gnosis Safe to signing mode refreshes only the current signer tab', async () => {
 		installBackgroundBrowserMockForTest()
 		const {
 			changeSimulationMode,
 			enableSimulationMode,
 			getActiveAddress,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			getSigningAddressPreferences,
 			handleInterceptedRequest,
 			saveCurrentTabId,
@@ -728,7 +734,7 @@ describe('background active address switching', () => {
 		await setUseSignersAddressAsActiveAddress(false)
 		await updateUserAddressBookEntries(() => [{
 			type: 'safe',
-			name: 'Treasury Safe',
+			name: 'Treasury Gnosis Safe',
 			address: safeAddress,
 			chainId: 1n,
 			entrySource: 'User',
@@ -777,7 +783,7 @@ describe('background active address switching', () => {
 		})
 		await accountReply
 
-		const signingSettings = await getSettings()
+		const signingSettings = await requireSettingsWithReadableNetwork()
 		assert.equal(signingSettings.simulationMode, false)
 		assert.equal((await getActiveAddress(signingSettings, currentSocket.tabId))?.address, safeAddress)
 		assert.deepEqual(await getSigningAddressPreferences(), [{

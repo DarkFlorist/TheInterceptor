@@ -1,5 +1,6 @@
 import * as assert from 'assert'
 import { describe, test } from 'bun:test'
+import { flushMicrotasks } from '../harness/async.js'
 
 const defineGlobal = (name: PropertyKey, value: unknown) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true })
 
@@ -38,16 +39,16 @@ async function withSilencedConsole<T>(runWithConsoleSilenced: () => Promise<T>) 
 }
 
 describe('address book migration', () => {
-	test('migrates a legacy Safe signer into simulation and owner metadata before schema parsing drops it', async () => {
+	test('migrates a legacy Gnosis Safe signer into simulation and owner metadata before schema parsing drops it', async () => {
 		let storageSetCount = 0
 		const storageState = installBrowserMock(() => { storageSetCount++ })
 		const { migrateAddressBook } = await import('../../app/ts/background/addressBookMigration.js')
-		const { getUserAddressBookEntries } = await import('../../app/ts/background/storageVariables.js')
+		const { getUserAddressBookEntries } = await import('../../app/ts/background/addressBookStorage.js')
 		const legacySigner = '0x0000000000000000000000000000000000005678'
 		storageState.userAddressBookEntriesV3 = [
 			{
 				type: 'safe',
-				name: 'Legacy Safe',
+				name: 'Legacy Gnosis Safe',
 				address: '0x0000000000000000000000000000000000001234',
 				chainId: '0x1',
 				entrySource: 'User',
@@ -69,18 +70,38 @@ describe('address book migration', () => {
 		const entries = await getUserAddressBookEntries()
 
 		assert.equal(entries[0]?.type, 'safe')
-		if (entries[0]?.type !== 'safe') throw new Error('Expected migrated Safe entry')
+		if (entries[0]?.type !== 'safe') throw new Error('Expected migrated Gnosis Safe entry')
 		assert.equal(entries[0].safeSimulationSignerAddress, BigInt(legacySigner))
 		assert.deepEqual(entries[0].safeSignerAddresses, [BigInt(legacySigner)])
 		assert.equal(entries[1]?.type, 'contract')
 		const storedEntries = storageState.userAddressBookEntriesV3
 		assert.ok(Array.isArray(storedEntries))
-		if (!Array.isArray(storedEntries) || typeof storedEntries[0] !== 'object' || storedEntries[0] === null) throw new Error('Expected serialized migrated Safe entry')
+		if (!Array.isArray(storedEntries) || typeof storedEntries[0] !== 'object' || storedEntries[0] === null) throw new Error('Expected serialized migrated Gnosis Safe entry')
 		assert.equal('safeSignerAddress' in storedEntries[0], false)
 		assert.equal('safeSimulationSignerAddress' in storedEntries[0] && storedEntries[0].safeSimulationSignerAddress, legacySigner)
 		assert.deepEqual('safeSignerAddresses' in storedEntries[0] && storedEntries[0].safeSignerAddresses, [legacySigner])
 		assert.equal('safeSignerAddress' in entries[0], false)
 		assert.equal(storageSetCount, writesAfterMigration)
+	})
+
+	test('waits for a running address book edit instead of writing over it', async () => {
+		const storageState = installBrowserMock()
+		const { migrateAddressBook } = await import('../../app/ts/background/addressBookMigration.js')
+		const { addressBookEditStorageWrite } = await import('../../app/ts/background/addressBookStorage.js')
+		const { runSettingsStorageTransaction } = await import('../../app/ts/background/settingsStorageTransaction.js')
+		const storedBefore = [{ type: 'safe', name: 'Legacy Gnosis Safe', address: '0x0000000000000000000000000000000000001234', chainId: '0x1', entrySource: 'User', useAsActiveAddress: true, safeSignerAddress: '0x0000000000000000000000000000000000005678' }]
+		storageState.userAddressBookEntriesV3 = storedBefore
+		const edit = Promise.withResolvers<void>()
+		const running = runSettingsStorageTransaction(async () => {
+			await edit.promise
+			return { writes: [addressBookEditStorageWrite([])], result: undefined }
+		})
+		const migration = migrateAddressBook()
+		await flushMicrotasks()
+		assert.equal(storageState.userAddressBookEntriesV3, storedBefore)
+		edit.resolve()
+		await Promise.all([running, migration])
+		assert.deepEqual(storageState.userAddressBookEntriesV3, [])
 	})
 
 	test('migrates valid V1 entries through to V3', async () => {
@@ -121,13 +142,13 @@ describe('address book migration', () => {
 		)
 	})
 
-	test('preserves legacy Safe signer metadata while migrating V2 entries to V3', async () => {
+	test('preserves legacy Gnosis Safe signer metadata while migrating V2 entries to V3', async () => {
 		const storageState = installBrowserMock()
 		const { migrateAddressBook } = await import('../../app/ts/background/addressBookMigration.js')
 		const legacySigner = '0x0000000000000000000000000000000000005678'
 		storageState.userAddressBookEntriesV2 = [{
 			type: 'safe',
-			name: 'Legacy V2 Safe',
+			name: 'Legacy V2 Gnosis Safe',
 			address: '0x0000000000000000000000000000000000001234',
 			chainId: '0x1',
 			entrySource: 'User',
@@ -140,7 +161,7 @@ describe('address book migration', () => {
 		assert.equal(storageState.userAddressBookEntriesV2, undefined)
 		const migratedEntries = storageState.userAddressBookEntriesV3
 		assert.ok(Array.isArray(migratedEntries))
-		if (!Array.isArray(migratedEntries) || typeof migratedEntries[0] !== 'object' || migratedEntries[0] === null) throw new Error('Expected migrated V2 Safe entry')
+		if (!Array.isArray(migratedEntries) || typeof migratedEntries[0] !== 'object' || migratedEntries[0] === null) throw new Error('Expected migrated V2 Gnosis Safe entry')
 		assert.equal('safeSignerAddress' in migratedEntries[0], false)
 		assert.equal('safeSimulationSignerAddress' in migratedEntries[0] && migratedEntries[0].safeSimulationSignerAddress, legacySigner)
 		assert.deepEqual('safeSignerAddresses' in migratedEntries[0] && migratedEntries[0].safeSignerAddresses, [legacySigner])
@@ -183,4 +204,23 @@ describe('address book migration', () => {
 		assert.equal(migratedEntries.some((entry) => typeof entry === 'object' && entry !== null && 'name' in entry && 'type' in entry && entry.name === 'Preserved contact' && entry.type === 'contact'), true)
 		assert.equal(migratedEntries.some((entry) => typeof entry === 'object' && entry !== null && 'name' in entry && 'type' in entry && entry.name === 'Invalid token' && entry.type === 'contract'), true)
 	})
+})
+
+test('a restart before legacy key cleanup cannot replay the previous address name', async () => {
+	const storage = installBrowserMock()
+	const { migrateAddressBook } = await import('../../app/ts/background/addressBookMigration.js')
+	const contact = { type: 'contact', name: 'Previous', entrySource: 'User', address: '0x0000000000000000000000000000000000001234', chainId: '0x1', useAsActiveAddress: false }
+	storage.userAddressBookEntriesV2 = [contact]
+	const remove = browser.storage.local.remove
+	browser.storage.local.remove = async () => { throw new Error('interrupted cleanup') }
+	try {
+		await assert.rejects(migrateAddressBook(), /interrupted cleanup/)
+	} finally {
+		browser.storage.local.remove = remove
+	}
+	assert.deepEqual(storage.userAddressBookEntriesV2, [])
+	const edited = [{ ...contact, name: 'Edited' }]
+	storage.userAddressBookEntriesV3 = edited
+	await migrateAddressBook()
+	assert.deepEqual(storage.userAddressBookEntriesV3, edited)
 })

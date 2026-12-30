@@ -1,12 +1,19 @@
+import { INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE } from '../../app/shared/ts/bridgeWireProtocol.js'
 import * as assert from 'assert'
 import { test } from 'bun:test'
-import { acknowledgeAndTrackBridgeRequest, INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE } from '../../app/ts/background/bridgeRequestDelivery.js'
+import * as ts from 'typescript'
+import { waitFor } from '../harness/async.js'
+import { acknowledgeAndTrackBridgeRequest } from '../../app/ts/background/bridgeRequestDelivery.js'
+import { getManifestV2DocumentStartScriptPath } from '../../app/ts/utils/contentScriptInjectionArtifacts.js'
+import { INTERCEPTOR_DIAGNOSTIC_REQUEST } from '../../app/ts/utils/requests.js'
+import { generateInpageArtifacts, inlineMetamaskCompatibilityModeAtPageLoad } from '../../scripts/inline-inpage-document-start.mts'
 
 type ContentScriptMockState = {
 	readonly backgroundMessageListeners: ((message: unknown) => void)[]
 	readonly runtimeMessageListeners: ((message: unknown) => unknown)[]
 	readonly disconnectListeners: (() => void)[]
 	readonly eventListeners: Map<string, EventListenerOrEventListenerObject[]>
+	readonly injectedScripts: readonly { readonly src: string, readonly textContent: string }[]
 	readonly postedMessages: unknown[]
 	readonly connectionNames: string[]
 	readonly runtime: { lastError: { message?: string } | undefined }
@@ -16,9 +23,11 @@ type ContentScriptMockState = {
 
 type ContentScriptSource = 'manifest-v2-document-start' | 'standalone-listener'
 let contentScriptMockImportId = 0
+// A stand-in provider with the compatibility-mode marker the build fills in, so tests can tell which mode's provider document-start inlined.
+const stubPageWorldProviderSource = 'const metamaskCompatibilityModeAtPageLoad = false // [[metamaskCompatibilityModeAtPageLoad]]'
 const contentScriptListenerGlobalKey = Symbol.for('TheInterceptor.listenContentScript')
 
-async function withContentScriptMock(source: ContentScriptSource, run: (state: ContentScriptMockState) => Promise<void>, legacyListenerDescriptor: PropertyDescriptor | undefined = undefined) {
+async function withContentScriptMock(source: ContentScriptSource, run: (state: ContentScriptMockState) => Promise<void>, legacyListenerDescriptor: PropertyDescriptor | undefined = undefined, metamaskCompatibilityMode = false) {
 	const browserDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'browser')
 	const addEventListenerDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'addEventListener')
 	const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document')
@@ -28,6 +37,7 @@ async function withContentScriptMock(source: ContentScriptSource, run: (state: C
 	const runtimeMessageListeners: ((message: unknown) => unknown)[] = []
 	const disconnectListeners: (() => void)[] = []
 	const eventListeners = new Map<string, EventListenerOrEventListenerObject[]>()
+	const injectedScripts: { readonly src: string, readonly textContent: string }[] = []
 	const postedMessages: unknown[] = []
 	const connectionNames: string[] = []
 	const runtime: { lastError: { message?: string } | undefined } = { lastError: undefined }
@@ -65,25 +75,42 @@ async function withContentScriptMock(source: ContentScriptSource, run: (state: C
 	if (legacyListenerDescriptor !== undefined) Object.defineProperty(globalThis, 'listenContentScript', legacyListenerDescriptor)
 	const scriptContainer = {
 		children: [{}, {}],
-		insertBefore: () => undefined,
+		// An inline provider marks its script element as soon as it runs; this mock does not run it, so it sets that mark itself as a page without a blocking CSP would.
+		insertBefore: (script: { readonly src: string, readonly textContent: string, readonly setAttribute: (name: string, value: string) => void }) => {
+			if (script.src === '') script.setAttribute('data-interceptor-provider-ran', '')
+			injectedScripts.push({ src: script.src, textContent: script.textContent })
+		},
 		removeChild: () => undefined,
 	}
 	Object.defineProperty(globalThis, 'document', { configurable: true, writable: true, value: {
 		head: scriptContainer,
 		documentElement: scriptContainer,
-		createElement: () => ({
-			setAttribute: () => undefined,
-			src: '',
-			textContent: '',
-		}),
+		createElement: () => {
+			const attributes = new Set<string>()
+			return {
+				src: '',
+				textContent: '',
+				setAttribute: (name: string) => { attributes.add(name) },
+				hasAttribute: (name: string) => attributes.has(name),
+			}
+		},
 	} })
 
 	try {
 		contentScriptMockImportId += 1
 		await import(`../../app/inpage/ts/listenContentScript.js?shared-background-port-recovery-${ contentScriptMockImportId }`)
-		if (source === 'manifest-v2-document-start') await import(`../../app/inpage/ts/document_start.js?manifest-v2-background-port-recovery-${ contentScriptMockImportId }`)
+		if (source === 'manifest-v2-document-start') {
+			const documentStartTypeScript = await Bun.file(new URL('../../app/inpage/ts/document_start.ts', import.meta.url)).text()
+			const compilerOptions = { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 }
+			const compiledDocumentStart = ts.transpileModule(documentStartTypeScript, {
+				compilerOptions,
+			}).outputText
+			const generatedDocumentStart = generateInpageArtifacts(compiledDocumentStart, (mode) => inlineMetamaskCompatibilityModeAtPageLoad(stubPageWorldProviderSource, mode)).find(({ path }) => path === getManifestV2DocumentStartScriptPath(metamaskCompatibilityMode))
+			if (generatedDocumentStart === undefined) throw new Error('Missing generated document-start script')
+			Function(generatedDocumentStart.source)()
+		}
 		else await import(`../../app/inpage/ts/listenContentScriptBootstrap.js?background-port-recovery-${ contentScriptMockImportId }`)
-		await run({ backgroundMessageListeners, runtimeMessageListeners, disconnectListeners, eventListeners, postedMessages, connectionNames, runtime, getConnectionCount: () => connectionCount, failNextPost: () => { shouldFailNextPost = true } })
+		await run({ backgroundMessageListeners, runtimeMessageListeners, disconnectListeners, eventListeners, injectedScripts, postedMessages, connectionNames, runtime, getConnectionCount: () => connectionCount, failNextPost: () => { shouldFailNextPost = true } })
 	} finally {
 		if (browserDescriptor === undefined) Reflect.deleteProperty(globalThis, 'browser')
 		else Object.defineProperty(globalThis, 'browser', browserDescriptor)
@@ -205,7 +232,7 @@ async function verifyRequestQueuedDuringReconnect(source: ContentScriptSource) {
 		}), { reconnected: true })
 		assert.equal(getConnectionCount(), 2)
 		assert.equal(postedMessages.length, 1)
-		assert.deepEqual(postedMessages[0], { data: {
+		assert.deepEqual(postedMessages[0], { supportsReceipts: true, data: {
 			interceptorRequest: true,
 			method: 'eth_sendTransaction',
 			params: [],
@@ -237,7 +264,7 @@ async function verifyAcknowledgedReplayableRequestReplayedUntilMarkedSettled(sou
 	await withContentScriptMock(source, async ({ backgroundMessageListeners, disconnectListeners, eventListeners, postedMessages, getConnectionCount }) => {
 		const inpageBridge = await dispatchBridgeRequest(eventListeners, 'example_replayableMethod', true, true)
 		assert.equal(postedMessages.length, 1)
-		assert.deepEqual(postedMessages[0], { data: {
+		assert.deepEqual(postedMessages[0], { supportsReceipts: true, data: {
 			interceptorRequest: true,
 			method: 'example_replayableMethod',
 			params: [],
@@ -325,9 +352,9 @@ async function verifyRetainedRequestsReplayBeforeNewerPendingRequests(source: Co
 		const replayHandling = postedMessages.slice(2).map((message) => {
 			const requestId = getPostedBridgeRequestId(message)
 			if (requestId === undefined) throw new Error('Missing replayed bridge request ID')
-			return acknowledgeAndTrackBridgeRequest(latestReceivedRequestIds, 'replacement-socket', requestId, () => undefined)
+			return acknowledgeAndTrackBridgeRequest(latestReceivedRequestIds, 'replacement-socket', { requestId, method: 'example_pendingMethod' }, () => undefined)
 		})
-		assert.deepEqual(replayHandling, [true, true])
+		assert.deepEqual(replayHandling, ['handle', 'handle'])
 		channel.port1.close()
 		channel.port2.close()
 	})
@@ -372,7 +399,7 @@ async function verifyAcknowledgementAdvancesQueuedRequests(source: ContentScript
 		await new Promise((resolve) => setTimeout(resolve, 0))
 
 		assert.equal(postedMessages.length, 1)
-		assert.deepEqual(postedMessages[0], { data: {
+		assert.deepEqual(postedMessages[0], { supportsReceipts: true, data: {
 			interceptorRequest: true,
 			method: 'eth_sendTransaction',
 			params: [],
@@ -383,7 +410,7 @@ async function verifyAcknowledgementAdvancesQueuedRequests(source: ContentScript
 		assert.equal(postedMessages.length, 1)
 		backgroundMessageListeners[0]?.({ type: INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE, requestId: 1 })
 		assert.equal(postedMessages.length, 2)
-		assert.deepEqual(postedMessages[1], { data: {
+		assert.deepEqual(postedMessages[1], { supportsReceipts: true, data: {
 			interceptorRequest: true,
 			method: 'eth_sendTransaction',
 			params: [],
@@ -426,6 +453,14 @@ if (process.env.INTERCEPTOR_CONTENT_SCRIPT_RECONNECT_TEST_CHILD === 'true') {
 
 	test('manifest v2 document-start content script recovers its background port without reconnect churn', async () => {
 		await verifyContentScriptReconnect('manifest-v2-document-start')
+	})
+
+	test('manifest v2 document-start injects the inline provider for the active compatibility mode', async () => {
+		await withContentScriptMock('manifest-v2-document-start', async ({ injectedScripts }) => {
+			assert.equal(injectedScripts.length, 1)
+			assert.equal(injectedScripts[0]?.src, '')
+			assert.equal(injectedScripts[0]?.textContent.includes('const metamaskCompatibilityModeAtPageLoad = true'), true)
+		}, undefined, true)
 	})
 
 	test('standalone content script queues requests while its background port reconnects', async () => {
@@ -500,6 +535,44 @@ if (process.env.INTERCEPTOR_CONTENT_SCRIPT_RECONNECT_TEST_CHILD === 'true') {
 		await verifyStalePortAcknowledgementIsIgnored('manifest-v2-document-start')
 	})
 
+	test('reconnect probes an acknowledged operation without repeating its parameters', async () => {
+		await withContentScriptMock('standalone-listener', async ({ eventListeners, disconnectListeners, backgroundMessageListeners, postedMessages }) => {
+			await dispatchBridgeRequest(eventListeners, 'eth_sendTransaction')
+			backgroundMessageListeners[0]?.({ type: INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE, worker: 'previous', requestId: 1 })
+			disconnectListeners[0]?.()
+			assert.deepEqual(postedMessages[1], { type: 'interceptor_bridge_recover', worker: 'previous', method: 'eth_sendTransaction', requestId: 1 })
+		})
+	})
+
+	test('reconnect does not probe an operation that the background handed over to the wallet', async () => {
+		await withContentScriptMock('standalone-listener', async ({ eventListeners, disconnectListeners, backgroundMessageListeners, postedMessages }) => {
+			const inpageBridge = await dispatchBridgeRequest(eventListeners, 'eth_sendTransaction', false, true)
+			backgroundMessageListeners[0]?.({ type: INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE, worker: 'previous', requestId: 1 })
+			backgroundMessageListeners[0]?.({ interceptorApproved: true, type: 'forwardToSigner', method: 'eth_sendTransaction', params: [], requestId: 1, bridgeRequestHandedOver: true })
+			disconnectListeners[0]?.()
+			assert.equal(postedMessages.length, 1)
+			await waitFor(() => inpageBridge.receivedMessages.length === 1)
+			assert.deepEqual(inpageBridge.receivedMessages, [{ interceptorApproved: true, type: 'forwardToSigner', method: 'eth_sendTransaction', params: [], requestId: 1 }])
+			inpageBridge.close()
+		})
+	})
+
+	test.each([
+		{ request: 'a replayable request', replayOnDisconnect: true },
+		{ request: 'an acknowledged operation', replayOnDisconnect: false },
+	])('reconnect does not resend $request whose reply reached the page but whose receipt could not be sent', async ({ replayOnDisconnect }) => {
+		await withContentScriptMock('standalone-listener', async ({ eventListeners, disconnectListeners, backgroundMessageListeners, postedMessages, failNextPost }) => {
+			const inpageBridge = await dispatchBridgeRequest(eventListeners, 'eth_sendTransaction', replayOnDisconnect, true)
+			backgroundMessageListeners[0]?.({ type: INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE, worker: 'previous', requestId: 1 })
+			failNextPost()
+			backgroundMessageListeners[0]?.({ interceptorApproved: true, type: 'result', method: 'eth_sendTransaction', result: '0x1', requestId: 1, bridgeRequestSettled: true, deliveryId: 'delivery' })
+			disconnectListeners[0]?.()
+			assert.equal(postedMessages.length, 1)
+			await waitFor(() => inpageBridge.receivedMessages.length === 1)
+			inpageBridge.close()
+		})
+	})
+
 	test('does not redefine a non-configurable legacy content script listener', async () => {
 		const legacyListener = () => undefined
 		await withContentScriptMock('standalone-listener', async ({ getConnectionCount }) => {
@@ -507,6 +580,19 @@ if (process.env.INTERCEPTOR_CONTENT_SCRIPT_RECONNECT_TEST_CHILD === 'true') {
 			assert.equal(getConnectionCount(), 1)
 		}, { configurable: false, value: legacyListener })
 	})
+	for (const source of ['standalone-listener', 'manifest-v2-document-start'] as const) {
+		test(`${ source } emits the diagnostic identity owned by the request protocol`, async () => {
+			await withContentScriptMock(source, async ({ backgroundMessageListeners, postedMessages }) => {
+				backgroundMessageListeners[0]?.({ malformed: true })
+				const [posted] = postedMessages
+				assert.ok(typeof posted === 'object' && posted !== undefined && posted !== null && 'data' in posted)
+				const data = posted.data
+				assert.ok(typeof data === 'object' && data !== undefined && data !== null && 'requestId' in data && 'method' in data)
+				assert.deepEqual({ requestId: data.requestId, method: data.method }, INTERCEPTOR_DIAGNOSTIC_REQUEST)
+			})
+		})
+	}
+
 } else {
 	test('content script reconnect scenarios pass in an isolated browser-global harness', async () => {
 		const child = Bun.spawn([process.execPath, 'test', import.meta.path], {

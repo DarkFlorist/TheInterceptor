@@ -1,5 +1,7 @@
 import * as assert from 'node:assert'
 import { describe, test } from 'bun:test'
+import { waitForBackgroundTasks } from './backgroundTasksTestHarness.js'
+import { withSilencedConsole } from './consoleSilence.js'
 import { confirmedSignerOwnership, createEthereumWithGetBlockCounter, createPort, createRestoringBrowserMockInstaller, loadModules, noopPublishRpcConnectionStatus, waitForPortMessageCount } from './backgroundEthAccountsTestHarness.js'
 
 const installBackgroundBrowserMockForTest = createRestoringBrowserMockInstaller()
@@ -16,7 +18,7 @@ describe('background wallet_requestPermissions and wallet_revokePermissions', ()
 			updateTabState,
 			getPendingAccessRequests,
 			resolveInterceptorAccess,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
@@ -58,7 +60,7 @@ describe('background wallet_requestPermissions and wallet_revokePermissions', ()
 		)
 		await siteApprovalResolution
 
-		const access = (await getSettings()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
+		const access = (await requireSettingsWithReadableNetwork()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
 		assert.equal(access?.access, true)
 		assert.deepEqual(access?.addressAccess, [{ address: account, access: true }])
 	})
@@ -74,7 +76,7 @@ describe('background wallet_requestPermissions and wallet_revokePermissions', ()
 			updateTabState,
 			getPendingAccessRequests,
 			resolveInterceptorAccess,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
@@ -126,7 +128,7 @@ describe('background wallet_requestPermissions and wallet_revokePermissions', ()
 			}],
 			invoker: websiteOrigin,
 		}])
-		const access = (await getSettings()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
+		const access = (await requireSettingsWithReadableNetwork()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
 		assert.equal(access?.access, true)
 		assert.deepEqual(access?.addressAccess, [{ address: account, access: true }])
 	})
@@ -140,7 +142,7 @@ describe('background wallet_requestPermissions and wallet_revokePermissions', ()
 			setUseSignersAddressAsActiveAddress,
 			updateWebsiteAccess,
 			getPendingAccessRequests,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 			resolveInterceptorAccess,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
@@ -191,7 +193,7 @@ describe('background wallet_requestPermissions and wallet_revokePermissions', ()
 			invoker: websiteOrigin,
 		}])
 		assert.equal((await getPendingAccessRequests()).length, 0)
-		assert.deepEqual((await getSettings()).websiteAccess[0]?.addressAccess, [{ address: account, access: true }])
+		assert.deepEqual((await requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, [{ address: account, access: true }])
 	})
 
 	test('does not bypass access for wallet_requestPermissions with unsupported permission keys', async () => {
@@ -203,7 +205,7 @@ describe('background wallet_requestPermissions and wallet_revokePermissions', ()
 			setUseSignersAddressAsActiveAddress,
 			updateWebsiteAccess,
 			getPendingAccessRequests,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
@@ -232,7 +234,7 @@ describe('background wallet_requestPermissions and wallet_revokePermissions', ()
 
 		assert.equal(connection.approved, false)
 		assert.equal((await getPendingAccessRequests()).length, 1)
-		assert.equal((await getSettings()).websiteAccess[0]?.addressAccess, undefined)
+		assert.equal((await requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, undefined)
 	})
 
 	test('first-time wallet_requestPermissions uses one dialog that identifies the address', async () => {
@@ -244,7 +246,7 @@ describe('background wallet_requestPermissions and wallet_revokePermissions', ()
 			setUseSignersAddressAsActiveAddress,
 			getPendingAccessRequests,
 			resolveInterceptorAccess,
-			getSettings,
+			requireSettingsWithReadableNetwork,
 		} = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
@@ -310,14 +312,14 @@ describe('background wallet_requestPermissions and wallet_revokePermissions', ()
 			}],
 			invoker: websiteOrigin,
 		}])
-		const access = (await getSettings()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
+		const access = (await requireSettingsWithReadableNetwork()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
 		assert.equal(access?.access, true)
 		assert.deepEqual(access?.addressAccess, [{ address: account, access: true }])
 	})
 
 	test('wallet_revokePermissions clears website account access and keeps the website entry', async () => {
 		installBackgroundBrowserMockForTest()
-		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess, getSettings } = await loadModules()
+		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess, requireSettingsWithReadableNetwork } = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
 		const account = 0x1111111111111111111111111111111111111111n
@@ -348,7 +350,7 @@ describe('background wallet_requestPermissions and wallet_revokePermissions', ()
 		const revokeReplies = messages.filter((message) => message.method === 'wallet_revokePermissions' && message.requestId === 10)
 		assert.equal(revokeReplies.at(-1)?.result, null)
 		assert.equal(websiteTabConnections.get(socket.tabId)?.connections[connectionKey]?.approved, false)
-		const access = (await getSettings()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
+		const access = (await requireSettingsWithReadableNetwork()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
 		assert.notEqual(access, undefined)
 		assert.equal(access?.website.websiteOrigin, websiteOrigin)
 		assert.equal(access?.access, undefined)
@@ -357,7 +359,7 @@ describe('background wallet_requestPermissions and wallet_revokePermissions', ()
 
 	test('wallet_revokePermissions succeeds when the website is already unauthorized', async () => {
 		installBackgroundBrowserMockForTest()
-		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess, getSettings, getPendingAccessRequests } = await loadModules()
+		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess, requireSettingsWithReadableNetwork, getPendingAccessRequests } = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
 		const account = 0x1111111111111111111111111111111111111111n
@@ -383,7 +385,7 @@ describe('background wallet_requestPermissions and wallet_revokePermissions', ()
 
 		const revokeReplies = messages.filter((message) => message.method === 'wallet_revokePermissions' && message.requestId === 11)
 		assert.equal(revokeReplies.at(-1)?.result, null)
-		const access = (await getSettings()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
+		const access = (await requireSettingsWithReadableNetwork()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
 		assert.notEqual(access, undefined)
 		assert.equal(access?.website.websiteOrigin, websiteOrigin)
 		assert.equal(access?.access, false)
@@ -402,7 +404,7 @@ describe('background wallet_requestPermissions and wallet_revokePermissions', ()
 
 	test('wallet_revokePermissions succeeds when the Interceptor is disabled for the website', async () => {
 		installBackgroundBrowserMockForTest()
-		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess, getSettings } = await loadModules()
+		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess, requireSettingsWithReadableNetwork } = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
 		const account = 0x1111111111111111111111111111111111111111n
@@ -428,7 +430,7 @@ describe('background wallet_requestPermissions and wallet_revokePermissions', ()
 
 		const revokeReplies = messages.filter((message) => message.method === 'wallet_revokePermissions' && message.requestId === 12)
 		assert.equal(revokeReplies.at(-1)?.result, null)
-		const access = (await getSettings()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
+		const access = (await requireSettingsWithReadableNetwork()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
 		assert.notEqual(access, undefined)
 		assert.equal(access?.website.websiteOrigin, websiteOrigin)
 		assert.equal(access?.access, undefined)
@@ -438,7 +440,7 @@ describe('background wallet_requestPermissions and wallet_revokePermissions', ()
 
 	test('wallet_revokePermissions rejects unsupported permission params without revoking access', async () => {
 		installBackgroundBrowserMockForTest()
-		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess, getSettings } = await loadModules()
+		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess, requireSettingsWithReadableNetwork } = await loadModules()
 		const websiteOrigin = 'https://example.test'
 		const website = { websiteOrigin, icon: undefined, title: undefined }
 		const account = 0x1111111111111111111111111111111111111111n
@@ -453,14 +455,14 @@ describe('background wallet_requestPermissions and wallet_revokePermissions', ()
 			[connectionKey]: { port, socket, websiteOrigin, approved: true, wantsToConnect: true },
 		} }]])
 		const { simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
-		const unsupportedParams: (readonly unknown[])[] = [
-			[],
-			[{ wallet_switchEthereumChain: {} }],
-			[{ wallet_snap: {} }],
-			[{ eth_accounts: {}, wallet_snap: {} }],
-			[{ eth_accounts: { foo: 1 } }],
+		const unsupportedParams: [unknown[], string][] = [
+			[[], 'Invalid wallet_revokePermissions parameters.'],
+			[[{ wallet_switchEthereumChain: {} }], 'Invalid wallet_revokePermissions parameters.'],
+			[[{ wallet_snap: {} }], 'Invalid wallet_revokePermissions parameters.'],
+			[[{ eth_accounts: {}, wallet_snap: {} }], 'Invalid wallet_revokePermissions parameters.'],
+			[[{ eth_accounts: { foo: 1 } }], 'Invalid wallet_revokePermissions parameters.'],
 		]
-		for (const [index, params] of unsupportedParams.entries()) {
+		for (const [index, [params, expectedMessage]] of unsupportedParams.entries()) {
 			const requestId = 13 + index
 			await handleInterceptedRequest(port, websiteOrigin, website, simulationServicesOwner, socket, {
 				interceptorRequest: true,
@@ -471,11 +473,51 @@ describe('background wallet_requestPermissions and wallet_revokePermissions', ()
 			}, websiteTabConnections, noopPublishRpcConnectionStatus)
 
 			const revokeReplies = messages.filter((message) => message.method === 'wallet_revokePermissions' && message.requestId === requestId)
-			assert.equal(revokeReplies.at(-1)?.error?.code, -32700)
+			assert.deepEqual(revokeReplies.at(-1)?.error, { code: -32602, message: expectedMessage })
 			assert.equal(websiteTabConnections.get(socket.tabId)?.connections[connectionKey]?.approved, true)
-			const access = (await getSettings()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
+			const access = (await requireSettingsWithReadableNetwork()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
 			assert.equal(access?.access, true)
 			assert.deepEqual(access?.addressAccess, [{ address: account, access: true }])
 		}
+	})
+
+	test('wallet_revokePermissions clears its live approval if the post-write settings read fails', async () => {
+		const { browser: { storage: { local } } } = installBackgroundBrowserMockForTest()
+		const modules = await loadModules()
+		const websiteOrigin = 'https://revocation-failure.test'
+		const website = { websiteOrigin }
+		const account = 0x1111111111111111111111111111111111111111n
+		await modules.changeSimulationMode({ simulationMode: true, activeSimulationAddress: account })
+		await modules.setUseSignersAddressAsActiveAddress(false)
+		await modules.updateWebsiteAccess(() => [websiteOrigin, 'https://unrelated.test'].map((websiteOrigin) => ({ website: { websiteOrigin }, access: true, addressAccess: [{ address: account, access: true }] })))
+		const socket = { tabId: 1, connectionName: 0n }
+		const { port, messages } = createPort(socket.tabId)
+		const key = modules.websiteSocketToString(socket)
+		const otherSocket = { tabId: 2, connectionName: 0n }
+		const connections = new Map([
+			[1, { ...confirmedSignerOwnership(socket), connections: { [key]: { port, socket, websiteOrigin, approved: true, wantsToConnect: true } } }],
+			[2, { connections: { [modules.websiteSocketToString(otherSocket)]: { port: createPort(2).port, socket: otherSocket, websiteOrigin: 'https://unrelated.test', approved: true, wantsToConnect: true } } }],
+		])
+		const readFailure = new Error('settings read after revocation failed')
+		let committed = false
+		const readStorage = local.get
+		const writeStorage = local.set
+		local.set = async (items) => {
+			await writeStorage(items)
+			if ('websiteAccess' in items) committed = true
+		}
+		local.get = async (keys) => {
+			if (committed && Array.isArray(keys) && keys.includes('openedPageV2')) throw readFailure
+			return await readStorage(keys)
+		}
+
+		await withSilencedConsole(async () => {
+			await assert.rejects(modules.handleInterceptedRequest(port, websiteOrigin, website, createEthereumWithGetBlockCounter({ count: 0 }).simulationServicesOwner, socket, { interceptorRequest: true, usingInterceptorWithoutSigner: false, uniqueRequestIdentifier: { requestId: 10, requestSocket: socket }, method: 'wallet_revokePermissions', params: [{ eth_accounts: {} }] }, connections, noopPublishRpcConnectionStatus), (error) => error === readFailure)
+			await waitForBackgroundTasks()
+		})
+		assert.equal(committed, true)
+		assert.equal(connections.get(1)?.connections[key]?.approved, false)
+		assert.equal(Object.values(connections.get(2)?.connections ?? {})[0]?.approved, true)
+		assert.equal(messages.some((message) => message.method === 'wallet_revokePermissions' && message.result === null), false)
 	})
 })

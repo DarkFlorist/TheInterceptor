@@ -1,16 +1,21 @@
-import { getForwardedSignerReplyMode } from './forwardedRequestSettlement.js'
-import { type InterceptedRequestForward, InterceptorMessageToInpage, type SubscriptionReplyOrCallBack } from '../types/interceptor-messages.js'
+import { Future } from '../utils/future.js'
+import { INTERCEPTOR_BRIDGE_RECEIPT } from '../../shared/ts/bridgeWireProtocol.js'
+import { type InterceptedRequestForward, serializeInpageReply, serializeInpageCallback, type SubscriptionReplyOrCallBack } from '../types/interceptor-messages.js'
 import { type WebsiteSocket, checkAndThrowRuntimeLastError, isMissingBrowserTargetError } from '../utils/requests.js'
 import type { WebsiteTabConnections } from '../types/user-interface-types.js'
 import { websiteSocketToString } from './backgroundUtils.js'
-import { serialize } from '../types/wire-types.js'
 import { isIgnorablePortLifecycleError } from '../utils/extensionMessaging.js'
 import { attemptDeliveryAfterManifestV2Reconnect, attemptSocketDeliveryAfterManifestV2Reconnect } from './manifestV2Reconnect.js'
 
-function postMessageToPortIfConnected(port: browser.runtime.Port, message: InterceptorMessageToInpage) {
+type OutboundInpageMessage =
+	| { readonly kind: 'reply', readonly value: Parameters<typeof serializeInpageReply>[0] }
+	| { readonly kind: 'callback', readonly value: Parameters<typeof serializeInpageCallback>[0] }
+
+function postMessageToPortIfConnected(port: browser.runtime.Port, message: OutboundInpageMessage, deliveryId?: string) {
 	try {
 		checkAndThrowRuntimeLastError()
-		port.postMessage(serialize(InterceptorMessageToInpage, message) as Object)
+		const encoded = message.kind === 'reply' ? serializeInpageReply(message.value) : serializeInpageCallback(message.value)
+		port.postMessage(deliveryId === undefined ? encoded : Object.assign({}, encoded, { deliveryId }))
 		checkAndThrowRuntimeLastError()
 		return true
 	} catch (error) {
@@ -20,7 +25,32 @@ function postMessageToPortIfConnected(port: browser.runtime.Port, message: Inter
 	}
 }
 
-export function replyToInterceptedRequest(websiteTabConnections: WebsiteTabConnections, message: InterceptedRequestForward) {
+// New listeners acknowledge the handoff to the page's MessagePort. An old listener still uses the original successful-post delivery contract.
+export async function deliverDurableReply(connections: WebsiteTabConnections, message: InterceptedRequestForward) {
+	const socket = message.uniqueRequestIdentifier.requestSocket
+	const connection = connections.get(socket.tabId)?.connections[websiteSocketToString(socket)]
+	if (connection === undefined || !connection.supportsDeliveryReceipts) return replyToInterceptedRequest(connections, message)
+	const { port } = connection
+	const deliveryId = crypto.randomUUID()
+	const receipt = new Future<boolean | 'timeout'>()
+	const onMessage = (data: unknown) => {
+		if (typeof data === 'object' && data !== null && 'type' in data && data.type === INTERCEPTOR_BRIDGE_RECEIPT && 'deliveryId' in data && data.deliveryId === deliveryId) receipt.resolve(true)
+	}
+	const onDisconnect = () => receipt.resolve(false)
+	const deadline = setTimeout(() => receipt.resolve('timeout'), 2000)
+	port.onMessage.addListener(onMessage)
+	port.onDisconnect.addListener(onDisconnect)
+	try {
+		if (!replyToInterceptedRequest(connections, message, deliveryId)) return false
+		return await receipt.asPromise
+	} finally {
+		clearTimeout(deadline)
+		port.onMessage.removeListener(onMessage)
+		port.onDisconnect.removeListener(onDisconnect)
+	}
+}
+
+export function replyToInterceptedRequest(websiteTabConnections: WebsiteTabConnections, message: InterceptedRequestForward, deliveryId?: string) {
 	if (message.type === 'doNotReply') return
 	const tabConnection = websiteTabConnections.get(message.uniqueRequestIdentifier.requestSocket.tabId)
 	const identifier = websiteSocketToString(message.uniqueRequestIdentifier.requestSocket)
@@ -29,20 +59,13 @@ export function replyToInterceptedRequest(websiteTabConnections: WebsiteTabConne
 		const connection = tabConnection.connections[socketAsString]
 		if (connection === undefined) throw new Error('connection was undefined')
 		if (socketAsString !== identifier) continue
-		if (message.type === 'forwardToSigner') {
-			return postMessageToPortIfConnected(connection.port, {
-				...message,
-				interceptorApproved: true,
-				requestId: message.uniqueRequestIdentifier.requestId,
-				signerReplyMode: getForwardedSignerReplyMode(message.method),
-			})
-		}
-		return postMessageToPortIfConnected(connection.port, {
+		const reply = {
 			...message,
-			interceptorApproved: true,
+			interceptorApproved: true as const,
 			requestId: message.uniqueRequestIdentifier.requestId,
-			...(message.type === 'result' ? { bridgeRequestSettled: true as const } : {}),
-		})
+			...(message.type === 'result' ? { bridgeRequestSettled: true as const } : { bridgeRequestHandedOver: true as const }),
+		}
+		return postMessageToPortIfConnected(connection.port, { kind: 'reply', value: reply }, deliveryId)
 	}
 	return false
 }
@@ -52,7 +75,7 @@ export async function replyToInterceptedRequestAfterManifestV2Reconnect(websiteT
 }
 
 export function sendSubscriptionReplyOrCallBackToPort(port: browser.runtime.Port, message: SubscriptionReplyOrCallBack) {
-	return postMessageToPortIfConnected(port, {...message, interceptorApproved: true })
+	return postMessageToPortIfConnected(port, { kind: 'callback', value: { ...message, interceptorApproved: true } })
 }
 
 export function sendSubscriptionReplyOrCallBack(websiteTabConnections: WebsiteTabConnections, socket: WebsiteSocket, message: SubscriptionReplyOrCallBack) {
@@ -63,7 +86,7 @@ export function sendSubscriptionReplyOrCallBack(websiteTabConnections: WebsiteTa
 		const connection = tabConnection.connections[socketAsString]
 		if (connection === undefined) throw new Error('connection was undefined')
 		if (socketAsString !== identifier) continue
-		return postMessageToPortIfConnected(connection.port, { ...message, interceptorApproved: true })
+		return sendSubscriptionReplyOrCallBackToPort(connection.port, message)
 	}
 	return false
 }

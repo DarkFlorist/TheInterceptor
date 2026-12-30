@@ -1,18 +1,20 @@
+import { requireSettingsWithReadableNetwork } from '../settings.js'
 import { METAMASK_ERROR_USER_REJECTED_REQUEST } from '../../utils/constants.js'
-import { Future } from '../../utils/future.js'
 import type { FetchSimulationStackRequestConfirmation } from '../../types/interceptor-messages.js'
-import type { WebsiteTabConnections } from '../../types/user-interface-types.js'
+import type { PendingFetchSimulationStackRequestPromise, WebsiteTabConnections } from '../../types/user-interface-types.js'
 import { getHtmlFile, sendPopupMessageToOpenWindows, websiteSocketToString } from '../backgroundUtils.js'
 import { getSimulationInputHash } from '../../utils/simulationFingerprint.js'
-import { getFetchSimulationStackRequestPromise, setFetchSimulationStackRequestPromise } from '../storageVariables.js'
+import { clearFetchSimulationStackRequestPromiseIfOwnedBy, getFetchSimulationStackRequestPromise, setFetchSimulationStackRequestPromise } from '../dialogRequestStorage.js'
 import { type InterceptedRequest, type UniqueRequestIdentifier, type WebsiteSocket, doesUniqueRequestIdentifiersMatch } from '../../utils/requests.js'
-import { replyToInterceptedRequest } from '../messageSending.js'
+import { answerStoredDialogRequest } from '../dialogRequestLock.js'
+import { attemptQueuedTerminalReplyDelivery, queueTerminalReply } from '../terminalReplyDelivery.js'
 import type { GetSimulationStack, SimulationStackVersion } from '../../types/JsonRpc-types.js'
 import type { PopupOrTabId, Website } from '../../types/websiteAccessTypes.js'
 import type { ResolvedSimulationInput, ResolvedSimulationState } from '../../types/visualizer-types.js'
 import { getSimulatedStackV1, getSimulatedStackV2 } from '../../simulation/SimulationStackExtraction.js'
 import { getAddressToMakeRich } from '../../simulation/services/SimulationModeEthereumClientService.js'
 import { assertNever } from '../../utils/typescript.js'
+import { type PendingDialogReply, createPendingDialogReply } from './pendingDialogReply.js'
 import { type PopupOrTab, addWindowTabListeners, closePopupOrTabById, getPopupOrTabById, openPopupOrTab, removeWindowTabListeners } from '../../utils/popupOrTab.js'
 
 export type SimulationStackSnapshot = {
@@ -25,7 +27,10 @@ type FetchSimulationStackReply = {
 	snapshot: SimulationStackSnapshot
 }
 
-let pendForUserReply: Future<FetchSimulationStackReply> | undefined
+// Only this background instance's waiter: the stored request is the copy that survives a restart and feeds the dialog page, and openedDialog is the window, not the request
+let pendForUserReply: PendingDialogReply<FetchSimulationStackReply> | undefined
+
+let fetchSimulationStackResolutionInProgress = false
 
 let openedDialog: PopupOrTab | undefined 
 const MAX_DECISION_CACHE = 100
@@ -42,7 +47,7 @@ export async function getSimulationStack(simulationState: ResolvedSimulationStat
 		case '2.0.0': return { version, payload: getSimulatedStackV2(simulationState) } as const
 		case '1.0.0':
 		case '1.0.1': {
-			const addressToMakeRich = await getAddressToMakeRich()
+			const addressToMakeRich = await getAddressToMakeRich(await requireSettingsWithReadableNetwork())
 			return { version, payload: getSimulatedStackV1(simulationState, addressToMakeRich, version) } as const
 		}
 		default: assertNever(version)
@@ -51,15 +56,47 @@ export async function getSimulationStack(simulationState: ResolvedSimulationStat
 
 export async function resolveFetchSimulationStackRequest(snapshot: SimulationStackSnapshot, websiteTabConnections: WebsiteTabConnections, confirmation: FetchSimulationStackRequestConfirmation) {
 	if (pendForUserReply !== undefined) {
-		pendForUserReply.resolve({ confirmation, snapshot })
+		// A confirmation waits for its snapshot, so it can arrive after its dialog closed and a newer request started waiting
+		pendForUserReply.tryResolve(confirmation.data.uniqueRequestIdentifier, { confirmation, snapshot })
 		return
 	}
-	const data = await getFetchSimulationStackRequestPromise()
-	if (data === undefined || !doesUniqueRequestIdentifiersMatch(confirmation.data.uniqueRequestIdentifier, data.uniqueRequestIdentifier)) throw new Error('Unique request identifier mismatch in change chain')
-	const resolved = await getSimulationStack(snapshot.simulationState, data.simulationStackVersion)
-	replyToInterceptedRequest(websiteTabConnections, { type: 'result', method: 'interceptor_getSimulationStack' as const, result: resolved, uniqueRequestIdentifier: data.uniqueRequestIdentifier })
-	if (openedDialog) await closePopupOrTabById(openedDialog)
-	openedDialog = undefined
+	// No in-memory waiter (e.g. the background restarted while the dialog was open): answer the website from the stored request
+	await runExclusiveFetchSimulationStackResolution(async () => {
+		await answerStoredDialogRequest('fetchSimulationStackRequestPromise', async () => {
+			const stored = await getFetchSimulationStackRequestPromise()
+			if (stored === undefined || !doesUniqueRequestIdentifiersMatch(confirmation.data.uniqueRequestIdentifier, stored.uniqueRequestIdentifier)) throw new Error('Unique request identifier mismatch in change chain')
+			return { stored, uniqueRequestIdentifier: stored.uniqueRequestIdentifier }
+		}, async (storedRequest) => await resolveStoredRequest(snapshot, websiteTabConnections, confirmation, storedRequest))
+	})
+}
+
+// Stops a repeated confirmation from answering the website twice. New requests deliberately ignore this guard, unlike openChangeChainDialog: a request may take the slot once resolveStoredRequest has cleared it, and refusing it would cache a rejection the user never made
+async function runExclusiveFetchSimulationStackResolution(resolution: () => Promise<void>) {
+	if (fetchSimulationStackResolutionInProgress) return
+	fetchSimulationStackResolutionInProgress = true
+	try {
+		await resolution()
+	} finally {
+		fetchSimulationStackResolutionInProgress = false
+	}
+}
+
+// The reply is prepared first so a failed extraction leaves the request stored and retryable. The clear precedes the close so a request arriving while the dialog closes finds the slot free instead of being refused
+async function resolveStoredRequest(snapshot: SimulationStackSnapshot, websiteTabConnections: WebsiteTabConnections, confirmation: FetchSimulationStackRequestConfirmation, storedRequest: PendingFetchSimulationStackRequestPromise) {
+	const { uniqueRequestIdentifier, simulationStackVersion, popupOrTabId } = storedRequest
+	const reply: FetchSimulationStackRequestResult = confirmation.data.accept
+		? { type: 'result', method: 'interceptor_getSimulationStack', result: await getSimulationStack(snapshot.simulationState, simulationStackVersion) }
+		: { type: 'result', method: 'interceptor_getSimulationStack', error: userDeniedChange.error }
+	// Preparing the reply can wait on storage, so a newer request may hold the slot by now. It only got there because openFetchSimulationStackDialog found this request's dialog gone, which makes the close below a no-op in that case
+	const terminal = { ...reply, uniqueRequestIdentifier }
+	await queueTerminalReply(terminal)
+	await clearFetchSimulationStackRequestPromiseIfOwnedBy(uniqueRequestIdentifier)
+	try {
+		await attemptQueuedTerminalReplyDelivery(websiteTabConnections, uniqueRequestIdentifier)
+	} finally {
+		// The request is answered and no longer stored, so its dialog has nothing left to confirm even when the delivery fails. Do not reset openedDialog here: it never refers to this restarted request's dialog, and a new request may have opened its own dialog while this one closes
+		await closePopupOrTabById(popupOrTabId)
+	}
 }
 
 function getRejectMessage(uniqueRequestIdentifier: UniqueRequestIdentifier, simulationStackVersion: SimulationStackVersion) {
@@ -87,7 +124,7 @@ type FetchSimulationStackDialogResult =
 		simulationStackHash: string
 	}
 	| {
-		outcome: 'rejected'
+		outcome: 'rejected' | 'busy'
 		error: typeof userDeniedChange.error
 		simulationStackHash: string
 	}
@@ -100,8 +137,8 @@ type FetchSimulationStackRequestResult = {
 	| { error: typeof userDeniedChange.error }
 )
 
-const getRejectedDialogResult = (snapshot: SimulationStackSnapshot): FetchSimulationStackDialogResult => ({
-	outcome: 'rejected',
+const getRejectedDialogResult = (snapshot: SimulationStackSnapshot, outcome: 'busy' | 'rejected' = 'rejected'): FetchSimulationStackDialogResult => ({
+	outcome,
 	error: userDeniedChange.error,
 	simulationStackHash: getSimulationStackHash(snapshot.simulationInput),
 })
@@ -114,10 +151,10 @@ export const openFetchSimulationStackDialog = async (
 	params: GetSimulationStack,
 	website: Website,
 ): Promise<FetchSimulationStackDialogResult> => {
-	if (openedDialog !== undefined || pendForUserReply) return getRejectedDialogResult(initialSnapshot)
+	if (openedDialog !== undefined || pendForUserReply) return getRejectedDialogResult(initialSnapshot, 'busy')
 
-	const replyFuture = new Future<FetchSimulationStackReply>()
-	pendForUserReply = replyFuture
+	const pendingReply = createPendingDialogReply<FetchSimulationStackReply>(uniqueRequestIdentifier)
+	pendForUserReply = pendingReply
 	const rejectMessage = getRejectMessage(uniqueRequestIdentifier, params.params[0])
 	const onCloseWindowOrTab = async (popupOrTab: PopupOrTabId) => { // check if user has closed the window on their own, if so, reject signature
 		if (openedDialog === undefined || openedDialog.id !== popupOrTab.id || openedDialog.type !== popupOrTab.type) return
@@ -131,7 +168,7 @@ export const openFetchSimulationStackDialog = async (
 	try {
 		const oldPromise = await getFetchSimulationStackRequestPromise()
 		if (oldPromise !== undefined) {
-			if (await getPopupOrTabById(oldPromise.popupOrTabId) !== undefined) return getRejectedDialogResult(initialSnapshot)
+			if (await getPopupOrTabById(oldPromise.popupOrTabId) !== undefined) return getRejectedDialogResult(initialSnapshot, 'busy')
 			await setFetchSimulationStackRequestPromise(undefined)
 		}
 		openedDialog = await openPopupOrTab({
@@ -151,9 +188,9 @@ export const openFetchSimulationStackDialog = async (
 				uniqueRequestIdentifier: uniqueRequestIdentifier,
 			})
 		} else {
-			await resolveFetchSimulationStackRequest(initialSnapshot, websiteTabConnections, rejectMessage)
+			return getRejectedDialogResult(initialSnapshot, 'busy')
 		}
-		const reply = await replyFuture
+		const reply = await pendingReply.reply
 		await setFetchSimulationStackRequestPromise(undefined)
 		if (reply.confirmation.data.accept) {
 			return {
@@ -185,9 +222,10 @@ export async function openFetchSimulationStackDialogOrGetCachedResult(initialSna
 		return { type: 'result', method: params.method, error: userDeniedChange.error }
 	}
 	const result = await openFetchSimulationStackDialog(initialSnapshot, simulationOverlayEnabled, websiteTabConnections, request.uniqueRequestIdentifier, params, website)
+	if (result.outcome === 'busy') return { type: 'result', method: params.method, error: result.error }
 	simulationStackDecisions = simulationStackDecisions.filter((x) => x.identifier !== identifier)
 	simulationStackDecisions.push({ identifier, hash: result.simulationStackHash, accept: result.outcome === 'accepted' })
 	if (simulationStackDecisions.length > MAX_DECISION_CACHE) simulationStackDecisions.shift()
-	if (result.outcome === 'rejected') return { type: 'result', method: params.method, error: result.error }
+	if (result.outcome !== 'accepted') return { type: 'result', method: params.method, error: result.error }
 	return { type: 'result', method: params.method, result: result.result }
 }

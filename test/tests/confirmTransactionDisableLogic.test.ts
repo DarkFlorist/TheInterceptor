@@ -90,7 +90,7 @@ describe('ConfirmTransaction signable message disable logic', () => {
 			{ getLatestUnexpectedError },
 		] = await Promise.all([
 			import('../../app/ts/components/pages/ConfirmTransaction.js'),
-			import('../../app/ts/utils/unexpectedErrorStorage.js'),
+			import('../../app/ts/background/errorDiagnosticsStorage.js'),
 		])
 
 		const localError = await withSilencedConsole(async () => await sendConfirmDialogMessage({
@@ -98,6 +98,8 @@ describe('ConfirmTransaction signable message disable logic', () => {
 			data: {
 				uniqueRequestIdentifier: { requestId: 1, requestSocket: { tabId: 2, connectionName: 0n } },
 				action: 'accept',
+				reviewedResultId: '0x00',
+				forceSend: false,
 			},
 		}))
 

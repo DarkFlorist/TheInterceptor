@@ -2,6 +2,7 @@ import { beforeEach, describe, test } from 'bun:test'
 import * as assert from 'node:assert'
 import { keccak256, recoverAddress } from '../../app/ts/utils/ethereumPrimitives.js'
 import { EthereumSignedTransactionToSignedTransaction, EthereumUnsignedTransactionToUnsignedTransaction, rlpEncode, serializeSignedTransactionToBytes, serializeUnsignedTransactionToBytes } from '../../app/ts/utils/ethereum.js'
+import { toSimulationStateInputMinimalData } from '../../app/ts/types/visualizer-types.js'
 import { bigintToUint8Array, bytes32String } from '../../app/ts/utils/bigint.js'
 import { EthereumAddress, EthereumSignatureParity, EthereumSignedTransaction, EthereumSignedTransaction1559, EthereumSignedTransactionWithBlockData, EthereumUnsignedTransaction, serialize } from '../../app/ts/types/wire-types.js'
 import { getDeployedContractAddress, mockSignTransaction, simulatePersonalSign } from '../../app/ts/simulation/services/SimulationModeEthereumClientService.js'
@@ -20,12 +21,12 @@ describe('SimulationModeEthereumClientService', () => {
 	})
 
 	test('prepareEthSimulateV1Input strips the local transaction hash from RPC calls', async () => {
-		const prepared = await ethereum.prepareEthSimulateV1Input(createSimulationStateInput(), blockNumber, undefined)
+		const prepared = await ethereum.prepareEthSimulateV1Input(toSimulationStateInputMinimalData(createSimulationStateInput()), blockNumber, undefined)
 		const call = prepared.request.params[0].blockStateCalls[0]?.calls[0]
 		if (call === undefined) throw new Error('missing prepared eth_simulateV1 call')
 		assert.equal('hash' in call, false)
 
-		const serialized = serialize<EthereumJsonRpcRequest, typeof EthereumJsonRpcRequest>(EthereumJsonRpcRequest, prepared.request)
+		const serialized = serialize(EthereumJsonRpcRequest, prepared.request)
 		assert.doesNotThrow(() => JSON.stringify(serialized))
 	})
 
@@ -52,10 +53,10 @@ describe('SimulationModeEthereumClientService', () => {
 			blockTimeManipulation: { type: 'AddToTimestamp', deltaToAdd: 12n, deltaUnit: 'Seconds' },
 			simulateWithZeroBaseFee: false,
 		}] as const
-		const prepared = await ethereum.prepareEthSimulateV1Input(input, blockNumber, undefined)
+		const prepared = await ethereum.prepareEthSimulateV1Input(toSimulationStateInputMinimalData(input), blockNumber, undefined)
 		const call = prepared.request.params[0].blockStateCalls[0]?.calls[0]
 		if (call?.type !== '7702') throw new Error('missing prepared type-7702 call')
-		const [authorization] = call.authorizationList ?? []
+		const [authorization] = call.authorizationList
 		if (authorization === undefined) throw new Error('missing prepared authorization')
 		assert.deepEqual(authorization, {
 			chainId: signedAuthorization.chainId,

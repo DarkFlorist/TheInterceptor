@@ -10,7 +10,7 @@ import { PASSTHROUGH_STATE, toResolvedSimulationResults } from '../../app/ts/typ
 import type { ResolvedSimulationResults } from '../../app/ts/types/visualizer-types.js'
 import { installDomMock } from './domMock.js'
 import { clickElement, collectElements, getButtonByAriaLabel, getButtonByText, getHeaderContainingText, hasClass, keyDownElement, waitForRender } from './domQueries.js'
-import { createEmptySimulationResults, createHomeParams, createPendingSignedMessageSimulationResults, createPendingSimulationResults, createSafeSimulationResults, createSimulationResults, getAncestor, getButtonInTimePicker, installCloseMock, readHomeSource, SAFE_ADDRESS, SAFE_SIGNER_ADDRESS, safeEntry, safeSignerEntry, getDeliveredMessageWithMethod } from './homePageTestHarness.js'
+import { createEmptySimulationResults, createHomeParams, createPendingSignedMessageSimulationResults, createPendingSimulationResults, createGnosisSafeSimulationResults, createSimulationResults, getAncestor, getButtonInTimePicker, installCloseMock, readHomeSource, GNOSIS_SAFE_ADDRESS, GNOSIS_SAFE_SIGNER_ADDRESS, safeEntry, safeSignerEntry, getDeliveredMessageWithMethod } from './homePageTestHarness.js'
 import { createPerTestBrowserMockInstaller } from '../harness/perTest.js'
 import { hasMessageMethod } from './runtimeMessageMatchers.js'
 
@@ -346,7 +346,7 @@ describe('Home popup simulation results and stack actions', () => {
 		}
 	})
 
-	test('places stack operation and clear actions together without a Safe export action', async () => {
+	test('places stack operation and clear actions together without a Gnosis Safe export action', async () => {
 		const homeSource = await readHomeSource()
 		const headerStart = homeSource.indexOf('function SimulationResultsHeader(')
 		const headerEnd = homeSource.indexOf('function PopupVisualisation(', headerStart)
@@ -367,22 +367,22 @@ describe('Home popup simulation results and stack actions', () => {
 			await act(async () => {
 				render(h(Home, createHomeParams({
 					activeAddresses: new Signal([safeEntry, safeSignerEntry]),
-					activeSimulationAddress: new Signal<bigint | undefined>(SAFE_ADDRESS),
-					activeSigningSafeAddress: new Signal<bigint | undefined>(SAFE_ADDRESS),
-					displayedSigningAddress: new Signal<bigint | undefined>(SAFE_ADDRESS),
+					activeSimulationAddress: new Signal<bigint | undefined>(GNOSIS_SAFE_ADDRESS),
+					activeSigningSafeAddress: new Signal<bigint | undefined>(GNOSIS_SAFE_ADDRESS),
+					displayedSigningAddress: new Signal<bigint | undefined>(GNOSIS_SAFE_ADDRESS),
 					simulationMode: new Signal(false),
 					tabState: new Signal<TabState | undefined>({
 						tabId: 1,
 						website: { websiteOrigin: 'https://example.com', icon: undefined, title: 'Example' },
 						signerConnected: true,
 						signerName: 'MetaMask',
-						signerAccounts: [SAFE_SIGNER_ADDRESS],
+						signerAccounts: [GNOSIS_SAFE_SIGNER_ADDRESS],
 						signerAccountError: undefined,
 						signerChain: 1n,
 						tabIconDetails: { icon: ICON_SIGNING, iconReason: 'Signing through MetaMask.' },
-						activeSigningAddress: SAFE_SIGNER_ADDRESS,
+						activeSigningAddress: GNOSIS_SAFE_SIGNER_ADDRESS,
 					}),
-					simVisResults: new Signal<ResolvedSimulationResults>(toResolvedSimulationResults(createSafeSimulationResults())),
+					simVisResults: new Signal<ResolvedSimulationResults>(toResolvedSimulationResults(createGnosisSafeSimulationResults())),
 					hasSafeTransactionsToExport: new Signal(true),
 				})), dom.document.body)
 			})
@@ -401,27 +401,27 @@ describe('Home popup simulation results and stack actions', () => {
 		}
 	})
 
-	test('keeps the configured Safe stack visible when the current tab displays the wallet owner', async () => {
+	test('keeps the configured Gnosis Safe stack visible when the current tab displays the wallet owner', async () => {
 		const dom = installDomMock()
 		try {
 			await act(async () => {
 				render(h(Home, createHomeParams({
 					activeAddresses: new Signal([safeEntry, safeSignerEntry]),
-					activeSigningSafeAddress: new Signal<bigint | undefined>(SAFE_ADDRESS),
-					displayedSigningAddress: new Signal<bigint | undefined>(SAFE_SIGNER_ADDRESS),
+					activeSigningSafeAddress: new Signal<bigint | undefined>(GNOSIS_SAFE_ADDRESS),
+					displayedSigningAddress: new Signal<bigint | undefined>(GNOSIS_SAFE_SIGNER_ADDRESS),
 					simulationMode: new Signal(false),
 					tabState: new Signal<TabState | undefined>({
 						tabId: 1,
 						website: { websiteOrigin: 'https://example.com', icon: undefined, title: 'Example' },
 						signerConnected: true,
 						signerName: 'MetaMask',
-						signerAccounts: [SAFE_SIGNER_ADDRESS],
+						signerAccounts: [GNOSIS_SAFE_SIGNER_ADDRESS],
 						signerAccountError: undefined,
 						signerChain: 1n,
 						tabIconDetails: { icon: ICON_SIGNING, iconReason: 'Signing through MetaMask.' },
-						activeSigningAddress: SAFE_SIGNER_ADDRESS,
+						activeSigningAddress: GNOSIS_SAFE_SIGNER_ADDRESS,
 					}),
-					simVisResults: new Signal<ResolvedSimulationResults>(toResolvedSimulationResults(createSafeSimulationResults())),
+					simVisResults: new Signal<ResolvedSimulationResults>(toResolvedSimulationResults(createGnosisSafeSimulationResults())),
 					hasSafeTransactionsToExport: new Signal(true),
 				})), dom.document.body)
 			})
