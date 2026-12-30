@@ -57,7 +57,7 @@ test.each([
 	['the gas before the edit', false],
 	['the gas before the edit', true],
 ] as const)('backend rejects stale approval reviewing %s (force-send %p)', async (reviewedGas, forceSend) => {
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [simulatedPending] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [simulatedPending] })
 	const beforeEdit = await getStoredRequest()
 	await setGasLimitForTransaction(pendingTransaction.transactionIdentifier, 30_000n)
 	const edited = await getStoredRequest()
@@ -72,7 +72,7 @@ test('force-send forwards the approved edited gas to the wallet without waiting 
 	// Approvals of requests created in signing mode are only forwarded while the Interceptor is still in signing mode.
 	await modules.changeSimulationMode({ simulationMode: false })
 	const signingPending = { ...editedPending, simulationMode: false }
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [signingPending] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [signingPending] })
 	const postedMessages: unknown[] = []
 	assert.equal(await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, recordingConnections(postedMessages), approval(await getStoredRequest(), true)), true)
 	const forwarded = postedMessages.find(message => isRecord(message) && message.type === 'forwardToSigner')
@@ -90,7 +90,7 @@ test('force-send signs and appends edited gas instead of reusing a stale simulat
 		...editedPending,
 		transactionToSimulate: { ...editedPending.transactionToSimulate, signedTransaction: modules.mockSignTransaction(editedPending.transactionToSimulate.transaction) },
 	}
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [presignedPending] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [presignedPending] })
 	const postedMessages: unknown[] = []
 	await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, recordingConnections(postedMessages), approval(await getStoredRequest(), true))
 	const [operation] = (await modules.getInterceptorTransactionStack()).operations
@@ -107,9 +107,9 @@ test('force-send cannot approve initial simulation or revive a rejected request'
 	const postedMessages: unknown[] = []
 	const connections = recordingConnections(postedMessages)
 	const simulatingPending = { ...editedPending, transactionOrMessageCreationStatus: 'Simulating' as const }
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [simulatingPending] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [simulatingPending] })
 	assert.equal(await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, connections, approval(await getStoredRequest(), true)), false)
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [editedPending] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [editedPending] })
 	await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, connections, {
 		method: 'popup_confirmDialog', data: { action: 'reject', errorString: undefined, uniqueRequestIdentifier },
 	})
@@ -123,7 +123,7 @@ test('two concurrent accepts forward the request to the wallet only once', async
 	// Approvals of requests created in signing mode are only forwarded while the Interceptor is still in signing mode.
 	await modules.changeSimulationMode({ simulationMode: false })
 	const signingPending = { ...editedPending, simulationMode: false }
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [signingPending] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [signingPending] })
 	const reviewed = await getStoredRequest()
 	const postedMessages: unknown[] = []
 	const connections = recordingConnections(postedMessages)

@@ -1,7 +1,7 @@
 import { createDeferredValue, createTestSimulationServicesOwner } from './backgroundEthAccountsTestHarness.js'
 import * as assert from 'assert'
 import { test } from 'bun:test'
-import { getLatestUnexpectedError } from '../../app/ts/background/storageVariables.js'
+import { getLatestUnexpectedError } from '../../app/ts/background/errorDiagnosticsStorage.js'
 import { getCreatedGnosisSafeProposal } from '../../app/ts/gnosisSafe/gnosisSafePendingFlow.js'
 import { activeAddress, addressString, browserMock, createGnosisSafeAddressBookEntry, createGnosisSafeTx, createWebsitePort, EIP712Message, ethereum, fakeRequestHandler, fakeRpcNetwork, fakeGnosisSafeContract, getPendingGnosisSafeProposal, getGnosisSafeTxHash, isRecord, modules, pendingTransaction, recipientAddress, gnosisSafeTestOwnerAccount, gnosisSafeTestOwnerAddress, gnosisSafeTxToTypedDataJson, simulator, uniqueRequestIdentifier, createAcceptConfirmation, withSimulatedTransactionResult } from './confirmTransactionTestHarness.js'
 
@@ -23,7 +23,7 @@ test('maps signer account refresh replies into Gnosis Safe confirmation selectio
 
 test('recovers a Gnosis Safe proposal after the wallet switches from a non-owner to a current owner', async () => {
 	fakeGnosisSafeContract.owners = [gnosisSafeTestOwnerAddress]
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.updateSafeTransactionStacks(() => [])
 	await modules.updateInterceptorTransactionStack(() => ({ operations: [] }))
 	await (await import('../../app/ts/background/settings.js')).changeSimulationMode({
@@ -118,14 +118,14 @@ test('recovers a Gnosis Safe proposal after the wallet switches from a non-owner
 	assert.equal(await modules.resolvePendingTransactionOrMessage(simulator.ethereum, simulator.tokenPriceService, websiteTabConnections, await createAcceptConfirmation()), true)
 	assert.equal(postedMessages.some((message) => isRecord(message) && message.type === 'forwardToSigner'), true)
 
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.updateUserAddressBookEntries(() => modules.defaultActiveAddresses)
 })
 
 test('keeps a disconnected Gnosis Safe proposal reviewable and attaches the owner after wallet connection', async () => {
 	fakeGnosisSafeContract.owners = [gnosisSafeTestOwnerAddress]
 	await modules.updateSafeTransactionStacks(() => [])
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await modules.updateUserAddressBookEntries(() => [createGnosisSafeAddressBookEntry({ safeVersion: '1.4.1' })])
 	await modules.updateTabState(uniqueRequestIdentifier.requestSocket.tabId, (state) => ({
 		...state,
@@ -169,7 +169,7 @@ test('keeps a disconnected Gnosis Safe proposal reviewable and attaches the owne
 	assert.equal(getCreatedGnosisSafeProposal(finalized.safeFlow)?.safeSignerAddress, undefined)
 	assert.equal(finalized.approvalStatus?.status, 'SignerError')
 	if (getCreatedGnosisSafeProposal(finalized.safeFlow) === undefined) throw new Error('Missing unsigned Gnosis Safe proposal review')
-	await modules.browserStorageLocalSet2({
+	await modules.browserStorageLocalSet({
 		pendingTransactionsAndMessages: [{
 			...pendingTransaction,
 			simulationMode: false,
@@ -312,7 +312,7 @@ test('rebuilds an ordinary Gnosis Safe proposal when the wallet switches between
 	assert.equal(resolution.pending.type === 'Transaction' ? getPendingGnosisSafeProposal(resolution.pending)?.safeSignerAddress : undefined, selectedOwner)
 	assert.equal(resolution.signerFacingRequest?.params[0], selectedOwner)
 
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [safePending] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [safePending] })
 	await modules.updateTabState(uniqueRequestIdentifier.requestSocket.tabId, (state) => ({
 		...state,
 		signerAccounts: [selectedOwner],
@@ -335,7 +335,7 @@ test('does not overwrite a request forwarded while its Gnosis Safe signer refres
 		input: new Uint8Array(),
 	}, 0n)
 	fakeGnosisSafeContract.transactionHash = BigInt(getGnosisSafeTxHash(safeTx))
-	await modules.browserStorageLocalSet2({
+	await modules.browserStorageLocalSet({
 		pendingTransactionsAndMessages: [{
 			...pendingTransaction,
 			simulationMode: false,
@@ -370,7 +370,7 @@ test('does not overwrite a request forwarded while its Gnosis Safe signer refres
 	try {
 		const refresh = modules.refreshPendingGnosisSafeSignerSelectionErrors(simulator.ethereum, simulator.tokenPriceService, uniqueRequestIdentifier.requestSocket.tabId)
 		await refreshStarted
-		await modules.updateStoredPendingRequest(uniqueRequestIdentifier, async (current) => ({
+		await modules.updateStoredPendingRequest(uniqueRequestIdentifier, (current) => ({
 			...current,
 			approvalStatus: { status: 'WaitingForSigner' as const },
 		}))
@@ -401,7 +401,7 @@ test('does not overwrite a newer Gnosis Safe proposal while signer refresh is in
 		input: new Uint8Array(),
 	}, 1n)
 	fakeGnosisSafeContract.transactionHash = BigInt(getGnosisSafeTxHash(originalSafeTx))
-	await modules.browserStorageLocalSet2({
+	await modules.browserStorageLocalSet({
 		pendingTransactionsAndMessages: [{
 			...pendingTransaction,
 			simulationMode: false,
@@ -436,7 +436,7 @@ test('does not overwrite a newer Gnosis Safe proposal while signer refresh is in
 	try {
 		const refresh = modules.refreshPendingGnosisSafeSignerSelectionErrors(simulator.ethereum, simulator.tokenPriceService, uniqueRequestIdentifier.requestSocket.tabId)
 		await refreshStarted
-		await modules.updateStoredPendingRequest(uniqueRequestIdentifier, async (current) => current.type !== 'Transaction' || current.safeFlow.kind !== 'proposal' || current.safeFlow.state !== 'created'
+		await modules.updateStoredPendingRequest(uniqueRequestIdentifier, (current) => current.type !== 'Transaction' || current.safeFlow.kind !== 'proposal' || current.safeFlow.state !== 'created'
 			? current
 			: {
 				...current,
@@ -470,7 +470,7 @@ test('does not overwrite an edited Gnosis Safe proposal request while signer ref
 		input: new Uint8Array(),
 	}, 0n)
 	fakeGnosisSafeContract.transactionHash = BigInt(getGnosisSafeTxHash(safeTx))
-	await modules.browserStorageLocalSet2({
+	await modules.browserStorageLocalSet({
 		pendingTransactionsAndMessages: [{
 			...pendingTransaction,
 			simulationMode: false,
@@ -505,7 +505,7 @@ test('does not overwrite an edited Gnosis Safe proposal request while signer ref
 	try {
 		const refresh = modules.refreshPendingGnosisSafeSignerSelectionErrors(simulator.ethereum, simulator.tokenPriceService, uniqueRequestIdentifier.requestSocket.tabId)
 		await refreshStarted
-		await modules.updateStoredPendingRequest(uniqueRequestIdentifier, async (current) => current.type !== 'Transaction'
+		await modules.updateStoredPendingRequest(uniqueRequestIdentifier, (current) => current.type !== 'Transaction'
 			|| current.originalRequestParameters.method !== 'eth_sendTransaction'
 			? current
 			: {
@@ -540,7 +540,7 @@ test('blocks signer refresh when the reviewed Gnosis Safe owner set changed', as
 		input: new Uint8Array(),
 	}, 0n)
 	fakeGnosisSafeContract.transactionHash = BigInt(getGnosisSafeTxHash(safeTx))
-	await modules.browserStorageLocalSet2({
+	await modules.browserStorageLocalSet({
 		pendingTransactionsAndMessages: [{
 			...pendingTransaction,
 			simulationMode: false,
@@ -589,7 +589,7 @@ test('keeps signer refresh failures visible in the Gnosis Safe proposal instead 
 		success: false as const,
 		error: { code: -32_000, message: 'Previous simulation failed.' },
 	}
-	await modules.browserStorageLocalSet2({
+	await modules.browserStorageLocalSet({
 		pendingTransactionsAndMessages: [{
 			...pendingTransaction,
 			simulationMode: false,
@@ -641,7 +641,7 @@ test('refreshes the selected signer and uses services installed during the walle
 		input: new Uint8Array(),
 	}, 0n)
 	fakeGnosisSafeContract.transactionHash = BigInt(getGnosisSafeTxHash(safeTx))
-	await modules.browserStorageLocalSet2({
+	await modules.browserStorageLocalSet({
 		pendingTransactionsAndMessages: [{
 			...withSimulatedTransactionResult(pendingTransaction),
 			simulationMode: false,
@@ -787,7 +787,7 @@ test('signs a Gnosis Safe proposal with the last reported owner when the wallet 
 	fakeGnosisSafeContract.transactionHash = BigInt(getGnosisSafeTxHash(safeTx))
 	await modules.updateSafeTransactionStacks(() => [])
 	await modules.updateInterceptorTransactionStack(() => ({ operations: [] }))
-	await modules.browserStorageLocalSet2({
+	await modules.browserStorageLocalSet({
 		pendingTransactionsAndMessages: [{
 			...withSimulatedTransactionResult(pendingTransaction),
 			simulationMode: false,
@@ -839,7 +839,7 @@ test('signs a Gnosis Safe proposal with the last reported owner when the wallet 
 	assert.equal(signerRequest.method, 'eth_signTypedData_v4')
 	assert.equal(BigInt(String(signerRequest.params[0])), safeSignerAddress)
 	assert.equal(await getLatestUnexpectedError(), undefined)
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 })
 
 test('rebases a later pending Gnosis Safe proposal after an earlier nonce is rejected', async () => {
@@ -888,7 +888,7 @@ test('rebases a later pending Gnosis Safe proposal after an earlier nonce is rej
 	})
 	await modules.updateSafeTransactionStacks(() => [])
 	await modules.updateInterceptorTransactionStack(() => ({ operations: [] }))
-	await modules.browserStorageLocalSet2({
+	await modules.browserStorageLocalSet({
 		pendingTransactionsAndMessages: [
 			makePendingGnosisSafeTransaction(firstIdentifier, firstSafeTx, 31n),
 			makePendingGnosisSafeTransaction(secondIdentifier, secondSafeTx, 32n),
@@ -962,7 +962,7 @@ test('rejects a stale forwarded Gnosis Safe nonce before persistence and rebases
 	fakeGnosisSafeContract.transactionHash = BigInt(getGnosisSafeTxHash(rebasedSafeTx))
 	await modules.updateSafeTransactionStacks(() => [])
 	await modules.updateInterceptorTransactionStack(() => ({ operations: [] }))
-	await modules.browserStorageLocalSet2({
+	await modules.browserStorageLocalSet({
 		pendingTransactionsAndMessages: [{
 			...withSimulatedTransactionResult(pendingTransaction),
 			uniqueRequestIdentifier: requestIdentifier,
@@ -1049,7 +1049,7 @@ test('persists and simulates a valid Gnosis Safe owner signature before replying
 		rpcNetwork: fakeRpcNetwork,
 		activeSigningSafeAddress: activeAddress,
 	})
-	await modules.browserStorageLocalSet2({
+	await modules.browserStorageLocalSet({
 		pendingTransactionsAndMessages: [{
 			...pendingTransaction,
 			simulationMode: false,
@@ -1155,7 +1155,7 @@ test('adds an unsigned Gnosis Safe proposal and merges a later owner signature i
 			safeTx,
 		} },
 	}
-	await modules.browserStorageLocalSet2({
+	await modules.browserStorageLocalSet({
 		pendingTransactionsAndMessages: [safePending],
 	})
 
@@ -1175,9 +1175,11 @@ test('adds an unsigned Gnosis Safe proposal and merges a later owner signature i
 	assert.equal(dappReply.result, modules.EthereumBytes32.serialize(safeTxHash))
 
 	const signature = await gnosisSafeTestOwnerAccount.signTypedData(EIP712Message.parse(gnosisSafeTxToTypedDataJson(safeTx)))
+	const signingRequest = { ...safePending, instanceId: crypto.randomUUID(), approvalStatus: { status: 'WaitingForSigner' as const } }
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [signingRequest] })
 	const signedResolution = await modules.resolveGnosisSafeSignerReply(
 		simulator.ethereum,
-		{ ...safePending, approvalStatus: { status: 'WaitingForSigner' } },
+		signingRequest,
 		signature,
 	)
 	assert.equal(signedResolution.status, 'success')
@@ -1197,7 +1199,7 @@ test('invalid Gnosis Safe owner signatures retain the request as a signer error 
 		input: new Uint8Array(),
 	}, 0n)
 	await modules.updateSafeTransactionStacks(() => [])
-	await modules.browserStorageLocalSet2({
+	await modules.browserStorageLocalSet({
 		pendingTransactionsAndMessages: [{
 			...pendingTransaction,
 			simulationMode: false,
@@ -1310,7 +1312,7 @@ async function prepareGnosisSafeProposalFromFakeRpcNetwork(approvalStatus: { rea
 	fakeGnosisSafeContract.transactionHash = safeTxHash
 	await modules.updateSafeTransactionStacks(() => [])
 	await modules.updateInterceptorTransactionStack(() => ({ operations: [] }))
-	await modules.browserStorageLocalSet2({
+	await modules.browserStorageLocalSet({
 		pendingTransactionsAndMessages: [{
 			...withSimulatedTransactionResult(pendingTransaction),
 			simulationMode: false,

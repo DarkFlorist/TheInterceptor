@@ -4,7 +4,7 @@ import type { ActiveAddressSelection } from '../utils/activeAddressSelection.js'
 import { getActiveAddressSelection, resolveSigningGnosisSafe } from '../utils/activeAddressSelection.js'
 import type { SigningAddressPreference } from '../types/signerTypes.js'
 import { getSigningAddressPreferences, rememberSigningAddressPreference } from './settings.js'
-import { getUserAddressBookEntriesForChainIdMorePreciseFirst } from './storageVariables.js'
+import { getUserAddressBookEntriesForChainIdMorePreciseFirst } from './addressBookStorage.js'
 
 export async function getConfiguredSigningGnosisSafeForChain(activeSigningSafeAddress: bigint | undefined, chainId: bigint, signerAccounts: readonly bigint[]) {
 	return resolveSigningGnosisSafe(activeSigningSafeAddress, chainId, signerAccounts, await getUserAddressBookEntriesForChainIdMorePreciseFirst(chainId))

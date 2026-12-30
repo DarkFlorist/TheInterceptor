@@ -34,7 +34,7 @@ export const CONFIRMATION_WINDOW_ID = 99
 export async function startSimulationStack(activeSimulationAddress: bigint) {
 	// The confirmation window stays open, so a confirmation opened while another is pending queues behind it.
 	browserMock.setLiveWindowIds([CONFIRMATION_WINDOW_ID])
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	await (await import('../../app/ts/background/settings.js')).changeSimulationMode({ simulationMode: true, rpcNetwork: fakeRpcNetwork, activeSimulationAddress })
 	await modules.updateInterceptorTransactionStack(() => ({ operations: [] }))
 }

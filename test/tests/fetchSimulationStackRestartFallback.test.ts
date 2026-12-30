@@ -5,6 +5,7 @@ import type { FetchSimulationStackRequestConfirmation } from '../../app/ts/types
 import type { SimulationStackSnapshot } from '../../app/ts/background/windows/fetchSimulationStack.js'
 import type { WebsiteTabConnections } from '../../app/ts/types/user-interface-types.js'
 import { METAMASK_ERROR_USER_REJECTED_REQUEST } from '../../app/ts/utils/constants.js'
+import { readProperty } from '../harness/assertions.js'
 import { Future } from '../../app/ts/utils/future.js'
 
 const storageState: Record<string, unknown> = {}
@@ -71,7 +72,7 @@ function installBrowserMock() {
 installBrowserMock()
 
 const fetchSimulationStackPromise = import('../../app/ts/background/windows/fetchSimulationStack.js')
-const storageVariablesPromise = import('../../app/ts/background/storageVariables.js')
+const dialogRequestStoragePromise = import('../../app/ts/background/dialogRequestStorage.js')
 const backgroundUtilsPromise = import('../../app/ts/background/backgroundUtils.js')
 
 const socket = { tabId: 9, connectionName: 17n }
@@ -167,7 +168,7 @@ async function setUpStoredRequestWithoutPendingWaiter(postedMessages: unknown[],
 	beforeWindowRemoved = undefined
 	afterStorageRead = undefined
 	openWindowIds.add(dialogWindowId)
-	const { setFetchSimulationStackRequestPromise } = await storageVariablesPromise
+	const { setFetchSimulationStackRequestPromise } = await dialogRequestStoragePromise
 	await setFetchSimulationStackRequestPromise({
 		website: { websiteOrigin: 'https://requester.example', icon: undefined, title: undefined },
 		popupOrTabId: { type: 'popup', id: dialogWindowId },
@@ -200,7 +201,7 @@ async function openNewRequest() {
 }
 
 async function waitForNewRequestToBeStoredOrSettled(newRequest: Promise<unknown>) {
-	const { getFetchSimulationStackRequestPromise } = await storageVariablesPromise
+	const { getFetchSimulationStackRequestPromise } = await dialogRequestStoragePromise
 	let newRequestSettled = false
 	newRequest.finally(() => { newRequestSettled = true })
 	while (!newRequestSettled && (await getFetchSimulationStackRequestPromise())?.popupOrTabId.id !== newDialogWindowId) await new Promise((resolve) => setTimeout(resolve, 0))
@@ -250,7 +251,7 @@ describe('fetch simulation stack confirmation after a background restart', () =>
 		const postedMessages: unknown[] = []
 		const websiteTabConnections = await setUpStoredRequestWithoutPendingWaiter(postedMessages)
 		const { resolveFetchSimulationStackRequest } = await fetchSimulationStackPromise
-		const { getFetchSimulationStackRequestPromise } = await storageVariablesPromise
+		const { getFetchSimulationStackRequestPromise } = await dialogRequestStoragePromise
 
 		await resolveFetchSimulationStackRequest(createSnapshot(), websiteTabConnections, createConfirmation(false))
 
@@ -263,7 +264,7 @@ describe('fetch simulation stack confirmation after a background restart', () =>
 		const postedMessages: unknown[] = []
 		const websiteTabConnections = await setUpStoredRequestWithoutPendingWaiter(postedMessages)
 		const { resolveFetchSimulationStackRequest } = await fetchSimulationStackPromise
-		const { getFetchSimulationStackRequestPromise } = await storageVariablesPromise
+		const { getFetchSimulationStackRequestPromise } = await dialogRequestStoragePromise
 
 		await resolveFetchSimulationStackRequest(createSnapshot(), websiteTabConnections, createConfirmation(true))
 
@@ -292,7 +293,7 @@ describe('fetch simulation stack confirmation after a background restart', () =>
 		const postedMessages: unknown[] = []
 		const websiteTabConnections = await setUpStoredRequestWithoutPendingWaiter(postedMessages)
 		const { resolveFetchSimulationStackRequest } = await fetchSimulationStackPromise
-		const { getFetchSimulationStackRequestPromise } = await storageVariablesPromise
+		const { getFetchSimulationStackRequestPromise } = await dialogRequestStoragePromise
 		const getNewRequest = startNewRequestWhenOldDialogCloses()
 
 		await resolveFetchSimulationStackRequest(createSnapshot(), websiteTabConnections, createConfirmation(false))
@@ -307,7 +308,7 @@ describe('fetch simulation stack confirmation after a background restart', () =>
 		const postedMessages: unknown[] = []
 		const websiteTabConnections = await setUpStoredRequestWithoutPendingWaiter(postedMessages)
 		const { resolveFetchSimulationStackRequest } = await fetchSimulationStackPromise
-		const { getFetchSimulationStackRequestPromise } = await storageVariablesPromise
+		const { getFetchSimulationStackRequestPromise } = await dialogRequestStoragePromise
 
 		await Promise.all([
 			resolveFetchSimulationStackRequest(createSnapshot(), websiteTabConnections, createConfirmation(false)),
@@ -319,11 +320,29 @@ describe('fetch simulation stack confirmation after a background restart', () =>
 		assert.equal(openWindowIds.has(dialogWindowId), false)
 	})
 
+	test('a failed outbox cleanup after answering still closes the dialog', async () => {
+		const postedMessages: unknown[] = []
+		const websiteTabConnections = await setUpStoredRequestWithoutPendingWaiter(postedMessages)
+		const { resolveFetchSimulationStackRequest } = await fetchSimulationStackPromise
+		const { getFetchSimulationStackRequestPromise } = await dialogRequestStoragePromise
+		const saveItems = browser.storage.local.set
+		browser.storage.local.set = async (items: Record<string, unknown>) => {
+			if (Array.isArray(items.pendingTerminalReplies) && items.pendingTerminalReplies.length === 0) throw new Error('Outbox cleanup unavailable')
+			await saveItems(items)
+		}
+
+		await assert.rejects(resolveFetchSimulationStackRequest(createSnapshot(), websiteTabConnections, createConfirmation(false)), /Outbox cleanup unavailable/)
+
+		assertUserRejectedReply(getOnlyPostedMessage(postedMessages))
+		assert.equal(await getFetchSimulationStackRequestPromise(), undefined)
+		assert.equal(openWindowIds.has(dialogWindowId), false)
+	})
+
 	test('a failed stack extraction keeps the request retryable and a successful retry replies once', async () => {
 		const postedMessages: unknown[] = []
 		const websiteTabConnections = await setUpStoredRequestWithoutPendingWaiter(postedMessages)
 		const { resolveFetchSimulationStackRequest } = await fetchSimulationStackPromise
-		const { getFetchSimulationStackRequestPromise } = await storageVariablesPromise
+		const { getFetchSimulationStackRequestPromise } = await dialogRequestStoragePromise
 
 		await assert.rejects(resolveFetchSimulationStackRequest(createSnapshotWithFailingExtraction(), websiteTabConnections, createConfirmation(true)), /Injected extraction failure/)
 
@@ -342,7 +361,7 @@ describe('fetch simulation stack confirmation after a background restart', () =>
 		const postedMessages: unknown[] = []
 		const websiteTabConnections = await setUpStoredRequestWithoutPendingWaiter(postedMessages, '1.0.0')
 		const { resolveFetchSimulationStackRequest } = await fetchSimulationStackPromise
-		const { getFetchSimulationStackRequestPromise } = await storageVariablesPromise
+		const { getFetchSimulationStackRequestPromise } = await dialogRequestStoragePromise
 		const settingsRead = pauseAfterStorageReadOf('simulationMode')
 
 		const oldResolution = resolveFetchSimulationStackRequest(createSnapshot(), websiteTabConnections, createConfirmation(true))
@@ -365,7 +384,7 @@ describe('fetch simulation stack confirmation after a background restart', () =>
 
 	test('a request stored during a compare-and-clear is not wiped by it', async () => {
 		await setUpStoredRequestWithoutPendingWaiter([])
-		const { clearFetchSimulationStackRequestPromiseIfOwnedBy, getFetchSimulationStackRequestPromise, setFetchSimulationStackRequestPromise } = await storageVariablesPromise
+		const { clearFetchSimulationStackRequestPromiseIfOwnedBy, getFetchSimulationStackRequestPromise, setFetchSimulationStackRequestPromise } = await dialogRequestStoragePromise
 		const slotRead = pauseAfterStorageReadOf('fetchSimulationStackRequestPromise')
 
 		const clear = clearFetchSimulationStackRequestPromiseIfOwnedBy(uniqueRequestIdentifier)
@@ -383,4 +402,75 @@ describe('fetch simulation stack confirmation after a background restart', () =>
 
 		assert.equal((await getFetchSimulationStackRequestPromise())?.uniqueRequestIdentifier.requestId, newRequestIdentifier.requestId)
 	})
+})
+
+test('a restored dialog closed after worker restart leaves a durable interruption for the exact request', async () => {
+	await setUpStoredRequestWithoutPendingWaiter([])
+	const { recoverDialogWindows } = await import('../../app/ts/background/dialogRecovery.js')
+	const { getPendingTerminalReplies } = await import('../../app/ts/background/pendingTerminalReplies.js')
+	await recoverDialogWindows(new Map())
+	openWindowIds.delete(dialogWindowId)
+	await recoverDialogWindows(new Map(), { type: 'popup', id: dialogWindowId })
+	assert.equal(await (await dialogRequestStoragePromise).getFetchSimulationStackRequestPromise(), undefined)
+	const replies = await getPendingTerminalReplies()
+	assert.equal(replies.length, 1)
+	assert.deepEqual(replies[0]?.uniqueRequestIdentifier, uniqueRequestIdentifier)
+})
+
+test('a retried startup recovery leaves a dialog opened by this worker to its own close handling', async () => {
+	await setUpStoredRequestWithoutPendingWaiter([])
+	const { setFetchSimulationStackRequestPromise } = await dialogRequestStoragePromise
+	await setFetchSimulationStackRequestPromise(undefined)
+	const { recoverDialogWindows } = await import('../../app/ts/background/dialogRecovery.js')
+	const { getPendingTerminalReplies } = await import('../../app/ts/background/pendingTerminalReplies.js')
+	const request = openNewRequest()
+	await waitForNewRequestToBeStoredOrSettled(request)
+
+	await recoverDialogWindows(new Map())
+	openWindowIds.delete(newDialogWindowId)
+	await recoverDialogWindows(new Map(), { type: 'popup', id: newDialogWindowId })
+	assert.deepEqual(await getPendingTerminalReplies(), [])
+
+	for (const listener of windowRemovedListeners) listener(newDialogWindowId)
+	assert.equal((await request).outcome, 'rejected')
+})
+
+test('closing a restored dialog while its answer is being prepared does not interrupt the request', async () => {
+	const postedMessages: unknown[] = []
+	const connections = await setUpStoredRequestWithoutPendingWaiter(postedMessages, '1.0.1')
+	const { recoverDialogWindows } = await import('../../app/ts/background/dialogRecovery.js')
+	const { resolveFetchSimulationStackRequest } = await fetchSimulationStackPromise
+	await recoverDialogWindows(connections)
+	const settingsRead = pauseAfterStorageReadOf('makeCurrentAddressRich')
+	const confirmation = createConfirmation(true)
+	const answer = resolveFetchSimulationStackRequest(createSnapshot(), connections, { ...confirmation, data: { ...confirmation.data, simulationStackVersion: '1.0.1' } })
+	await settingsRead.paused
+	openWindowIds.delete(dialogWindowId)
+	await recoverDialogWindows(connections, { type: 'popup', id: dialogWindowId })
+	settingsRead.release()
+	await answer
+	assertSimulationStackReply(getOnlyPostedMessage(postedMessages), '1.0.1')
+})
+
+test('answering a restored dialog after its recovery decided to interrupt the request does not answer it again', async () => {
+	const postedMessages: unknown[] = []
+	const connections = await setUpStoredRequestWithoutPendingWaiter(postedMessages)
+	const { recoverDialogWindows } = await import('../../app/ts/background/dialogRecovery.js')
+	const { resolveFetchSimulationStackRequest } = await fetchSimulationStackPromise
+	await recoverDialogWindows(connections)
+	openWindowIds.delete(dialogWindowId)
+	// The first outbox read looks for an earlier reply. The second belongs to saving the interruption, after the last check for a running handler.
+	const lookup = pauseAfterStorageReadOf('pendingTerminalReplies')
+	const recovery = recoverDialogWindows(connections, { type: 'popup', id: dialogWindowId })
+	await lookup.paused
+	const save = pauseAfterStorageReadOf('pendingTerminalReplies')
+	lookup.release()
+	await save.paused
+
+	const answer = resolveFetchSimulationStackRequest(createSnapshot(), connections, createConfirmation(true)).then(() => 'answered', () => 'refused')
+	await Promise.race([answer, new Promise((resolve) => setTimeout(resolve, 50))])
+	save.release()
+	await recovery
+	assert.equal(await answer, 'refused')
+	assert.equal(readProperty(readProperty(getOnlyPostedMessage(postedMessages), 'error'), 'code'), -32603)
 })

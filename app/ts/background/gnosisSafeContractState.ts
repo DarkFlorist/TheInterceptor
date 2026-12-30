@@ -4,7 +4,7 @@ import { createEthereumClientService } from '../simulation/serviceLifecycle.js'
 import { alwaysLive } from '../simulation/services/clientLiveness.js'
 import type { RequestGnosisSafeContractState } from '../types/interceptor-reply-messages.js'
 import { getErrorMessage, reportUnexpectedError, shouldSuppressUnexpectedErrorReport } from '../utils/errors.js'
-import { getUserAddressBookEntriesForChainIdMorePreciseFirst } from './storageVariables.js'
+import { getUserAddressBookEntriesForChainIdMorePreciseFirst } from './addressBookStorage.js'
 import { getPrimaryRpcForChain } from './rpcListStorage.js'
 import type { RpcEntry } from '../types/rpc.js'
 

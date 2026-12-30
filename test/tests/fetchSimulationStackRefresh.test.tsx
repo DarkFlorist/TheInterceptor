@@ -116,14 +116,16 @@ const [
 	{ popupMessageHandler },
 	{ updatePopupVisualisationIfNeeded },
 	{ browserStorageLocalSet },
-	{ getLatestUnexpectedError, setFetchSimulationStackRequestPromise },
+	{ getLatestUnexpectedError },
+	{ setFetchSimulationStackRequestPromise },
 	{ EthereumClientService },
 	{ TokenPriceService },
 ] = await Promise.all([
 	import('../../app/ts/background/popupMessageRouting.js'),
 	import('../../app/ts/background/popupVisualisationUpdater.js'),
 	import('../../app/ts/utils/storageUtils.js'),
-	import('../../app/ts/background/storageVariables.js'),
+	import('../../app/ts/background/errorDiagnosticsStorage.js'),
+	import('../../app/ts/background/dialogRequestStorage.js'),
 	import('../../app/ts/simulation/services/EthereumClientService.js'),
 	import('../../app/ts/simulation/services/priceEstimator.js'),
 ])

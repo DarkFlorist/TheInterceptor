@@ -64,7 +64,7 @@ test('extension Gnosis Safe stack import merges owner signatures into proposal a
 			},
 		}],
 	}))
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	const importedStack = {
 		...localStack,
 		transactions: [{
@@ -744,7 +744,7 @@ test('review renewal after another page resets the local stack covers the comple
 test('whole-stack export captures operations and SAFE proposals together while another page appends', async () => {
 	const { createDeferredSignal } = await import('./backgroundEthAccountsTestHarness.js')
 	const { requestInterceptorSimulationInput, importSimulationStack } = await import('../../app/ts/background/popupMessageHandlers.js')
-	const { updateTransactionState } = await import('../../app/ts/background/storageVariables.js')
+	const { updateTransactionState } = await import('../../app/ts/background/requestStateStorage.js')
 	const { InterceptorSimulationExport } = await import('../../app/ts/types/visualizer-types.js')
 	const first = createGnosisSafeStackTransactionFixture()
 	const nextSafeTx = { ...first.safeTx, message: { ...first.safeTx.message, nonce: 1n } }

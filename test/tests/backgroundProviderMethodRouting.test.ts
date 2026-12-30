@@ -136,6 +136,7 @@ describe('background provider method routing', () => {
 		assert.deepEqual(messages.find((message) => message.requestId === 3), {
 			interceptorApproved: true,
 			requestId: 3,
+			bridgeRequestHandedOver: true,
 			type: 'forwardToSigner',
 			replyWithSignersReply: true,
 			method: 'wallet_getCapabilities',
@@ -261,6 +262,7 @@ describe('background provider method routing', () => {
 		assert.deepEqual(messages.at(-1), {
 			interceptorApproved: true,
 			requestId: 1,
+			bridgeRequestHandedOver: true,
 			type: 'forwardToSigner',
 			replyWithSignersReply: true,
 			method,
@@ -518,6 +520,7 @@ describe('background provider method routing', () => {
 		assert.deepEqual(messages.at(-1), {
 			interceptorApproved: true,
 			requestId: 2,
+			bridgeRequestHandedOver: true,
 			type: 'forwardToSigner',
 			replyWithSignersReply: true,
 			method: 'eth_unsupportedMethod',
@@ -927,6 +930,7 @@ describe('background provider method routing', () => {
 		assert.deepEqual(messages.at(-1), {
 			interceptorApproved: true,
 			requestId: 1,
+			bridgeRequestHandedOver: true,
 			type: 'forwardToSigner',
 			replyWithSignersReply: true,
 			method: 'eth_syncing',

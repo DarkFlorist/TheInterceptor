@@ -2,6 +2,7 @@ import { INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE } from '../../app/shared/ts/
 import * as assert from 'assert'
 import { test } from 'bun:test'
 import * as ts from 'typescript'
+import { waitFor } from '../harness/async.js'
 import { acknowledgeAndTrackBridgeRequest } from '../../app/ts/background/bridgeRequestDelivery.js'
 import { getManifestV2DocumentStartScriptPath } from '../../app/ts/utils/contentScriptInjectionArtifacts.js'
 import { INTERCEPTOR_DIAGNOSTIC_REQUEST } from '../../app/ts/utils/requests.js'
@@ -231,7 +232,7 @@ async function verifyRequestQueuedDuringReconnect(source: ContentScriptSource) {
 		}), { reconnected: true })
 		assert.equal(getConnectionCount(), 2)
 		assert.equal(postedMessages.length, 1)
-		assert.deepEqual(postedMessages[0], { data: {
+		assert.deepEqual(postedMessages[0], { supportsReceipts: true, data: {
 			interceptorRequest: true,
 			method: 'eth_sendTransaction',
 			params: [],
@@ -263,7 +264,7 @@ async function verifyAcknowledgedReplayableRequestReplayedUntilMarkedSettled(sou
 	await withContentScriptMock(source, async ({ backgroundMessageListeners, disconnectListeners, eventListeners, postedMessages, getConnectionCount }) => {
 		const inpageBridge = await dispatchBridgeRequest(eventListeners, 'example_replayableMethod', true, true)
 		assert.equal(postedMessages.length, 1)
-		assert.deepEqual(postedMessages[0], { data: {
+		assert.deepEqual(postedMessages[0], { supportsReceipts: true, data: {
 			interceptorRequest: true,
 			method: 'example_replayableMethod',
 			params: [],
@@ -398,7 +399,7 @@ async function verifyAcknowledgementAdvancesQueuedRequests(source: ContentScript
 		await new Promise((resolve) => setTimeout(resolve, 0))
 
 		assert.equal(postedMessages.length, 1)
-		assert.deepEqual(postedMessages[0], { data: {
+		assert.deepEqual(postedMessages[0], { supportsReceipts: true, data: {
 			interceptorRequest: true,
 			method: 'eth_sendTransaction',
 			params: [],
@@ -409,7 +410,7 @@ async function verifyAcknowledgementAdvancesQueuedRequests(source: ContentScript
 		assert.equal(postedMessages.length, 1)
 		backgroundMessageListeners[0]?.({ type: INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE, requestId: 1 })
 		assert.equal(postedMessages.length, 2)
-		assert.deepEqual(postedMessages[1], { data: {
+		assert.deepEqual(postedMessages[1], { supportsReceipts: true, data: {
 			interceptorRequest: true,
 			method: 'eth_sendTransaction',
 			params: [],
@@ -532,6 +533,44 @@ if (process.env.INTERCEPTOR_CONTENT_SCRIPT_RECONNECT_TEST_CHILD === 'true') {
 
 	test('manifest v2 document-start ignores acknowledgements from a stale port without diagnostics', async () => {
 		await verifyStalePortAcknowledgementIsIgnored('manifest-v2-document-start')
+	})
+
+	test('reconnect probes an acknowledged operation without repeating its parameters', async () => {
+		await withContentScriptMock('standalone-listener', async ({ eventListeners, disconnectListeners, backgroundMessageListeners, postedMessages }) => {
+			await dispatchBridgeRequest(eventListeners, 'eth_sendTransaction')
+			backgroundMessageListeners[0]?.({ type: INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE, worker: 'previous', requestId: 1 })
+			disconnectListeners[0]?.()
+			assert.deepEqual(postedMessages[1], { type: 'interceptor_bridge_recover', worker: 'previous', method: 'eth_sendTransaction', requestId: 1 })
+		})
+	})
+
+	test('reconnect does not probe an operation that the background handed over to the wallet', async () => {
+		await withContentScriptMock('standalone-listener', async ({ eventListeners, disconnectListeners, backgroundMessageListeners, postedMessages }) => {
+			const inpageBridge = await dispatchBridgeRequest(eventListeners, 'eth_sendTransaction', false, true)
+			backgroundMessageListeners[0]?.({ type: INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE, worker: 'previous', requestId: 1 })
+			backgroundMessageListeners[0]?.({ interceptorApproved: true, type: 'forwardToSigner', method: 'eth_sendTransaction', params: [], requestId: 1, bridgeRequestHandedOver: true })
+			disconnectListeners[0]?.()
+			assert.equal(postedMessages.length, 1)
+			await waitFor(() => inpageBridge.receivedMessages.length === 1)
+			assert.deepEqual(inpageBridge.receivedMessages, [{ interceptorApproved: true, type: 'forwardToSigner', method: 'eth_sendTransaction', params: [], requestId: 1 }])
+			inpageBridge.close()
+		})
+	})
+
+	test.each([
+		{ request: 'a replayable request', replayOnDisconnect: true },
+		{ request: 'an acknowledged operation', replayOnDisconnect: false },
+	])('reconnect does not resend $request whose reply reached the page but whose receipt could not be sent', async ({ replayOnDisconnect }) => {
+		await withContentScriptMock('standalone-listener', async ({ eventListeners, disconnectListeners, backgroundMessageListeners, postedMessages, failNextPost }) => {
+			const inpageBridge = await dispatchBridgeRequest(eventListeners, 'eth_sendTransaction', replayOnDisconnect, true)
+			backgroundMessageListeners[0]?.({ type: INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE, worker: 'previous', requestId: 1 })
+			failNextPost()
+			backgroundMessageListeners[0]?.({ interceptorApproved: true, type: 'result', method: 'eth_sendTransaction', result: '0x1', requestId: 1, bridgeRequestSettled: true, deliveryId: 'delivery' })
+			disconnectListeners[0]?.()
+			assert.equal(postedMessages.length, 1)
+			await waitFor(() => inpageBridge.receivedMessages.length === 1)
+			inpageBridge.close()
+		})
 	})
 
 	test('does not redefine a non-configurable legacy content script listener', async () => {

@@ -4,6 +4,9 @@ import type { ChainChangeConfirmation, FetchSimulationStackRequestConfirmation }
 import type { RpcNetwork } from '../../app/ts/types/rpc.js'
 import type { InterceptedRequest, UniqueRequestIdentifier } from '../../app/ts/utils/requests.js'
 import type { SimulationStackSnapshot } from '../../app/ts/background/windows/fetchSimulationStack.js'
+import { createMockPort } from '../harness/browserMock.js'
+import { readProperty } from '../harness/assertions.js'
+import { replaceProperty } from '../harness/globals.js'
 import { createSimulationServicesOwner } from '../../app/ts/simulation/serviceLifecycle.js'
 
 const storageState: Record<string, unknown> = {}
@@ -173,5 +176,90 @@ describe('change chain dialog late confirmations', () => {
 		assert.equal(await isStillWaiting(newDialog), true)
 		await modules.resolveChainChange(simulationServicesOwner, new Map(), chainConfirmation(newIdentifier, false))
 		assert.equal((await newDialog).error?.code, 4001)
+	})
+	test('a page reconnecting while its chain change from before a restart is answered is not told that it was interrupted', async () => {
+		resetDialogEnvironment()
+		const modules = await chainModulesPromise
+		const { setChainChangeConfirmationPromise } = await import('../../app/ts/background/dialogRequestStorage.js')
+		const { recoverAcknowledgedRequest } = await import('../../app/ts/background/dialogRecovery.js')
+		const { websiteSocketToString } = await import('../../app/ts/background/backgroundUtils.js')
+		const socket = oldIdentifier.requestSocket
+		const page = createMockPort()
+		const connections = new Map([[socket.tabId, { connections: {
+			[websiteSocketToString(socket)]: { port: page.port, socket, websiteOrigin: website.websiteOrigin, approved: true, wantsToConnect: true },
+		} }]])
+		await setChainChangeConfirmationPromise({ website, popupOrTabId: { type: 'popup', id: 40 }, request: chainRequest(oldIdentifier), simulationMode: true, rpcNetwork: requestedNetwork })
+		const removeStored = browser.storage.local.remove
+		let probes = 0
+		// Reconnect right after the stored request is cleared and before its reply is queued.
+		const restoreRemove = replaceProperty(browser.storage.local, 'remove', async (keys: string | string[]) => {
+			await removeStored.call(browser.storage.local, keys)
+			if (!keys.includes('chainChangeConfirmationPromise')) return
+			probes += 1
+			await recoverAcknowledgedRequest(connections, oldIdentifier, 'wallet_switchEthereumChain')
+		})
+		try {
+			await modules.resolveChainChange(simulationServicesOwner, connections, chainConfirmation(oldIdentifier, false))
+		} finally {
+			restoreRemove()
+		}
+		assert.equal(probes, 1)
+		assert.deepEqual(page.postedMessages.map((message) => readProperty(readProperty(message, 'error'), 'code')), [4001])
+	})
+
+	test('accepting a chain change from before a restart is refused once its recovery decided to interrupt it', async () => {
+		resetDialogEnvironment()
+		const modules = await chainModulesPromise
+		const { setChainChangeConfirmationPromise } = await import('../../app/ts/background/dialogRequestStorage.js')
+		const { recoverDialogWindows } = await import('../../app/ts/background/dialogRecovery.js')
+		const { getPendingTerminalReplies } = await import('../../app/ts/background/pendingTerminalReplies.js')
+		await setChainChangeConfirmationPromise({ website, popupOrTabId: { type: 'popup', id: 40 }, request: chainRequest(oldIdentifier), simulationMode: true, rpcNetwork: requestedNetwork })
+		const saving = Promise.withResolvers<void>()
+		const continueSaving = Promise.withResolvers<void>()
+		const set = browser.storage.local.set
+		const restoreSet = replaceProperty(browser.storage.local, 'set', async (items: Record<string, unknown>) => {
+			if ('pendingTerminalReplies' in items) {
+				saving.resolve()
+				await continueSaving.promise
+			}
+			await set.call(browser.storage.local, items)
+		})
+		try {
+			const recovery = recoverDialogWindows(new Map())
+			await saving.promise
+			const answer = modules.resolveChainChange(simulationServicesOwner, new Map(), chainConfirmation(oldIdentifier, true)).then(() => 'accepted', () => 'refused')
+			await Promise.race([answer, new Promise((resolve) => setTimeout(resolve, 50))])
+			continueSaving.resolve()
+			await recovery
+			assert.equal(await answer, 'refused')
+		} finally {
+			restoreSet()
+		}
+		const replies = await getPendingTerminalReplies()
+		assert.deepEqual(replies.map((reply) => 'error' in reply && reply.error?.code), [-32603])
+	})
+
+	test('clearing a finished chain change keeps a newer one stored meanwhile', async () => {
+		resetDialogEnvironment()
+		const { clearChainChangeConfirmationPromiseIfOwnedBy, getChainChangeConfirmationPromise, setChainChangeConfirmationPromise } = await import('../../app/ts/background/dialogRequestStorage.js')
+		const store = async (identifier: UniqueRequestIdentifier) => await setChainChangeConfirmationPromise({ website, popupOrTabId: { type: 'popup', id: 40 }, request: chainRequest(identifier), simulationMode: true, rpcNetwork: requestedNetwork })
+		await store(oldIdentifier)
+		const get = browser.storage.local.get
+		let storing: Promise<void> | undefined
+		const restoreGet = replaceProperty(browser.storage.local, 'get', async (keys?: string | string[]) => {
+			const items = await get.call(browser.storage.local, keys)
+			if (storing === undefined) {
+				storing = store(newIdentifier)
+				await new Promise((resolve) => setTimeout(resolve, 0))
+			}
+			return items
+		})
+		try {
+			await clearChainChangeConfirmationPromiseIfOwnedBy(oldIdentifier)
+			await storing
+		} finally {
+			restoreGet()
+		}
+		assert.equal((await getChainChangeConfirmationPromise())?.request.uniqueRequestIdentifier.requestId, newIdentifier.requestId)
 	})
 })

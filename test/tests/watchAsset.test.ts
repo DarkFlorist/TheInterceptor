@@ -35,6 +35,14 @@ const interceptedRequest = {
 	uniqueRequestIdentifier: { requestId: 1, requestSocket: { tabId: 2, connectionName: 3n } },
 }
 
+function assetCommit(getEntries: () => AddressBookEntries, getRequests: () => readonly StoredWatchAssetRequest[], store: (entries: AddressBookEntries, requests: readonly StoredWatchAssetRequest[]) => void): Parameters<typeof resolveWatchAsset>[2]['commitAsset'] {
+	return async (id, add, refresh) => {
+		const entries = add(getEntries())
+		store(entries, refresh(getRequests().filter((item) => item.request.uniqueRequestIdentifier.requestId !== id.requestId), entries))
+		return true
+	}
+}
+
 function createStoredRequest(requestId: number, websiteOrigin = website.websiteOrigin): StoredWatchAssetRequest {
 	const address = BigInt(tokenAddress) + BigInt(requestId)
 	return {
@@ -496,7 +504,10 @@ describe('wallet_watchAsset', () => {
 		}, {
 			getRequests: async () => requests,
 			updateRequests: async (update) => { requests = update(requests); return requests },
-			updateAddressBook: async (update) => { addressBook = update(addressBook) },
+			commitAsset: assetCommit(() => addressBook, () => requests, (entries, remaining) => {
+				addressBook = entries
+				requests = remaining
+			}),
 			scheduleAddressBookChanged: () => { addressBookPublicationCount += 1 },
 			publish: async () => undefined,
 			closeDialog: async (popupOrTabId) => { closedPopupId = popupOrTabId.id },
@@ -519,7 +530,10 @@ describe('wallet_watchAsset', () => {
 		const dependencies = {
 			getRequests: async () => requests,
 			updateRequests: async (update: (stored: readonly StoredWatchAssetRequest[]) => readonly StoredWatchAssetRequest[]) => { requests = update(requests); return requests },
-			updateAddressBook: async (update: (entries: AddressBookEntries) => AddressBookEntries) => { addressBook = update(addressBook) },
+			commitAsset: assetCommit(() => addressBook, () => requests, (entries, remaining) => {
+				addressBook = entries
+				requests = remaining
+			}),
 			scheduleAddressBookChanged: () => undefined,
 			publish: async () => undefined,
 			closeDialog: async () => undefined,
@@ -554,7 +568,10 @@ describe('wallet_watchAsset', () => {
 		await resolveWatchAsset(websiteTabConnections, { method: 'popup_watchAssetDialog', data: { action: 'add', uniqueRequestIdentifier: stored.request.uniqueRequestIdentifier } }, {
 			getRequests: async () => requests,
 			updateRequests: async (update) => { requests = update(requests); return requests },
-			updateAddressBook: async (update) => { addressBook = update(addressBook) },
+			commitAsset: assetCommit(() => addressBook, () => requests, (entries, remaining) => {
+				addressBook = entries
+				requests = remaining
+			}),
 			scheduleAddressBookChanged: () => undefined,
 			publish: async () => undefined,
 			closeDialog: async () => undefined,
@@ -579,7 +596,7 @@ describe('wallet_watchAsset', () => {
 		}, {
 			getRequests: async () => requests,
 			updateRequests: async (update) => { requests = update(requests); return requests },
-			updateAddressBook: async () => undefined,
+			commitAsset: async () => false,
 			scheduleAddressBookChanged: () => undefined,
 			publish: async (request) => { published = request },
 			closeDialog: async () => { throw new Error('Dialog must remain open') },
@@ -611,7 +628,10 @@ describe('wallet_watchAsset', () => {
 		const dependencies = {
 			getRequests: async () => requests,
 			updateRequests: async (update: (storedRequests: readonly StoredWatchAssetRequest[]) => readonly StoredWatchAssetRequest[]) => { requests = update(requests); return requests },
-			updateAddressBook: async (update: (entries: AddressBookEntries) => AddressBookEntries) => { addressBook = update(addressBook) },
+			commitAsset: assetCommit(() => addressBook, () => requests, (entries, remaining) => {
+				addressBook = entries
+				requests = remaining
+			}),
 			scheduleAddressBookChanged: () => undefined,
 			publish: async (request: StoredWatchAssetRequest) => { publishedStatuses.push(request.forwardingStatus) },
 			closeDialog: async () => { closeCount += 1 },
@@ -786,7 +806,7 @@ describe('wallet_watchAsset', () => {
 		}, {
 			getRequests: async () => requests,
 			updateRequests: queueDependencies.updateRequests,
-			updateAddressBook: async () => { addressBookUpdateCount++ },
+			commitAsset: async () => { addressBookUpdateCount++; return true },
 			scheduleAddressBookChanged: () => undefined,
 			publish: queueDependencies.publish,
 			closeDialog: async (popupOrTabId) => { closedPopupIds.push(popupOrTabId.id) },
@@ -850,7 +870,10 @@ describe('wallet_watchAsset', () => {
 		}, {
 			getRequests: async () => requests,
 			updateRequests: async (update) => { requests = update(requests); return requests },
-			updateAddressBook: async (update) => { addressBook = update(addressBook) },
+			commitAsset: assetCommit(() => addressBook, () => requests, (entries, remaining) => {
+				addressBook = entries
+				requests = remaining
+			}),
 			scheduleAddressBookChanged: () => undefined,
 			publish: async () => undefined,
 			closeDialog: async () => undefined,

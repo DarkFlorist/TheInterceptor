@@ -87,7 +87,7 @@ function installBrowserMock() {
 describe('updateExtensionBadge', () => {
 	test('keeps the warning badge visible for a disconnected overdue retry', async () => {
 		const { badgeTextCalls, badgeColorCalls } = installBrowserMock()
-		const { setRpcConnectionStatus } = await import('../../app/ts/background/storageVariables.js')
+		const { setRpcConnectionStatus } = await import('../../app/ts/background/connectionStatusStorage.js')
 		const { updateExtensionBadge } = await import('../../app/ts/background/iconHandler.js')
 
 		await setRpcConnectionStatus({

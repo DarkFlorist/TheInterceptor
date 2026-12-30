@@ -1063,13 +1063,13 @@ describe('ConfirmTransaction', () => {
 		const clock = installDateMock('2024-01-01T00:00:10.000Z')
 		const browser = createBrowserMock()
 		const olderPendingTransaction = makePendingTransaction(new Date('2024-01-01T00:00:05.000Z'))
-		const { updateInterceptorTransactionStack, getPendingTransactionsAndMessages } = await import('../../app/ts/background/storageVariables.js')
+		const { updateInterceptorTransactionStack, getPendingTransactionsAndMessages } = await import('../../app/ts/background/requestStateStorage.js')
 		const { refreshPopupConfirmTransactionSimulation } = await import('../../app/ts/background/popupMessageHandlers.js')
-		const { browserStorageLocalSet2 } = await import('../../app/ts/utils/storageUtils.js')
+		const { browserStorageLocalSet } = await import('../../app/ts/utils/storageUtils.js')
 
 		const simulator = await createFakeSimulator()
 
-		await browserStorageLocalSet2({
+		await browserStorageLocalSet({
 			pendingTransactionsAndMessages: [olderPendingTransaction],
 		})
 		await updateInterceptorTransactionStack(() => ({ operations: [] }))
@@ -1396,9 +1396,9 @@ describe('ConfirmTransaction', () => {
 		const { TokenPriceService } = await import('../../app/ts/simulation/services/priceEstimator.js')
 		const { TransactionConfirmation } = await import('../../app/ts/types/interceptor-messages.js')
 		const { resolvePendingTransactionOrMessage } = await import('../../app/ts/background/windows/confirmTransaction.js')
-		const { getInterceptorTransactionStack, getPendingTransactionsAndMessages, updateInterceptorTransactionStack } = await import('../../app/ts/background/storageVariables.js')
-		const { browserStorageLocalSet2 } = await import('../../app/ts/utils/storageUtils.js')
-		await browserStorageLocalSet2({ pendingTransactionsAndMessages: [makeSimulatedPendingTransaction(0n)] })
+		const { getInterceptorTransactionStack, getPendingTransactionsAndMessages, updateInterceptorTransactionStack } = await import('../../app/ts/background/requestStateStorage.js')
+		const { browserStorageLocalSet } = await import('../../app/ts/utils/storageUtils.js')
+		await browserStorageLocalSet({ pendingTransactionsAndMessages: [makeSimulatedPendingTransaction(0n)] })
 		await updateInterceptorTransactionStack(() => ({ operations: [] }))
 		const resolved = Promise.withResolvers<void>()
 		browser.setConfirmDialogHandler(async (message) => {
@@ -1431,11 +1431,11 @@ describe('ConfirmTransaction', () => {
 		const { TokenPriceService } = await import('../../app/ts/simulation/services/priceEstimator.js')
 		const { TransactionConfirmation } = await import('../../app/ts/types/interceptor-messages.js')
 		const { resolvePendingTransactionOrMessage } = await import('../../app/ts/background/windows/confirmTransaction.js')
-		const { getInterceptorTransactionStack, getPendingTransactionsAndMessages, updateInterceptorTransactionStack, updatePendingTransactionOrMessageInstance } = await import('../../app/ts/background/storageVariables.js')
-		const { browserStorageLocalSet2 } = await import('../../app/ts/utils/storageUtils.js')
+		const { getInterceptorTransactionStack, getPendingTransactionsAndMessages, updateInterceptorTransactionStack, updatePendingTransactionOrMessageInstance } = await import('../../app/ts/background/requestStateStorage.js')
+		const { browserStorageLocalSet } = await import('../../app/ts/utils/storageUtils.js')
 		const reviewed = makeSimulatedPendingTransaction(0n, revertedOutcome)
 		const refreshed = makeSimulatedPendingTransaction(0n, { transactionStatus: 'Transaction Failed', error: { code: -32000, message: 'insufficient funds', decodedErrorMessage: 'insufficient funds' } })
-		await browserStorageLocalSet2({ pendingTransactionsAndMessages: [reviewed] })
+		await browserStorageLocalSet({ pendingTransactionsAndMessages: [reviewed] })
 		await updateInterceptorTransactionStack(() => ({ operations: [] }))
 
 		const windowRequested = Promise.withResolvers<void>()
@@ -1464,7 +1464,7 @@ describe('ConfirmTransaction', () => {
 		await windowRequested.promise
 
 		// A new block re-simulates the request while the approval still waits for its window.
-		await updatePendingTransactionOrMessageInstance(reviewed, async (pending) => ({ ...pending, popupVisualisation: refreshed.popupVisualisation }))
+		await updatePendingTransactionOrMessageInstance(reviewed, (pending) => ({ ...pending, popupVisualisation: refreshed.popupVisualisation }))
 		await dispatchPendingTransactions(browser, await getPendingTransactionsAndMessages())
 		assert.equal(findElement(dom.document.body, (node) => getRenderedProp(node, 'data-confirmation-review-changed') !== undefined), undefined, 'an in-flight transport is not a completed accept attempt')
 		windowReleased.resolve()
@@ -1488,11 +1488,11 @@ describe('ConfirmTransaction', () => {
 	test('failed confirmation delivery does not announce an acceptance refusal for a newer background copy', async () => {
 		const dom = installDomMock()
 		const browser = createBrowserMock()
-		const { browserStorageLocalSet2 } = await import('../../app/ts/utils/storageUtils.js')
+		const { browserStorageLocalSet } = await import('../../app/ts/utils/storageUtils.js')
 		const reviewed = makeSimulatedPendingTransaction(0n)
 		const updated = makeSimulatedPendingTransaction(0n, revertedOutcome)
 		try {
-			await browserStorageLocalSet2({ pendingTransactionsAndMessages: [reviewed] })
+			await browserStorageLocalSet({ pendingTransactionsAndMessages: [reviewed] })
 			browser.setConfirmDialogHandler(async () => {
 				await dispatchPendingTransactions(browser, [updated])
 				throw new Error('background unavailable')

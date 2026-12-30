@@ -147,7 +147,7 @@ async function loadModules() {
 	const priceEstimator = await import('../../app/ts/simulation/services/priceEstimator.js')
 	const settings = await import('../../app/ts/background/settings.js')
 	const storageUtils = await import('../../app/ts/utils/storageUtils.js')
-	const storageVariables = await import('../../app/ts/background/storageVariables.js')
+	const popupVisualisationStorage = await import('../../app/ts/background/popupVisualisationStorage.js')
 	const popupVisualisationUpdater = await import('../../app/ts/background/popupVisualisationUpdater.js')
 	const wireTypes = await import('../../app/ts/types/wire-types.js')
 
@@ -158,8 +158,7 @@ async function loadModules() {
 		TokenPriceService: priceEstimator.TokenPriceService,
 		defaultActiveAddresses: settings.defaultActiveAddresses,
 		browserStorageLocalSet: storageUtils.browserStorageLocalSet,
-		browserStorageLocalSet2: storageUtils.browserStorageLocalSet2,
-		getPopupVisualisationForDisplay: storageVariables.getPopupVisualisationForDisplay,
+		getPopupVisualisationForDisplay: popupVisualisationStorage.getPopupVisualisationForDisplay,
 		refreshPopupVisualisationForOpenConsumer: popupVisualisationUpdater.refreshPopupVisualisationForOpenConsumer,
 		serialize: wireTypes.serialize,
 		EthereumBlockHeader: wireTypes.EthereumBlockHeader,
@@ -452,7 +451,7 @@ describe('SafeTx confirm transaction metadata', () => {
 			activeRpcNetwork: fakeRpcNetwork,
 			userAddressBookEntriesV3: modules.defaultActiveAddresses,
 		})
-		await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [createPendingGnosisSafeTxMessage(modules, fakeRpcNetwork)] })
+		await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [createPendingGnosisSafeTxMessage(modules, fakeRpcNetwork)] })
 		const storedVisualisation = { ...await modules.getPopupVisualisationForDisplay(), simulationId: 77 }
 		const refreshError = new Error('Unexpected visualizer failure')
 		let reportedError: unknown
@@ -517,7 +516,7 @@ describe('SafeTx confirm transaction metadata', () => {
 			activeRpcNetwork: fakeRpcNetwork,
 			userAddressBookEntriesV3: modules.defaultActiveAddresses,
 		})
-		await modules.browserStorageLocalSet2({
+		await modules.browserStorageLocalSet({
 			pendingTransactionsAndMessages: [createPendingGnosisSafeTxMessage(modules, fakeRpcNetwork)],
 		})
 
@@ -566,7 +565,7 @@ describe('SafeTx confirm transaction metadata', () => {
 			activeRpcNetwork: fakeRpcNetwork,
 			userAddressBookEntriesV3: modules.defaultActiveAddresses,
 		})
-		await modules.browserStorageLocalSet2({
+		await modules.browserStorageLocalSet({
 			pendingTransactionsAndMessages: [createPendingGnosisSafeTxMessage(modules, fakeRpcNetwork)],
 		})
 

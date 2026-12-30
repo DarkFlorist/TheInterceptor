@@ -354,13 +354,6 @@ describe('simulation mode forward guard', () => {
 		assert.deepEqual(rawWrites.filter(({ path, writtenItems }) => path !== 'utils/storageUtils.ts' && writtenItems.includes('simulationMode')), [])
 	})
 
-	test('browserStorageLocalSet2 cannot write simulationMode because the key is not in its runtype', async () => {
-		const { readStoredValue } = installLegacyBackgroundBrowserMock()
-		const { browserStorageLocalSet2 } = await import('../../app/ts/utils/storageUtils.js')
-		await browserStorageLocalSet2(Object.fromEntries([['simulationMode', true]]))
-		assert.equal(readStoredValue('simulationMode'), undefined)
-	})
-
 	test('a held write to another setting does not block signer forwarding', async () => {
 		const { setStorageHooks, sendAddEthereumChain } = await setUpSigningModeWebsite()
 		const { browserStorageLocalSet } = await import('../../app/ts/utils/storageUtils.js')

@@ -1,7 +1,7 @@
-import type { EthNewFilter, EthSubscribeParams } from '../../types/JsonRpc-types.js'
+import type { EthGetLogsResponse, EthNewFilter, EthSubscribeParams } from '../../types/JsonRpc-types.js'
 import { hasOwnKey } from '../../utils/typescript.js'
 import type { EthereumClientService } from './EthereumClientService.js'
-import { getEthereumSubscriptionsAndFilters, updateEthereumSubscriptionsAndFilters } from '../../background/storageVariables.js'
+import { getEthereumSubscriptionsAndFilters, updateEthereumSubscriptionsAndFilters } from '../../background/ethereumSubscriptionStorage.js'
 import type { EthereumSubscriptionsAndFilters, ResolvedExecutionSimulationState, ResolvedSimulationInput } from '../../types/visualizer-types.js'
 import type { WebsiteTabConnections } from '../../types/user-interface-types.js'
 import { getSimulatedBlockFromInput, getSimulatedBlockNumber, getSimulatedBlockNumberFromInput, getSimulatedLogs } from './SimulationModeEthereumClientService.js'
@@ -9,7 +9,7 @@ import { sendSubscriptionReplyOrCallBack } from '../../background/messageSending
 import type { WebsiteSocket } from '../../utils/requests.js'
 import { websiteSocketToString } from '../../background/backgroundUtils.js'
 import { createScopedKeyedSerialExecutor } from '../../utils/semaphore.js'
-import { JsonRpcResponseError } from '../../utils/errors.js'
+import { JsonRpcResponseError, reportAsUnexpectedError, surfaceFailures } from '../../utils/errors.js'
 import { METAMASK_ERROR_METHOD_NOT_SUPPORTED_BY_PROVIDER } from '../../utils/constants.js'
 import type { EthereumBlockHeaderWithTransactionHashes } from '../../types/wire-types.js'
 
@@ -21,29 +21,16 @@ function generateId(len: number) {
 	return `0x${ Array.from(arr, dec2hex).join('') }`
 }
 
-export async function removeEthereumSubscription(socket: WebsiteSocket, subscriptionOrFilterId: string) {
-	const changes = await updateEthereumSubscriptionsAndFilters((subscriptions: EthereumSubscriptionsAndFilters) => {
-		return subscriptions.filter((subscription) => {
-			const sameSubscription = subscription.subscriptionOrFilterId === subscriptionOrFilterId
-			const sameSocket = subscription.subscriptionCreatorSocket.tabId === socket.tabId
-				&& subscription.subscriptionCreatorSocket.connectionName === socket.connectionName
-			return !(sameSubscription && sameSocket) // only allow the same tab and connection to remove the subscription
-		})
+// A change to the stored subscriptions and filters, and what the website is told about it. The caller supplies how it is saved.
+export type SubscriptionChange<Result> = (previous: EthereumSubscriptionsAndFilters) => { readonly subscriptions: EthereumSubscriptionsAndFilters, readonly result: Result }
+type SaveSubscriptionChange<Result, Saved> = (change: SubscriptionChange<Result>) => Promise<Saved>
+
+export async function removeEthereumSubscription<Saved>(socket: WebsiteSocket, subscriptionOrFilterId: string, save: SaveSubscriptionChange<boolean, Saved>) {
+	return await save((previous) => {
+		// Only the tab and connection that created the subscription can remove it.
+		const subscriptions = previous.filter((subscription) => subscription.subscriptionOrFilterId !== subscriptionOrFilterId || !isSameWebsiteSocket(subscription.subscriptionCreatorSocket, socket))
+		return { subscriptions, result: subscriptions.length !== previous.length }
 	})
-	if (changes.oldSubscriptions.find((sub) =>
-		sub.subscriptionOrFilterId === subscriptionOrFilterId
-		&& sub.subscriptionCreatorSocket.tabId === socket.tabId
-		&& sub.subscriptionCreatorSocket.connectionName === socket.connectionName
-	) !== undefined
-		&& changes.newSubscriptions.find((sub) =>
-			sub.subscriptionOrFilterId === subscriptionOrFilterId
-			&& sub.subscriptionCreatorSocket.tabId === socket.tabId
-			&& sub.subscriptionCreatorSocket.connectionName === socket.connectionName
-		) === undefined
-	) {
-		return true // subscription was found and removed
-	}
-	return false
 }
 
 const isSameWebsiteSocket = (left: WebsiteSocket, right: WebsiteSocket) => left.tabId === right.tabId && left.connectionName === right.connectionName
@@ -105,18 +92,44 @@ const ethSubscriptionTypes: Record<StoredEthSubscription['type'], EthSubscriptio
 	},
 }
 
+// A worker restart temporarily empties the connection map. Give the same socket a chance to reconnect before pruning subscriptions and filter cursors.
+export function createSubscriptionReconnectGrace(now: () => number = Date.now) {
+	const missingSince = new Map<string, number>()
+	return (socket: WebsiteSocket, connected: boolean) => {
+		const key = websiteSocketToString(socket)
+		if (connected) {
+			missingSince.delete(key)
+			return false
+		}
+		const firstMissing = missingSince.get(key) ?? now()
+		missingSince.set(key, firstMissing)
+		return now() - firstMissing >= 30_000
+	}
+}
+
 export async function sendSubscriptionMessagesForNewBlock(
 	blockNumber: bigint,
 	ethereumClientService: EthereumClientService,
 	isSimulation: boolean,
 	websiteTabConnections: WebsiteTabConnections,
 	getSimulationState: (ethereumClientService: EthereumClientService) => Promise<ResolvedExecutionSimulationState>,
+	canPrune?: ReturnType<typeof createSubscriptionReconnectGrace>,
 ) {
 	const storedSubscriptions = await getEthereumSubscriptionsAndFilters()
 	const isConnected = (subscription: EthereumSubscriptionsAndFilters[number]) => websiteTabConnections.get(subscription.subscriptionCreatorSocket.tabId)
 		?.connections[websiteSocketToString(subscription.subscriptionCreatorSocket)] !== undefined
 	// Prune in one repository update instead of serializing and writing the remaining list once per stale entry. Recheck connectivity inside the update so concurrent reconnections are preserved.
-	if (storedSubscriptions.some((subscription) => !isConnected(subscription))) await updateEthereumSubscriptionsAndFilters((subscriptions) => subscriptions.filter(isConnected))
+	const expired = new Set<string>()
+	for (const item of storedSubscriptions) {
+		const connected = isConnected(item)
+		if (canPrune?.(item.subscriptionCreatorSocket, connected) ?? !connected) expired.add(websiteSocketToString(item.subscriptionCreatorSocket))
+	}
+	if (expired.size > 0) {
+		await updateEthereumSubscriptionsAndFilters((subscriptions) => subscriptions.filter((item) => !expired.has(websiteSocketToString(item.subscriptionCreatorSocket)) || isConnected(item)))
+		for (const item of storedSubscriptions) {
+			if (expired.has(websiteSocketToString(item.subscriptionCreatorSocket))) canPrune?.(item.subscriptionCreatorSocket, true)
+		}
+	}
 	let liveBlockPromise: Promise<LiveBlock> | undefined
 	let simulationStatePromise: Promise<ResolvedExecutionSimulationState> | undefined
 	let simulatedBlocksPromise: Promise<readonly SimulatedBlock[]> | undefined
@@ -146,17 +159,28 @@ export async function sendSubscriptionMessagesForNewBlock(
 	}
 	const newBlockSources = { isSimulation, getLiveBlock, getSimulatedBlocks }
 	// Notify only subscribers present when this block started; pruning must not admit a subscription whose reply is still pending.
+	const failures = new Set<unknown>()
 	for (const subscriptionOrFilter of storedSubscriptions) {
 		// A socket can disconnect while an earlier subscriber's block fetch is in flight; the next block's bulk cleanup will prune it.
 		if (!isConnected(subscriptionOrFilter)) continue
 		if (subscriptionOrFilter.type === 'eth_newFilter') continue // filters are polled through eth_getFilterChanges instead
-		await ethSubscriptionTypes[subscriptionOrFilter.type].sendNewBlockMessages(websiteTabConnections, subscriptionOrFilter, newBlockSources)
+		try {
+			await ethSubscriptionTypes[subscriptionOrFilter.type].sendNewBlockMessages(websiteTabConnections, subscriptionOrFilter, newBlockSources)
+		} catch (error) {
+			// Subscribers share the fetched blocks, so one failed fetch reaches each of them as the same error. A set keeps it from being reported once per subscriber.
+			failures.add(error)
+		}
 	}
-	return
+	await surfaceFailures([...failures], reportAsUnexpectedError)
 }
 
-// Creating a subscription is the only way to get its initial messages. Send them only after the eth_subscribe reply carrying `subscriptionId` was delivered: both use the same port, so the page then already knows the id when a notification for it arrives.
-export async function createEthereumSubscription(params: EthSubscribeParams, subscriptionCreatorSocket: WebsiteSocket) {
+export async function sendInitialSubscriptionMessages(connections: WebsiteTabConnections, socket: WebsiteSocket, subscriptionId: unknown) {
+	const subscription = (await getEthereumSubscriptionsAndFilters()).find((stored) => stored.subscriptionOrFilterId === subscriptionId && isSameWebsiteSocket(stored.subscriptionCreatorSocket, socket))
+	if (subscription === undefined || subscription.type === 'eth_newFilter') return
+	ethSubscriptionTypes[subscription.type].sendInitialMessages(connections, subscription)
+}
+
+export async function createEthereumSubscription<Saved>(params: EthSubscribeParams, subscriptionCreatorSocket: WebsiteSocket, save: SaveSubscriptionChange<string, Saved>) {
 	const type = params.params[0]
 	if (!hasOwnKey(ethSubscriptionTypes, type)) {
 		throw new JsonRpcResponseError({
@@ -170,25 +194,19 @@ export async function createEthereumSubscription(params: EthSubscribeParams, sub
 	}
 	// TypeScript checks an object whose discriminant is a union of literals against each member of the discriminated union, so `type` narrowed to 'newHeads' | 'syncing' is accepted here, and `bun run typecheck` verifies it.
 	const subscription: StoredEthSubscription = { type, subscriptionOrFilterId: generateId(40), params, subscriptionCreatorSocket }
-	await updateEthereumSubscriptionsAndFilters((subscriptionsAndfilters: EthereumSubscriptionsAndFilters) => {
-		return subscriptionsAndfilters.concat(subscription)
-	})
-	return {
-		subscriptionId: subscription.subscriptionOrFilterId,
-		sendInitialMessages: (websiteTabConnections: WebsiteTabConnections) => ethSubscriptionTypes[subscription.type].sendInitialMessages(websiteTabConnections, subscription),
-	}
+	return await save((previous) => ({ subscriptions: previous.concat(subscription), result: subscription.subscriptionOrFilterId }))
 }
 
-export async function createNewFilter(params: EthNewFilter, subscriptionCreatorSocket: WebsiteSocket, ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationInput: ResolvedSimulationInput) {
+export async function createNewFilter<Saved>(params: EthNewFilter, subscriptionCreatorSocket: WebsiteSocket, ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationInput: ResolvedSimulationInput, save: SaveSubscriptionChange<string, Saved>) {
 	const calledInlastBlock = await getSimulatedBlockNumberFromInput(ethereumClientService, requestAbortController, simulationInput)
 	const subscriptionOrFilterId = generateId(40)
-	await updateEthereumSubscriptionsAndFilters((subscriptionsAndfilters: EthereumSubscriptionsAndFilters) => {
-		return subscriptionsAndfilters.concat({ type: 'eth_newFilter', subscriptionOrFilterId, params, subscriptionCreatorSocket, calledInlastBlock })
-	})
-	return subscriptionOrFilterId
+	return await save((previous) => ({
+		subscriptions: previous.concat({ type: 'eth_newFilter', subscriptionOrFilterId, params, subscriptionCreatorSocket, calledInlastBlock }),
+		result: subscriptionOrFilterId,
+	}))
 }
 
-export async function getEthFilterChanges(socket: WebsiteSocket, filterId: string, ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationState: ResolvedExecutionSimulationState) {
+export async function getEthFilterChanges<Saved>(socket: WebsiteSocket, filterId: string, ethereumClientService: EthereumClientService, requestAbortController: AbortController | undefined, simulationState: ResolvedExecutionSimulationState, save: SaveSubscriptionChange<EthGetLogsResponse, Saved>) {
 	return await runFilterChangeSerially(filterChangesScope, `${ websiteSocketToString(socket) }:${ filterId }`, async () => {
 		const filtersAndSubscriptions = await getEthereumSubscriptionsAndFilters()
 		const filter = filtersAndSubscriptions.find((subscriptionOrfilter) => subscriptionOrfilter.subscriptionOrFilterId === filterId && isSameWebsiteSocket(subscriptionOrfilter.subscriptionCreatorSocket, socket))
@@ -198,15 +216,15 @@ export async function getEthFilterChanges(socket: WebsiteSocket, filterId: strin
 		const logs = calledInlastBlock > filter.calledInlastBlock
 			? await getSimulatedLogs(ethereumClientService, requestAbortController, simulationState, { ...filter.params.params[0], fromBlock: filter.calledInlastBlock + 1n, toBlock: calledInlastBlock })
 			: []
-		await updateEthereumSubscriptionsAndFilters((subscriptionsAndfilters) => {
-			return subscriptionsAndfilters.map((subscriptionOrfilter) => subscriptionOrfilter.subscriptionOrFilterId === filterId
+		return await save((previous) => ({
+			subscriptions: previous.map((subscriptionOrfilter) => subscriptionOrfilter.subscriptionOrFilterId === filterId
 				&& isSameWebsiteSocket(subscriptionOrfilter.subscriptionCreatorSocket, socket)
 				&& subscriptionOrfilter.type === 'eth_newFilter'
 				&& calledInlastBlock > subscriptionOrfilter.calledInlastBlock
 				? { ...subscriptionOrfilter, calledInlastBlock }
-				: subscriptionOrfilter)
-		})
-		return logs
+				: subscriptionOrfilter),
+			result: logs,
+		}))
 	})
 }
 

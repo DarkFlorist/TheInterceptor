@@ -638,6 +638,7 @@ export const CheckBoxes = (params: CheckBoxesParams) => {
 		: <div style = { margins }>
 			<ErrorCheckBox text = { SEND_ANYWAY_OVERRIDE_TEXTS[overrideReason] } checked = { params.forceSend } />
 		</div>
+	if (current.approvalStatus.status === 'WaitingForSigner' && current.approvalStatus.interrupted) return <ErrorComponent text = 'The connection was interrupted. Check your wallet for a result before closing this request or trying again.' />
 	if (current.approvalStatus.status === 'SignerError') return <div style = 'display: grid'>
 		<div style = { margins }>
 			<ErrorComponent text = { current.approvalStatus.message } />

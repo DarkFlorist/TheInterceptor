@@ -8,7 +8,7 @@ import type { SignerChainChangeConfirmation, WalletSwitchEthereumChainReply } fr
 import type { WebsiteTabConnections } from '../types/user-interface-types.js'
 import { changeActiveAddressAndChain } from './activeSettings.js'
 import { getSocketFromPort, sendPopupMessageToOpenWindows } from './backgroundUtils.js'
-import { getTabState } from './storageVariables.js'
+import { getTabState } from './tabStorage.js'
 import { promoteRpcAsPrimaryAndNotifyPages } from './rpcList.js'
 import { getRpcNetworkChange, getRpcChangeRoute } from '../utils/rpcNetworkChange.js'
 import type { RpcNetwork } from '../types/rpc.js'

@@ -3,11 +3,12 @@ import { METAMASK_ERROR_USER_REJECTED_REQUEST } from '../../utils/constants.js'
 import type { ChainChangeConfirmation } from '../../types/interceptor-messages.js'
 import type { WebsiteTabConnections } from '../../types/user-interface-types.js'
 import { getHtmlFile, sendPopupMessageToOpenWindows } from '../backgroundUtils.js'
-import { getChainChangeConfirmationPromise, setChainChangeConfirmationPromise } from '../storageVariables.js'
+import { clearChainChangeConfirmationPromiseIfOwnedBy, getChainChangeConfirmationPromise, setChainChangeConfirmationPromise } from '../dialogRequestStorage.js'
 import { getRpcNetworkForChain } from '../rpcListStorage.js'
 import type { RpcNetwork } from '../../types/rpc.js'
 import { type InterceptedRequest, type UniqueRequestIdentifier, doesUniqueRequestIdentifiersMatch } from '../../utils/requests.js'
-import { replyToInterceptedRequest } from '../messageSending.js'
+import { answerStoredDialogRequest } from '../dialogRequestLock.js'
+import { queueTerminalReplyAndAttemptDelivery } from '../terminalReplyDelivery.js'
 import type { SwitchEthereumChainParams } from '../../types/JsonRpc-types.js'
 import type { PopupOrTabId, Website } from '../../types/websiteAccessTypes.js'
 import type { SimulationServicesOwner } from '../../simulation/serviceLifecycle.js'
@@ -34,14 +35,15 @@ export async function resolveChainChange(simulationServicesOwner: SimulationServ
 		return
 	}
 	await runExclusiveChainChangeResolution(async () => {
-		const data = await getChainChangeConfirmationPromise()
-		if (data === undefined || !doesUniqueRequestIdentifiersMatch(confirmation.data.uniqueRequestIdentifier, data.request.uniqueRequestIdentifier)) throw new Error('Unique request identifier mismatch in change chain')
-		const resolved = await resolve(simulationServicesOwner, websiteTabConnections, confirmation, data.simulationMode)
-		if (resolved.error !== undefined) {
-			replyToInterceptedRequest(websiteTabConnections, { type: 'result', method: 'wallet_switchEthereumChain' as const, error: resolved.error, uniqueRequestIdentifier: data.request.uniqueRequestIdentifier })
-		} else {
-			replyToInterceptedRequest(websiteTabConnections, { type: 'result', method: 'wallet_switchEthereumChain' as const, result: resolved.result, uniqueRequestIdentifier: data.request.uniqueRequestIdentifier })
-		}
+		await answerStoredDialogRequest('chainChangeConfirmationPromise', async () => {
+			const stored = await getChainChangeConfirmationPromise()
+			if (stored === undefined || !doesUniqueRequestIdentifiersMatch(confirmation.data.uniqueRequestIdentifier, stored.request.uniqueRequestIdentifier)) throw new Error('Unique request identifier mismatch in change chain')
+			return { stored, uniqueRequestIdentifier: stored.request.uniqueRequestIdentifier }
+		}, async ({ request, simulationMode }) => {
+			const resolved = await resolve(simulationServicesOwner, websiteTabConnections, confirmation, simulationMode)
+			const outcome = resolved.error !== undefined ? { error: resolved.error } : { result: resolved.result }
+			await queueTerminalReplyAndAttemptDelivery(websiteTabConnections, { type: 'result', method: 'wallet_switchEthereumChain' as const, ...outcome, uniqueRequestIdentifier: request.uniqueRequestIdentifier })
+		})
 		if (openedDialog) await closePopupOrTabById(openedDialog)
 		openedDialog = undefined
 	})
@@ -141,7 +143,7 @@ export const openChangeChainDialog = async (
 }
 
 async function resolve(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, reply: ChainChangeConfirmation, simulationMode: boolean) {
-	await setChainChangeConfirmationPromise(undefined)
+	await clearChainChangeConfirmationPromiseIfOwnedBy(reply.data.uniqueRequestIdentifier)
 	if (reply.data.accept) {
 		return await changeActiveRpc(simulationServicesOwner, websiteTabConnections, reply.data.rpcNetwork, { source: 'dapp', simulationMode, signerTabId: reply.data.uniqueRequestIdentifier.requestSocket.tabId })
 	}

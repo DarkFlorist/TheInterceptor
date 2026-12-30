@@ -2,7 +2,8 @@ import * as assert from 'assert'
 import { afterEach, describe, test } from 'bun:test'
 import { estimateSerializedStateBytes, formatEstimatedBytes, getLargeStateValue, prepareLargeStateWrite, removeLargeStateValue, setLargeStateValue, setLargeStateValues } from '../../app/ts/utils/largeStateStore.js'
 import { CompleteVisualizedSimulation, createPassthroughCompleteVisualizedSimulation, InterceptorTransactionStack } from '../../app/ts/types/visualizer-types.js'
-import { getPopupVisualisationForDisplay, updateInterceptorTransactionStack, updateStoredPopupVisualisation, updateTransactionState } from '../../app/ts/background/storageVariables.js'
+import { getPopupVisualisationForDisplay, setStoredPopupVisualisationState, updateStoredPopupVisualisation } from '../../app/ts/background/popupVisualisationStorage.js'
+import { updateInterceptorTransactionStack, updateTransactionState } from '../../app/ts/background/requestStateStorage.js'
 import { serialize } from '../../app/ts/types/wire-types.js'
 import { GnosisSafeTransactionStacks } from '../../app/ts/types/gnosisSafeTypes.js'
 import { updatePopupVisualisationState } from '../../app/ts/background/popupVisualisationUpdater.js'
@@ -214,6 +215,27 @@ describe('large state store helpers', () => {
 		assert.equal(formatEstimatedBytes(512), '512 B')
 		assert.equal(formatEstimatedBytes(2048), '2.0 KiB')
 		assert.equal(formatEstimatedBytes(2 * 1024 * 1024), '2.00 MiB')
+	})
+
+	test('interruption at the migration marker leaves both stacks at the previous commit', async () => {
+		const { storageState, indexedDbState } = installLargeStateEnvironment({}, async (items) => {
+			if (items[transactionStackMigratedMarkerKey] === true) throw new Error('interrupted handoff')
+		})
+		storageState.interceptorTransactionStack = serializedStack(staleStack)
+		await assert.rejects(setLargeStateValues([
+			prepareLargeStateWrite('interceptorTransactionStack', InterceptorTransactionStack, stack),
+			prepareLargeStateWrite('safeTransactionStacks', GnosisSafeTransactionStacks, []),
+		]), /interrupted handoff/)
+		assert.deepEqual(indexedDbState.get('interceptorTransactionStack'), serializedStack(staleStack))
+		assert.equal(indexedDbState.has('safeTransactionStacks'), false)
+	})
+
+	test('preserves unreadable future stack data during rollback', async () => {
+		const { indexedDbState } = installLargeStateEnvironment()
+		const future = { operations: [{ type: 'future' }] }
+		indexedDbState.set('interceptorTransactionStack', future)
+		await assert.rejects(getLargeStateValue('interceptorTransactionStack', InterceptorTransactionStack), /preserved/)
+		assert.deepEqual(indexedDbState.get('interceptorTransactionStack'), future)
 	})
 
 	test('stores and reads large state from IndexedDB', async () => {
@@ -485,6 +507,20 @@ describe('large state store helpers', () => {
 		assert.deepEqual(indexedDbState.get('popupVisualisation'), savedResults)
 		assert.deepEqual(storageState, {})
 	})
+
+	for (const store of ['IndexedDB', 'storage.local']) {
+		test(`rebuilds a popup visualisation stored in an unsupported format in ${ store }`, async () => {
+			const { indexedDbState, storageState } = installLargeStateEnvironment()
+			const unsupported = { format: 'from another release' }
+			if (store === 'IndexedDB') indexedDbState.set('popupVisualisation', unsupported)
+			else storageState.popupVisualisation = unsupported
+
+			assert.equal((await getPopupVisualisationForDisplay()).simulationId, createPassthroughCompleteVisualizedSimulation().simulationId)
+			const rebuilt = createPassthroughCompleteVisualizedSimulation(77, 'done', 2)
+			await setStoredPopupVisualisationState(rebuilt)
+			assert.deepEqual(await getPopupVisualisationForDisplay(), rebuilt)
+		})
+	}
 
 	test('preserves popup results when simulation refresh cannot read the transaction stack', async () => {
 		const error = new Error('transaction stack read failed')

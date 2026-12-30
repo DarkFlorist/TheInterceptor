@@ -1,4 +1,5 @@
 import { settingsIfRpcConfigurationReady } from '../rpcReadySettings.js'
+import { currentWorkerId } from '../workerIdentity.js'
 import { isSamePendingRequestInstance } from '../../utils/pendingRequestIdentity.js'
 import { getUnsimulatedGasLimitEdit } from '../../utils/pendingTransactionSimulation.js'
 import { stringToBytes, keccak256 } from '../../utils/ethereumPrimitives.js'
@@ -18,14 +19,20 @@ import type { SendRawTransactionParams, SendTransactionParams } from '../../type
 import { createInterruptedConfirmTransactionSimulation, refreshConfirmTransactionSimulation } from '../confirmTransactionSimulation.js'
 import { buildCurrentSimulationInput, getExecutedCallFormation, getUpdatedSimulationState } from '../simulationUpdating.js'
 import { getHtmlFile, getWebsiteSocketRequestOrigin, sendPopupMessageToOpenWindows } from '../backgroundUtils.js'
-import { appendPendingTransactionOrMessage, getInterceptorTransactionStack, getPendingTransactionsAndMessages, getPopupVisualisationForDisplay, getRpcConnectionStatus, getTabState, getUserAddressBookEntriesForChainIdMorePreciseFirst, removePendingTransactionOrMessage, updateInterceptorTransactionStack, updatePendingTransactionOrMessageInstance } from '../storageVariables.js'
+import { createReplyFromReceipt, queueConfirmationReply } from '../confirmationReplies.js'
+import { getUserAddressBookEntriesForChainIdMorePreciseFirst } from '../addressBookStorage.js'
+import { getRpcConnectionStatus } from '../connectionStatusStorage.js'
+import { getPopupVisualisationForDisplay } from '../popupVisualisationStorage.js'
+import { appendPendingTransactionOrMessage, confirmRequestIntoInterceptorTransactionStack, getInterceptorTransactionStack, getPendingTransactionsAndMessages, removePendingTransactionOrMessage, updateInterceptorTransactionStack, updatePendingTransactionOrMessageInstance, lookUpConfirmationReceipt } from '../requestStateStorage.js'
+import { getTabState } from '../tabStorage.js'
 import { type InterceptedRequest, type UniqueRequestIdentifier, doesUniqueRequestIdentifiersMatch, getUniqueRequestIdentifierString, silenceChromeUnCaughtPromise } from '../../utils/requests.js'
 import { replyToInterceptedRequest } from '../messageSending.js'
 import { attemptDeliveryAfterManifestV2Reconnect } from '../manifestV2Reconnect.js'
-import { attemptQueuedTerminalReplyDelivery, queueTerminalReply, queueTerminalReplyAndAttemptDelivery } from '../terminalReplyDelivery.js'
+import { flushPendingTerminalRepliesForSocket, attemptQueuedTerminalReplyDelivery } from '../terminalReplyDelivery.js'
 import { EthereumBytes32, EthereumQuantity, serialize } from '../../types/wire-types.js'
 import type { PopupOrTabId, Website } from '../../types/websiteAccessTypes.js'
-import { getErrorMessage, JsonRpcResponseError, reportUnexpectedError, isExpectedInfrastructureError, isNewBlockAbort, reportLocalRecovery } from '../../utils/errors.js'
+import { getErrorMessage, JsonRpcResponseError, reportUnexpectedError, isExpectedInfrastructureError, isNewBlockAbort } from '../../utils/errors.js'
+import { reportLocalRecovery } from '../../utils/errorReports.js'
 import { createPendingRequestInstanceId, type PendingTransactionOrSignableMessage, type PopupPendingTransactionOrSignableMessage, type SimulatedPendingTransaction } from '../../types/accessRequest.js'
 import type { SignMessageParams } from '../../types/jsonRpc-signing-types.js'
 import type { InterceptedRequestForward } from '../../types/interceptor-messages.js'
@@ -122,6 +129,18 @@ async function updateViewAfterPendingRequestLeftQueue(
 	})
 }
 
+// The reply is queued and the request is removed from the confirmation queue, so after a restart at most the reply's delivery is left. The reply is delivered before the view work, which cannot hold it back. Returns false when the request is no longer pending.
+async function concludePendingRequest(ethereum: EthereumClientService, tokenPriceService: TokenPriceService, websiteTabConnections: WebsiteTabConnections, request: StoredConfirmation, terminalReply: InterceptedRequestForward, simulationStack: SimulationStackChange) {
+	const queued = await queueConfirmationReply(request, terminalReply)
+	if (queued === undefined) return false
+	try {
+		return await attemptQueuedTerminalReplyDelivery(websiteTabConnections, queued.uniqueRequestIdentifier)
+	} finally {
+		// The request already left the confirmation queue, so its window is updated even when delivery throws. The delivery error still reaches the caller once the window is updated.
+		await updateViewAfterPendingRequestLeftQueue(ethereum, tokenPriceService, request, simulationStack)
+	}
+}
+
 // Removes the stored confirmation of a request whose opening failed and that the website is told was rejected, and updates its window as for any request that left the queue. A failure to remove it is reported so that the website still gets its rejection.
 async function removeConfirmationOfRejectedRequest(ethereum: EthereumClientService, tokenPriceService: TokenPriceService, rejectedRequest: StoredConfirmation) {
 	try {
@@ -196,7 +215,7 @@ export async function refreshPendingGnosisSafeSignerSelectionErrors(ethereum: Et
 		) continue
 		const signerMismatch = await getGnosisSafeSignerMismatchApprovalStatus(tabId, safeSignerAddress, refreshedSelection)
 		if (pending.approvalStatus.status === 'WaitingForUser' && signerMismatch === undefined) continue
-		await updatePendingTransactionOrMessageInstance(pending, async (current) => {
+		await updatePendingTransactionOrMessageInstance(pending, (current) => {
 			if (current.approvalStatus.status === 'WaitingForSigner') return current
 			if (current.approvalStatus.status === 'SignerError' && current.approvalStatus.code !== GNOSIS_SAFE_SIGNER_SELECTION_ERROR_CODE) return current
 			pendingStateChanged = true
@@ -364,7 +383,7 @@ export const setGasLimitForTransaction = async (transactionIdentifier: bigint, g
 		})
 		return
 	}
-	await updatePendingTransactionOrMessageInstance(pendingTransaction, async (transaction) => {
+	await updatePendingTransactionOrMessageInstance(pendingTransaction, (transaction) => {
 		if (transaction.originalRequestParameters.method === 'eth_sendTransaction') {
 			const originalRequestParameters = modifyObject(transaction.originalRequestParameters, { params: [modifyObject(transaction.originalRequestParameters.params[0], { gas: gasLimit })] })
 			return modifyObject(transaction, { originalRequestParameters: originalRequestParameters })
@@ -376,12 +395,19 @@ export const setGasLimitForTransaction = async (transactionIdentifier: bigint, g
 // The background derives the reviewed stamp from the locked stored request; the shared policy also drives popup refusal explanations.
 const getStoredAcceptRefusal = (pending: PendingTransactionOrSignableMessage, accept: ConfirmationAcceptance) => getConfirmationAcceptanceRefusal({ ...pending, reviewedResultId: getReviewedResultId(pending) }, accept)
 
+const createSignerClaim = () => ({ status: 'WaitingForSigner' as const, claimedByWorker: currentWorkerId })
+
+// Recovery can be retried while the worker already serves requests, and only a claim left by an earlier worker was interrupted.
+const isUnmarkedSignerClaimOfEarlierWorker = ({ approvalStatus }: PendingTransactionOrSignableMessage) => approvalStatus.status === 'WaitingForSigner'
+	&& approvalStatus.interrupted !== true
+	&& approvalStatus.claimedByWorker !== currentWorkerId
+
 // Checks the accept against the stored request and claims it in the same locked storage update, so a refresh committed in between cannot become the accepted request. Signing-mode requests move to WaitingForSigner; simulation-mode ones are removed once added to the simulation. Returns the accepted snapshot, or undefined when the accept no longer matches.
 async function claimAcceptedRequest(accept: Extract<TransactionConfirmation['data'], { action: 'accept' }>, expected: PendingTransactionOrSignableMessage) {
 	let acceptedPending: PendingTransactionOrSignableMessage | undefined
-	await updatePendingTransactionOrMessageInstance(expected, async (current) => {
+	await updatePendingTransactionOrMessageInstance(expected, (current) => {
 		if (getStoredAcceptRefusal(current, accept) !== undefined) return undefined
-		acceptedPending = current.simulationMode ? current : modifyObject(current, { approvalStatus: { status: 'WaitingForSigner' as const } })
+		acceptedPending = current.simulationMode ? current : modifyObject(current, { approvalStatus: createSignerClaim() })
 		return acceptedPending
 	})
 	return acceptedPending
@@ -448,7 +474,7 @@ async function resolveReadPendingRequest(ethereum: EthereumClientService, tokenP
 		refreshedSafeSignerSelection,
 	)
 	if (safeResolution.status === 'blocked') {
-		await updatePendingTransactionOrMessageInstance(pendingTransactionOrMessage, async (pending) => modifyObject(pending, {
+		await updatePendingTransactionOrMessageInstance(pendingTransactionOrMessage, (pending) => modifyObject(pending, {
 			approvalStatus: safeResolution.approvalStatus,
 		}))
 		await updateConfirmTransactionView(ethereum, tokenPriceService)
@@ -474,22 +500,7 @@ async function resolveReadPendingRequest(ethereum: EthereumClientService, tokenP
 	}
 	const signerFacingRequest: SendTransactionParams | SendRawTransactionParams | SignMessageParams = safeResolution.signerFacingRequest
 		?? pendingTransactionOrMessage.originalRequestParameters
-	const updateViewAfterPendingRequestRemoved = async (simulationStack: SimulationStackChange) => await updateViewAfterPendingRequestLeftQueue(ethereum, tokenPriceService, pendingTransactionOrMessage, simulationStack)
-	const removePendingRequestAndUpdateView = async () => {
-		await removePendingTransactionOrMessage(pendingTransactionOrMessage)
-		await updateViewAfterPendingRequestRemoved('unchanged')
-	}
-	// The reply is queued and the request is removed from the confirmation queue, so after a restart at most the reply's delivery is left. The reply is delivered before the view work, which cannot hold it back.
-	const removePendingRequestAndDeliverTerminalReply = async (terminalReply: InterceptedRequestForward, simulationStack: SimulationStackChange) => {
-		await queueTerminalReply(terminalReply)
-		await removePendingTransactionOrMessage(pendingTransactionOrMessage)
-		try {
-			return await attemptQueuedTerminalReplyDelivery(websiteTabConnections, terminalReply)
-		} finally {
-			// The request already left the confirmation queue, so its window is updated even when delivery throws. The delivery error still reaches the caller once the window is updated.
-			await updateViewAfterPendingRequestRemoved(simulationStack)
-		}
-	}
+	const removePendingRequestAndDeliverTerminalReply = async (terminalReply: InterceptedRequestForward, simulationStack: SimulationStackChange) => await concludePendingRequest(ethereum, tokenPriceService, websiteTabConnections, pendingTransactionOrMessage, terminalReply, simulationStack)
 	const reply = async (message: { type: 'result', error: { code: number, message: string } } | { type: 'result', result: unknown }, simulationStack: SimulationStackChange = 'unchanged') => {
 		if (!('error' in message)) {
 			if (pendingTransactionOrMessage.originalRequestParameters.method === 'eth_sendRawTransaction' || pendingTransactionOrMessage.originalRequestParameters.method === 'eth_sendTransaction') {
@@ -506,7 +517,7 @@ async function resolveReadPendingRequest(ethereum: EthereumClientService, tokenP
 		if (pendingTransactionOrMessage.approvalStatus.status === 'WaitingForSigner') return false
 		const safeReply = await persistUnsignedGnosisSafeTransaction(ethereum, pendingTransactionOrMessage)
 		if (safeReply.status === 'error') {
-			await updatePendingTransactionOrMessageInstance(pendingTransactionOrMessage, async (pending) => modifyObject(pending, {
+			await updatePendingTransactionOrMessageInstance(pendingTransactionOrMessage, (pending) => modifyObject(pending, {
 				approvalStatus: safeReply.approvalStatus,
 			}))
 			await updateConfirmTransactionView(ethereum, tokenPriceService)
@@ -519,14 +530,10 @@ async function resolveReadPendingRequest(ethereum: EthereumClientService, tokenP
 		confirmation.data.action === 'accept'
 		&& pendingTransactionOrMessage.transactionOrMessageCreationStatus !== 'Simulated'
 	) return false
-	if (confirmation.data.action === 'noResponse') {
-		const noResponseDelivery = await queueTerminalReplyAndAttemptDelivery(websiteTabConnections, {
-			...pendingTransactionOrMessage.originalRequestParameters,
-			...formRejectMessage(METAMASK_ERROR_USER_REJECTED_REQUEST, 'User denied transaction signature'),
-			uniqueRequestIdentifier: confirmation.data.uniqueRequestIdentifier,
-		})
-		await removePendingRequestAndUpdateView()
-		return noResponseDelivery
+	const approval = pendingTransactionOrMessage.approvalStatus
+	if (confirmation.data.action === 'noResponse' || (confirmation.data.action === 'reject' && approval.status === 'WaitingForSigner' && approval.interrupted)) {
+		if (approval.status === 'WaitingForSigner') return await reply(formRejectMessage(METAMASK_ERROR_BLANKET_ERROR, 'Wallet outcome unknown. Check the wallet before retrying.'))
+		return await reply(formRejectMessage(METAMASK_ERROR_USER_REJECTED_REQUEST, 'User denied transaction signature'))
 	}
 	if (pendingTransactionOrMessage === undefined || pendingTransactionOrMessage.transactionOrMessageCreationStatus !== 'Simulated') return reply(formRejectMessage(METAMASK_ERROR_BLANKET_ERROR, 'The Interceptor failed to process the transaction'))
 	if (confirmation.data.action === 'reject') return reply(formRejectMessage(METAMASK_ERROR_USER_REJECTED_REQUEST, 'User denied transaction signature'))
@@ -534,7 +541,7 @@ async function resolveReadPendingRequest(ethereum: EthereumClientService, tokenP
 		if (confirmation.data.action === 'signerIncluded') {
 			const safeReply = await resolveGnosisSafeSignerReply(ethereum, pendingTransactionOrMessage, confirmation.data.signerReply)
 			if (safeReply.status === 'error') {
-				await updatePendingTransactionOrMessageInstance(pendingTransactionOrMessage, async (pending) => modifyObject(pending, {
+				await updatePendingTransactionOrMessageInstance(pendingTransactionOrMessage, (pending) => modifyObject(pending, {
 					approvalStatus: safeReply.approvalStatus,
 				}))
 				await updateConfirmTransactionView(ethereum, tokenPriceService)
@@ -545,14 +552,14 @@ async function resolveReadPendingRequest(ethereum: EthereumClientService, tokenP
 		}
 		// The only popup approval that forwards a request to the signer. A request created in signing mode is refused if the Interceptor has since switched to simulation mode.
 		const setApprovalStatusAndUpdateView = async (approvalStatus: PendingTransactionOrSignableMessage['approvalStatus']) => {
-			await updatePendingTransactionOrMessageInstance(pendingTransactionOrMessage, async (transaction) => modifyObject(transaction, { approvalStatus }))
+			await updatePendingTransactionOrMessageInstance(pendingTransactionOrMessage, (transaction) => modifyObject(transaction, { approvalStatus }))
 			await updateConfirmTransactionView(ethereum, tokenPriceService)
 		}
 		if (await getStoredSimulationMode() || !simulationModeGuard.allowsSignerForward()) {
 			await setApprovalStatusAndUpdateView(SIMULATION_MODE_ENABLED_AFTER_REQUEST)
 			return false
 		}
-		await setApprovalStatusAndUpdateView({ status: 'WaitingForSigner' })
+		await setApprovalStatusAndUpdateView(createSignerClaim())
 		const forward = { ...signerFacingRequest, type: 'forwardToSigner' as const, uniqueRequestIdentifier: confirmation.data.uniqueRequestIdentifier }
 		let simulationModeEnabledBeforeDelivery = false
 		const requestWasForwarded = await attemptDeliveryAfterManifestV2Reconnect(websiteTabConnections, forward, () => {
@@ -579,11 +586,12 @@ async function resolveReadPendingRequest(ethereum: EthereumClientService, tokenP
 
 	switch (pendingTransactionOrMessage.type) {
 		case 'SignableMessage': {
-			await updateInterceptorTransactionStack((prevStack: InterceptorTransactionStack) => ({ operations: [
+			const result = (await simulatePersonalSign(pendingTransactionOrMessage.originalRequestParameters, pendingTransactionOrMessage.signedMessageTransaction.fakeSignedFor)).signature
+			await confirmRequestIntoInterceptorTransactionStack({ instance: pendingTransactionOrMessage, result }, (prevStack) => ({ operations: [
 				...prevStack.operations,
 				{ type: 'Message' as const, signedMessageTransaction: pendingTransactionOrMessage.signedMessageTransaction }
 			] }))
-			return reply({ type: 'result', result: (await simulatePersonalSign(pendingTransactionOrMessage.originalRequestParameters, pendingTransactionOrMessage.signedMessageTransaction.fakeSignedFor)).signature }, 'changed')
+			return reply({ type: 'result', result }, 'changed')
 		}
 		case 'Transaction': {
 			const forceSentGasLimit = confirmation.data.action === 'accept' && confirmation.data.forceSend ? getUnsimulatedGasLimitEdit(pendingTransactionOrMessage) : undefined
@@ -598,7 +606,7 @@ async function resolveReadPendingRequest(ethereum: EthereumClientService, tokenP
 				}
 			const signedTransaction = getSignedTransactionForSimulation(transactionToSimulate)
 			const transaction = { ...transactionToSimulate, signedTransaction }
-			await updateInterceptorTransactionStack((prevStack: InterceptorTransactionStack) => ({ operations: [
+			await confirmRequestIntoInterceptorTransactionStack({ instance: pendingTransactionOrMessage, result: funtypes.String.parse(EthereumBytes32.serialize(signedTransaction.hash)) }, (prevStack) => ({ operations: [
 				...prevStack.operations,
 				{ type: 'Transaction' as const, preSimulationTransaction: transaction}
 			] }))
@@ -621,6 +629,13 @@ export async function resolvePendingRequestsForMissingConfirmationWindows(ethere
 	const missingConfirmationWindows = new Map<string, boolean>()
 	const orphanedTransactions: PendingTransactionOrSignableMessage[] = []
 	for (const transaction of pendingTransactions) {
+		const receipt = await lookUpConfirmationReceipt(transaction)
+		if (receipt.status === 'found') {
+			await reportLocalRecovery(new Error('Recovered a committed request'), { code: 'confirmation_completion_recovered', message: 'Restored a saved result after interrupted confirmation cleanup.' })
+			// Its window can still be open, and the earlier worker may have stopped before showing the changed simulation stack.
+			await concludePendingRequest(ethereum, tokenPriceService, websiteTabConnections, transaction, createReplyFromReceipt(transaction, receipt.result), 'changed')
+			continue
+		}
 		const windowIdentifier = `${ transaction.popupOrTabId.type }:${ transaction.popupOrTabId.id }`
 		let confirmationWindowIsMissing = missingConfirmationWindows.get(windowIdentifier)
 		if (confirmationWindowIsMissing === undefined) {
@@ -628,6 +643,19 @@ export async function resolvePendingRequestsForMissingConfirmationWindows(ethere
 			missingConfirmationWindows.set(windowIdentifier, confirmationWindowIsMissing)
 		}
 		if (confirmationWindowIsMissing) orphanedTransactions.push(transaction)
+		else if (isUnmarkedSignerClaimOfEarlierWorker(transaction)) {
+			let markedInterrupted = false
+			// A wallet may still reply. Keep the claim, block a second dispatch, and tell the user that delivery cannot be inferred from persisted intent.
+			await updatePendingTransactionOrMessageInstance(transaction, (current) => {
+				// This worker can claim the request while the update waits for the pending requests, so the check above is not enough.
+				if (!isUnmarkedSignerClaimOfEarlierWorker(current)) return undefined
+				markedInterrupted = true
+				return { ...current, approvalStatus: { status: 'WaitingForSigner', interrupted: true } }
+			})
+			if (!markedInterrupted) continue
+			await reportLocalRecovery(new Error('Wallet dispatch interrupted'), { code: 'signer_dispatch_unconfirmed', message: 'Check the wallet for a result before making another request.' })
+			await updateConfirmTransactionView(ethereum, tokenPriceService)
+		}
 	}
 	await resolveAllPendingTransactionsAndMessageAsNoResponse(orphanedTransactions, ethereum, tokenPriceService, websiteTabConnections)
 }
@@ -662,7 +690,9 @@ function schedulePendingNoResponseRetry(transaction: PendingTransactionOrSignabl
 	retry.schedule(() => {
 		void (async () => {
 			try {
-				await resolveNoResponseForInstance(transaction, ethereum, tokenPriceService, websiteTabConnections)
+				const delivered = await resolveNoResponseForInstance(transaction, ethereum, tokenPriceService, websiteTabConnections)
+				// An earlier attempt or another handler may have saved the reply and removed the request, even while this attempt ran. The saved reply still has to be delivered, also when a replacement is pending under the same request id. A receipt timeout returns undefined and already has a retry of its own.
+				if (delivered === false) await flushPendingTerminalRepliesForSocket(websiteTabConnections, transaction.uniqueRequestIdentifier.requestSocket)
 				clearPendingNoResponseRetry(transaction)
 			} catch (error) {
 				await reportLocalRecovery(error, { code: 'pending_request_no_response_retry_failed', message: 'Retrying a pending popup-close rejection after a transient failure.' })
@@ -939,13 +969,13 @@ async function createConfirmationForMessage(
 			await appendPendingTransactionOrMessage(pendingMessage)
 			await updateConfirmTransactionView(ethereumClientService, tokenPriceService)
 
-			await updatePendingTransactionOrMessageInstance(pendingMessage, async (message) => {
+			await updatePendingTransactionOrMessageInstance(pendingMessage, (message) => {
 				if (message.type !== 'SignableMessage') return message
 				return modifyObject(message, { transactionOrMessageCreationStatus: 'Simulating' as const } )
 			})
 			await updateConfirmTransactionView(ethereumClientService, tokenPriceService)
 
-			await updatePendingTransactionOrMessageInstance(pendingMessage, async (message) => {
+			await updatePendingTransactionOrMessageInstance(pendingMessage, (message) => {
 				if (message.type !== 'SignableMessage') return message
 				return { ...message, visualizedPersonalSignRequest, transactionOrMessageCreationStatus: 'Simulated' as const }
 			})
@@ -1090,14 +1120,14 @@ async function createConfirmationForTransaction(
 				getCreatedGnosisSafeProposal(safeFlow),
 			))
 			if (transactionToSimulate.success) {
-				await updatePendingTransactionOrMessageInstance(pendingTransaction, async (transaction) => ({ ...transaction, transactionToSimulate: transactionToSimulate, transactionOrMessageCreationStatus: 'Simulating' as const }))
+				await updatePendingTransactionOrMessageInstance(pendingTransaction, (transaction) => ({ ...transaction, transactionToSimulate: transactionToSimulate, transactionOrMessageCreationStatus: 'Simulating' as const }))
 				await updateConfirmTransactionView(ethereumClientService, tokenPriceService)
 			}
 			const simulationResult = await simulationResultsPromise
 			markPerformance(POPUP_PERFORMANCE_MARKS.backgroundTransactionSimulationEnd)
 			// Refreshes skip a confirmation that is still simulating, so a run that ended without a result is stored as a failed simulation, which refreshes simulate again, instead of leaving the confirmation simulating with no run left to finish it.
 			const popupVisualisation = simulationResult ?? createInterruptedConfirmTransactionSimulation(transactionExecutor, simulationMode, request.uniqueRequestIdentifier, transactionToSimulate, signerTabState.signerName, simulationStartedTimestamp)
-			await updatePendingTransactionOrMessageInstance(pendingTransaction, async (transaction) => {
+			await updatePendingTransactionOrMessageInstance(pendingTransaction, (transaction) => {
 				if (transaction.type !== 'Transaction') return transaction
 				if (transaction.transactionOrMessageCreationStatus === 'Simulated' || transaction.transactionOrMessageCreationStatus === 'FailedToSimulate') {
 					// A result another run stored meanwhile is kept over this run's interruption.

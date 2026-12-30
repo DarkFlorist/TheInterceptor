@@ -18,7 +18,7 @@ const connectWebsite = (port: browser.runtime.Port) => new Map([[socket.tabId, w
 
 async function setUpSigningModeRequest() {
 	await modules.changeSimulationMode({ simulationMode: false })
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [signingModeTransaction] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [signingModeTransaction] })
 	const postedMessages: unknown[] = []
 	return { postedMessages, websiteTabConnections: connectWebsite(createWebsitePort(socket, 0, postedMessages)) }
 }
@@ -26,7 +26,7 @@ async function setUpSigningModeRequest() {
 // Creates a signable message the way a website's personal_sign request does while the Interceptor is in signing mode.
 async function setUpSigningModeMessage() {
 	await modules.changeSimulationMode({ simulationMode: false })
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [] })
 	const postedMessages: unknown[] = []
 	const websiteTabConnections = connectWebsite(createWebsitePort(socket, 0, postedMessages))
 	const parameters = { method: 'personal_sign' as const, params: ['0x48656c6c6f', activeAddress] as const }
@@ -142,7 +142,7 @@ test('an enabling simulation mode write still in flight when the forward is post
 
 async function acceptAcrossManifestV2Reconnect(onReconnectRequested?: () => Promise<void>) {
 	await modules.changeSimulationMode({ simulationMode: false })
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [signingModeTransaction] })
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [signingModeTransaction] })
 	const disconnectedPort = createDisconnectedPort()
 	const postedMessages: unknown[] = []
 	const websiteTabConnections = connectWebsite(disconnectedPort.port)
@@ -220,7 +220,7 @@ async function setUpSigningModeGnosisSafeProposal(onAccountRequest: () => Promis
 	await modules.updateUserAddressBookEntries(() => [createGnosisSafeAddressBookEntry({ safeSimulationSignerAddress: recipientAddress })])
 	await modules.updateTabState(socket.tabId, (state) => ({ ...state, signerName: 'MetaMask', signerAccounts: [recipientAddress], activeSigningAddress: recipientAddress, signerChain: fakeRpcNetwork.chainId }))
 	const safeTx = createGnosisSafeTx(fakeRpcNetwork.chainId, activeAddress, { to: recipientAddress, value: 0n, input: new Uint8Array() }, 0n)
-	await modules.browserStorageLocalSet2({ pendingTransactionsAndMessages: [{
+	await modules.browserStorageLocalSet({ pendingTransactionsAndMessages: [{
 		...signingModeTransaction,
 		safeFlow: { kind: 'proposal', state: 'created', safeTransaction: {
 			safeAddress: activeAddress,
