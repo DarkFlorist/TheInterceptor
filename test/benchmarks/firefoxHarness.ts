@@ -138,6 +138,19 @@ async function createWebDriverSession(port: number) {
 	return { sessionId, webSocketUrl, profileDirectory, browserVersion }
 }
 
+// geckodriver's own install command works in every Firefox the extension supports, while WebDriver BiDi gained webExtension.install only in recent versions.
+async function installTemporaryExtension(port: number, sessionId: string, extensionDirectory: string) {
+	const response = await fetch(`http://127.0.0.1:${ port }/session/${ sessionId }/moz/addon/install`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ path: extensionDirectory, temporary: true }),
+	})
+	const responseBody: unknown = await response.json()
+	const extensionId = readStringProperty(responseBody, 'value')
+	if (!response.ok || extensionId === undefined) throw new Error(`Could not install the extension in Firefox: ${ protocolErrorMessage(responseBody) ?? response.statusText }`)
+	return extensionId
+}
+
 async function connectBidi(webSocketUrl: string) {
 	let nextCommandId = 1
 	let socket: WebSocket | undefined
@@ -317,11 +330,7 @@ export async function launchFirefoxSession(extensionDirectory = DEFAULT_EXTENSIO
 		await waitForWebDriver(port, processOutput)
 		webDriverSession = await createWebDriverSession(port)
 		bidi = await connectBidi(webDriverSession.webSocketUrl)
-		const installation = await bidi.send('webExtension.install', {
-			extensionData: { type: 'path', path: path.resolve(extensionDirectory) },
-		})
-		const extensionId = readStringProperty(installation, 'extension')
-		if (extensionId === undefined) throw new Error('Firefox did not return the installed extension ID.')
+		const extensionId = await installTemporaryExtension(port, webDriverSession.sessionId, path.resolve(extensionDirectory))
 		const extensionUuid = await readExtensionUuid(webDriverSession.profileDirectory, extensionId)
 		const extensionOrigin = `moz-extension://${ extensionUuid }`
 		const activeBidi = bidi

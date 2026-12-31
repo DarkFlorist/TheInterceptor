@@ -10,6 +10,7 @@
 // inpage.ts is a classic script that installs its provider when it runs, so every scenario imports a fresh copy through a unique `?tag` import suffix while the fake window is installed as globalThis.window.
 //
 // createFakeWindow plays both sides of the page: the dapp window (events, postMessage and an injected fake MetaMask signer) and the background script behind the bridge MessagePort. handleRequest sees every bridge request first and returns true when it answered or deliberately swallowed it; otherwise the default background replies in handleInpageRequest answer.
+import { INTERCEPTOR_BRIDGE_QUERY_EVENT, INTERCEPTOR_BRIDGE_READY_EVENT } from '../../app/shared/ts/bridgeWireProtocol.js'
 import { canReadObjectProperties, type PropertiesOf } from '../harness/assertions.js'
 import { replaceGlobal, replaceProperty } from '../harness/globals.js'
 
@@ -25,6 +26,7 @@ export type FakePageWindow = {
 	// Starts as the fake signer; inpage.ts replaces it with the Interceptor provider, and tests replace or delete it to model other wallets.
 	ethereum?: unknown
 	web3?: unknown
+	readonly document: object
 	readonly location: { readonly origin: string }
 	readonly addEventListener: (type: string, listener: PageEventListener, options?: PageEventListenerOptions) => void
 	readonly removeEventListener: (type: string, listener: PageEventListener, options?: PageEventListenerOptions) => void
@@ -41,6 +43,8 @@ type FakeWindowOptions = {
 	readonly metamaskCompatibilityMode?: boolean
 	readonly signerChainIdReply?: unknown
 	readonly signerInitialSelectedAddress?: string
+	// Models a bridge that starts after inpage.ts, which Firefox 128 allows; the test starts it with startBridge.
+	readonly bridgeStartsLate?: boolean
 }
 
 // These guards only reject non-objects (see canReadObjectProperties); they let tests read message fields without casts or index-signature access.
@@ -94,7 +98,7 @@ function parseInpageRequest(value: unknown): InpageRequest | undefined {
 
 const isCaptureListener = (options: PageEventListenerOptions | undefined) => typeof options === 'object' ? options.capture === true : options === true
 
-export function createFakeWindow({ onConnectedToSignerRequest, handleRequest, handleSignerRequest, metamaskCompatibilityMode = true, signerChainIdReply = '0x1', signerInitialSelectedAddress }: FakeWindowOptions = {}) {
+export function createFakeWindow({ onConnectedToSignerRequest, handleRequest, handleSignerRequest, metamaskCompatibilityMode = true, signerChainIdReply = '0x1', signerInitialSelectedAddress, bridgeStartsLate = false }: FakeWindowOptions = {}) {
 	const listeners = new Map<string, PageEventRegistration[]>()
 	const signerRequests: string[] = []
 	const backgroundEthAccountsReplies: EthAccountsReplyCandidate[] = []
@@ -150,6 +154,7 @@ export function createFakeWindow({ onConnectedToSignerRequest, handleRequest, ha
 
 	const fakeWindow: FakePageWindow = {
 		ethereum: fakeSigner,
+		document: {},
 		location: { origin: 'https://safe-app.example' },
 		...(signerInitialSelectedAddress === undefined ? {} : { web3: { accounts: [signerInitialSelectedAddress], currentProvider: fakeSigner } }),
 		addEventListener: (type, listener, options) => {
@@ -188,6 +193,13 @@ export function createFakeWindow({ onConnectedToSignerRequest, handleRequest, ha
 			queueMicrotask(() => fakeWindow.dispatchEvent({ type: 'message', data, origin: fakeWindow.location.origin, source: fakeWindow }))
 		},
 	}
+
+	const announceBridgeReady = () => { fakeWindow.dispatchEvent(new Event(INTERCEPTOR_BRIDGE_READY_EVENT)) }
+	const startBridge = () => {
+		fakeWindow.addEventListener(INTERCEPTOR_BRIDGE_QUERY_EVENT, announceBridgeReady)
+		announceBridgeReady()
+	}
+	if (!bridgeStartsLate) startBridge()
 
 	const sendBackgroundMessage = (data: unknown) => {
 		if (bridgePort === undefined) throw new Error('bridge port is not connected')
@@ -249,6 +261,8 @@ export function createFakeWindow({ onConnectedToSignerRequest, handleRequest, ha
 
 	return {
 		fakeWindow,
+		startBridge,
+		isBridgeConnected: () => bridgePort !== undefined,
 		// The wallet provider that the page exposed as window.ethereum before inpage.ts ran.
 		fakeSigner,
 		signerRequests,

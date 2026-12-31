@@ -1,4 +1,4 @@
-import { INTERCEPTOR_BRIDGE_RECEIPT, INTERCEPTOR_BRIDGE_RECOVER, INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE, INTERCEPTOR_DIAGNOSTIC_REQUEST, INTERCEPTOR_BRIDGE_PORT_MESSAGE, INTERCEPTOR_BRIDGE_REQUEST_MESSAGE } from '../../shared/ts/bridgeWireProtocol.js'
+import { INTERCEPTOR_BRIDGE_RECEIPT, INTERCEPTOR_BRIDGE_RECOVER, INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE, INTERCEPTOR_DIAGNOSTIC_REQUEST, INTERCEPTOR_BRIDGE_PORT_MESSAGE, INTERCEPTOR_BRIDGE_QUERY_EVENT, INTERCEPTOR_BRIDGE_READY_EVENT, INTERCEPTOR_BRIDGE_REQUEST_MESSAGE } from '../../shared/ts/bridgeWireProtocol.js'
 const contentScriptListenerGlobalKey = Symbol.for('TheInterceptor.listenContentScript')
 
 function listenContentScript(connectionName: string | undefined, diagnosticsSource: 'content-script' | 'document-start') {
@@ -290,6 +290,9 @@ function listenContentScript(connectionName: string | undefined, diagnosticsSour
 		inpagePort = port
 		inpagePort.onmessage = (portMessageEvent: MessageEvent<unknown>) => forwardInpageMessageToBackground(portMessageEvent.data)
 	})
+	const announceBridgeReady = () => { globalThis.dispatchEvent(new Event(INTERCEPTOR_BRIDGE_READY_EVENT)) }
+	globalThis.addEventListener(INTERCEPTOR_BRIDGE_QUERY_EVENT, announceBridgeReady)
+	announceBridgeReady()
 
 	connect = () => {
 		if (reconnectTimer !== undefined) {

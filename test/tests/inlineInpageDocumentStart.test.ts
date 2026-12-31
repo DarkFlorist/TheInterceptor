@@ -2,7 +2,7 @@ import * as assert from 'assert'
 import { test } from 'bun:test'
 import * as ts from 'typescript'
 import { getManifestV2DocumentStartScriptPath, getPageWorldScriptPaths } from '../../app/ts/utils/contentScriptInjectionArtifacts.js'
-import { getManifestV2DisabledSiteCheckCode } from '../../app/ts/utils/contentScriptsUpdating.js'
+import { getManifestV2BridgeCheckCode, getManifestV2ProviderCheckCode } from '../../app/ts/utils/contentScriptsUpdating.js'
 import { metamaskCompatibilityModeAtPageLoadMarker, pageWorldProviderScriptPathMarker, pageWorldProviderSourceMarker } from '../../scripts/content-script-injection-markers.mts'
 import { generateInpageArtifacts, inlineDocumentStartPageWorldProvider, inlineMetamaskCompatibilityModeAtPageLoad } from '../../scripts/inline-inpage-document-start.mts'
 import { bundlePageWorldProvider } from '../../build/bundler.mts'
@@ -46,12 +46,13 @@ const createFakeScriptElement = (): FakeScriptElement => {
 }
 
 // Runs a generated MV2 document-start script against a fake page. Like a browser, inserting an inline script runs it synchronously in the page world, unless the page CSP blocks inline scripts; an external script is only queued, because a browser loads it asynchronously.
-function runDocumentStart(documentStartSource: string, { pageCspBlocksInlineScripts, disabledSiteCheckCode }: { readonly pageCspBlocksInlineScripts: boolean, readonly disabledSiteCheckCode?: string }) {
+function runDocumentStart(documentStartSource: string, { pageCspBlocksInlineScripts, checkCode }: { readonly pageCspBlocksInlineScripts: boolean, readonly checkCode?: string }) {
 	// The provider's Gnosis Safe Apps bridge schedules its request deadlines with the page window's timers.
 	const pageWindow = Object.assign(new EventTarget(), { postMessage: () => undefined, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout })
 	Reflect.set(pageWindow, 'parent', pageWindow)
 	Reflect.set(pageWindow, 'top', pageWindow)
 	const pageDocument: { currentScript: FakeScriptElement | undefined } = { currentScript: undefined }
+	Reflect.set(pageWindow, 'document', pageDocument)
 	const insertedScripts: { readonly external: boolean, readonly ranSynchronously: boolean, readonly src: string }[] = []
 	const scriptContainer = {
 		children: [{}, {}],
@@ -71,7 +72,7 @@ function runDocumentStart(documentStartSource: string, { pageCspBlocksInlineScri
 	const fakeBrowser = { runtime: { lastError: undefined, getURL: (path: string) => `moz-extension://interceptor/${ path }` } }
 	const errors: unknown[] = []
 	const documentLocation = new URL('https://disabled.test/')
-	if (disabledSiteCheckCode !== undefined) new Function('globalThis', 'location', disabledSiteCheckCode)(contentScriptGlobal, documentLocation)
+	if (checkCode !== undefined) new Function('globalThis', 'location', checkCode)(contentScriptGlobal, documentLocation)
 	new Function('globalThis', 'browser', 'document', 'console', 'location', documentStartSource)(contentScriptGlobal, fakeBrowser, contentScriptDocument, { error: (...args: unknown[]) => errors.push(args) }, documentLocation)
 	return { pageWindow, insertedScripts, contentScriptGlobal, errors }
 }
@@ -120,7 +121,7 @@ test('MV2 document-start loads the provider from its extension URL when the page
 test('MV2 document-start injects nothing into a document that its registration marked as disabled', async () => {
 	const documentStart = getArtifact(await generateArtifactsFromSources(), getManifestV2DocumentStartScriptPath(false))
 	for (const { disabledSites, expectedInjections } of [{ disabledSites: ['disabled.test'], expectedInjections: 0 }, { disabledSites: ['other.test'], expectedInjections: 1 }]) {
-		const { insertedScripts, errors } = runDocumentStart(documentStart.source, { pageCspBlocksInlineScripts: false, disabledSiteCheckCode: getManifestV2DisabledSiteCheckCode(disabledSites) })
+		const { insertedScripts, errors } = runDocumentStart(documentStart.source, { pageCspBlocksInlineScripts: false, checkCode: getManifestV2BridgeCheckCode(disabledSites, false) })
 		assert.equal(insertedScripts.length, expectedInjections)
 		assert.deepEqual(errors, [])
 	}
@@ -129,9 +130,54 @@ test('MV2 document-start injects nothing into a document that its registration m
 test('re-enabling a site injects once into a page that gets both the previous and the replacement registration', async () => {
 	const { source } = getArtifact(await generateArtifactsFromSources(), getManifestV2DocumentStartScriptPath(false))
 	// Each registration runs its own check followed by the same document-start script, in one content-script world.
-	const { insertedScripts, errors } = runDocumentStart(`${ source }\n${ getManifestV2DisabledSiteCheckCode([]) }\n${ source }\n${ source }`, { pageCspBlocksInlineScripts: false, disabledSiteCheckCode: getManifestV2DisabledSiteCheckCode(['disabled.test']) })
+	const { insertedScripts, errors } = runDocumentStart(`${ source }\n${ getManifestV2BridgeCheckCode([], false) }\n${ source }\n${ source }`, { pageCspBlocksInlineScripts: false, checkCode: getManifestV2BridgeCheckCode(['disabled.test'], false) })
 	assert.equal(insertedScripts.length, 1)
 	assert.deepEqual(errors, [])
+})
+
+test('MV2 document-start starts only the bridge when the provider has its own registration, whatever the page CSP', async () => {
+	const { source } = getArtifact(await generateArtifactsFromSources(), getManifestV2DocumentStartScriptPath(false))
+	for (const pageCspBlocksInlineScripts of [false, true]) {
+		const { insertedScripts, contentScriptGlobal, errors } = runDocumentStart(source, { pageCspBlocksInlineScripts, checkCode: getManifestV2BridgeCheckCode([], true) })
+		assert.deepEqual(insertedScripts, [])
+		assert.equal(contentScriptGlobal.interceptorInjected, true)
+		assert.deepEqual(errors, [])
+	}
+})
+
+// Runs the provider's MAIN-world registrations that match one document, each as its site check followed by the provider, in the page world they share.
+function runProviderRegistrations(providerSource: string, disabledSitesOfRegistrations: readonly (readonly string[])[]) {
+	const pageDocument = {}
+	const pageWindow = Object.assign(new EventTarget(), { document: pageDocument, postMessage: () => undefined, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout })
+	Reflect.set(pageWindow, 'parent', pageWindow)
+	Reflect.set(pageWindow, 'top', pageWindow)
+	let providerCount = 0
+	pageWindow.addEventListener('eip6963:announceProvider', () => { providerCount += 1 })
+	for (const disabledSites of disabledSitesOfRegistrations) {
+		new Function('document', 'location', getManifestV2ProviderCheckCode(disabledSites))(pageDocument, new URL('https://disabled.test/'))
+		new Function('window', 'document', providerSource)(pageWindow, pageDocument)
+	}
+	// Every provider in the page answers a request once.
+	providerCount = 0
+	pageWindow.dispatchEvent(new Event('eip6963:requestProvider'))
+	return { providerCount, hasDisabledMark: Reflect.has(pageDocument, Symbol.for('TheInterceptor.disabledForDocument')) }
+}
+
+test('a document matched by overlapping MAIN-world registrations gets one provider if any of them allows it, and none otherwise', async () => {
+	const disabled = ['disabled.test']
+	const enabled = ['other.test']
+	for (const { registrations, expectedProviders } of [
+		{ registrations: [enabled], expectedProviders: 1 },
+		{ registrations: [disabled], expectedProviders: 0 },
+		{ registrations: [enabled, enabled], expectedProviders: 1 },
+		{ registrations: [disabled, enabled], expectedProviders: 1 },
+		{ registrations: [enabled, disabled], expectedProviders: 1 },
+		{ registrations: [disabled, disabled], expectedProviders: 0 },
+	]) {
+		for (const metamaskCompatibilityMode of [false, true]) {
+			assert.deepEqual(runProviderRegistrations(await bundleProviderFromSource(metamaskCompatibilityMode), registrations), { providerCount: expectedProviders, hasDisabledMark: false }, JSON.stringify(registrations))
+		}
+	}
 })
 
 test('MV2 generated document-start scripts keep no build markers', async () => {
