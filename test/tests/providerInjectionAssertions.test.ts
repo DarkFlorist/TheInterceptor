@@ -15,8 +15,8 @@ test('a missing provider and missing observations remain distinct failures', () 
 	assert.equal(getProviderInjectionFailure({ providerArrived: true, observations: undefined, chainId: undefined }, true), 'the page did not record its observations')
 })
 
-test('two providers in one page and an unanswered provider are failures', () => {
-	assert.equal(getProviderInjectionFailure({ providerArrived: true, observations: { providerAtFirstPageScript: true, providerCount: 2 }, chainId: '0x1' }, false), 'the page got 2 providers')
+test('a page without exactly one announced provider and an unanswered provider are failures', () => {
+	for (const providerCount of [0, 2]) assert.equal(getProviderInjectionFailure({ providerArrived: true, observations: { providerAtFirstPageScript: true, providerCount }, chainId: '0x1' }, false), `the page announced ${ providerCount } providers instead of one`)
 	assert.equal(getProviderInjectionFailure({ providerArrived: true, observations: { providerAtFirstPageScript: true, providerCount: 1 }, chainId: 'no reply' }, false), 'the provider answered eth_chainId with no reply')
 })
 
