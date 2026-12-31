@@ -1,4 +1,4 @@
-import type { Website, WebsiteAccessArray } from '../types/websiteAccessTypes.js'
+import type { StoredWebsite, WebsiteAccessArray } from '../types/websiteAccessTypes.js'
 
 const MAX_STORED_WEBSITE_ICON_LENGTH = 1_048_576
 
@@ -11,7 +11,7 @@ export function sanitizeStoredWebsiteIcon(icon: string | undefined): string | un
 	return icon
 }
 
-function sanitizeWebsite(website: Website): Website {
+function sanitizeWebsite(website: StoredWebsite): StoredWebsite {
 	const icon = sanitizeStoredWebsiteIcon(website.icon)
 	if (icon === website.icon) return website
 	return { ...website, icon }
@@ -28,7 +28,7 @@ export function sanitizeWebsiteAccess(websiteAccess: WebsiteAccessArray): Websit
 	return changed ? sanitizedWebsiteAccess : websiteAccess
 }
 
-export function mergeStoredWebsiteMetadata(existingWebsite: Website, nextWebsite: Website): Website {
+export function mergeStoredWebsiteMetadata(existingWebsite: StoredWebsite, nextWebsite: StoredWebsite): StoredWebsite {
 	const sanitizedExistingWebsite = sanitizeWebsite(existingWebsite)
 	const sanitizedNextWebsite = sanitizeWebsite(nextWebsite)
 	const icon = sanitizedExistingWebsite.icon ?? sanitizedNextWebsite.icon

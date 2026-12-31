@@ -10,6 +10,7 @@ import type { AddressBookEntries, AddressBookEntry } from '../../types/addressBo
 import { sendPopupMessageToBackgroundPage } from '../../background/backgroundUtils.js'
 import { InterceptorDisabledIcon, RequestBlockedIcon, SearchIcon, TrashIcon } from '../subcomponents/icons.js'
 import { BigAddress, SmallAddress } from '../subcomponents/address.js'
+import { getWebsiteAddressText } from '../subcomponents/embeddedWebsite.js'
 import { createPortal } from 'preact/compat'
 import { useOptionalComputed } from '../../utils/OptionalSignal.js'
 import type { RenameAddressCallBack } from '../../types/user-interface-types.js'
@@ -231,8 +232,8 @@ const WebsiteAccessOverview = ({ websiteAccess, checked }: WebsiteAccessOverview
 					{ websiteIcon === undefined ? <span style = { { width: '1.5rem', aspectRatio: 1, display: 'block' } } /> : <img role = 'img' src = { websiteIcon } width = '24' height = '24' style = { { width: '1.5rem', aspectRatio: 1, maxWidth: 'none' } } title = 'Website Icon' /> }
 					<div class = 'flexy' style = { { textAlign: 'left', flex: '1', '--pad-y': 0 } }>
 						<div style = { { flex: 1 } }>
-							<h4 class = 'truncate' style = { { contain: 'inline-size',  color: 'var(--heading-color)', fontWeight: 'var(--heading-weight)' } }>{ websiteAccess.website.title }</h4>
-							<p class = 'truncate' style = { { contain: 'inline-size', fontSize: '0.875rem', lineHeight: 1.25, direction: 'rtl', color: 'var(--subheading-color)' } }>&lrm;{ websiteAccess.website.websiteOrigin }</p>
+							<h4 class = 'truncate' style = { { contain: 'inline-size',  color: 'var(--heading-color)', fontWeight: 'var(--heading-weight)' } }>{ websiteAccess.website.title ?? getWebsiteAddressText(websiteAccess.website) }</h4>
+							<p class = 'truncate' style = { { contain: 'inline-size', fontSize: '0.875rem', lineHeight: 1.25, direction: 'rtl', color: 'var(--subheading-color)' } }>&lrm;{ getWebsiteAddressText(websiteAccess.website) }</p>
 						</div>
 						<SiteStatusIndicator status = { getWebsiteStatus() } />
 					</div>
@@ -309,8 +310,8 @@ const DetailsHeader = ({ websiteAccess }: { websiteAccess: OptionalSignal<Websit
 		<div class = 'flexy flexy-sm' style = { { '--gap-x': '1rem', flex: 1 } }>
 			{ websiteIcon === undefined ? <></> : <figure><img width = '34' height = '34' src = { websiteIcon } /></figure> }
 			<div style = { { flex: 1 } }>
-				<h2 class = 'truncate' style = { { contain: 'inline-size', fontSize: 'clamp(1.25rem,2vw,2rem)', fontWeight: 600, color: 'var(--text-color)' } }>{ websiteAccess.deepValue.website.title }</h2>
-				<p><span class = 'truncate' style = { { flex: 1, lineHeight: 1, color: 'var(--disabled-text-color)', direction: 'rtl', textAlign: 'left' } }>&lrm;{ websiteAccess.deepValue.website.websiteOrigin }</span></p>
+				<h2 class = 'truncate' style = { { contain: 'inline-size', fontSize: 'clamp(1.25rem,2vw,2rem)', fontWeight: 600, color: 'var(--text-color)' } }>{ websiteAccess.deepValue.website.title ?? getWebsiteAddressText(websiteAccess.deepValue.website) }</h2>
+				<p><span class = 'truncate' style = { { flex: 1, lineHeight: 1, color: 'var(--disabled-text-color)', direction: 'rtl', textAlign: 'left' } }>&lrm;{ getWebsiteAddressText(websiteAccess.deepValue.website) }</span></p>
 			</div>
 		</div>
 	)
@@ -593,7 +594,7 @@ const WebsiteCard = ({ website }: { website: Website | undefined }) => {
 	return (
 		<div style = { { display: 'inline-flex', alignItems: 'center', gap: '0.5rem', padding: '0.125rem 0.25rem', borderRadius: '2px', backgroundColor: 'var(--card-bg-color)', verticalAlign: 'bottom' } }>
 			{ websiteIcon === undefined ? <></> : <img style = { { inlineSize: '1rem' } } width = '16' height = '16' src = { websiteIcon } /> }
-			<div style = { { fontSize: '0.875rem', color: 'var(--text-color)' } }>{ website.websiteOrigin }</div>
+			<div style = { { fontSize: '0.875rem', color: 'var(--text-color)' } }>{ getWebsiteAddressText(website) }</div>
 		</div>
 	)
 }

@@ -2,7 +2,8 @@ import { backgroundTaskSupervisor } from './backgroundTasks.js'
 import { getActiveAddress, getWebsiteSocketConnection, sendPopupMessageToOpenWindows } from './backgroundUtils.js'
 import { getActiveAddressEntryForChain, getActiveAddresses } from './metadataUtils.js'
 import { requestAccessFromUser } from './windows/interceptorAccess.js'
-import { retrieveWebsiteDetails, updateExtensionIcon } from './iconHandler.js'
+import { updateExtensionIcon } from './iconHandler.js'
+import { getRequestingWebsite } from './requestingWebsite.js'
 import type { TabConnection, WebsiteTabConnections } from '../types/user-interface-types.js'
 import type { Settings } from '../types/interceptor-messages.js'
 import { getSettingsSnapshot, updateWebsiteAccess, updateWebsiteAccessWithSnapshots } from './settings.js'
@@ -83,7 +84,7 @@ async function verifyAccessDecision(websiteTabConnections: WebsiteTabConnections
 		const popupRefreshGeneration = bumpPopupRefreshGeneration()
 		backgroundTaskSupervisor.start({ source: 'website_connection_grant' }, async () => {
 			const failures = await followUpFailures
-			const iconFailures = await runEachIndependently([socket.tabId], async (tabId) => await updateExtensionIcon(tabId, websiteOrigin, popupRefreshGeneration))
+			const iconFailures = await runEachIndependently([socket.tabId], async (tabId) => await updateExtensionIcon(tabId, popupRefreshGeneration))
 			await surfaceFailures([...failures, ...iconFailures], reportAsUnexpectedError, { throwFirst: false })
 		})
 	}
@@ -117,7 +118,7 @@ function getAddressesThatDoNotNeedIndividualAccesses(activeAddressEntries: Addre
 
 const accessDecision = (website: Website, access: boolean, address: bigint | undefined) => (previousWebsiteAccess: WebsiteAccessArray): WebsiteAccessArray => {
 	const foundEntry = previousWebsiteAccess.find((entry) => entry.website.websiteOrigin === website.websiteOrigin)
-	if (foundEntry === undefined) return [...previousWebsiteAccess, { website, access, addressAccess: address === undefined || !access ? undefined : [ { address, access } ] }]
+	if (foundEntry === undefined) return [...previousWebsiteAccess, { website: { websiteOrigin: website.websiteOrigin, icon: website.icon, title: website.title }, access, addressAccess: address === undefined || !access ? undefined : [ { address, access } ] }]
 	return previousWebsiteAccess.map((prevAccess) => {
 		if (prevAccess.website.websiteOrigin === website.websiteOrigin) {
 			const websiteData = mergeStoredWebsiteMetadata(prevAccess.website, website)
@@ -208,14 +209,8 @@ async function askUserForAccessOnConnectionUpdate(simulationServicesOwner: Simul
 	const details = getWebsiteSocketConnection(websiteTabConnections, socket)
 	if (details === undefined) return
 
-	const website = { websiteOrigin, ...await retrieveWebsiteDetails(socket.tabId, websiteOrigin) }
+	const website = await getRequestingWebsite(details.port, socket.tabId, websiteOrigin)
 	await requestAccessFromUser(simulationServicesOwner, websiteTabConnections, socket, website, undefined, activeAddress, settings, activeAddress, undefined)
-}
-
-function addIconRefreshTarget(iconRefreshTargets: Map<string, { tabId: number, websiteOrigin: string }>, tabId: number, websiteOrigin: string) {
-	const key = `${ tabId }-${ websiteOrigin }`
-	if (iconRefreshTargets.has(key)) return
-	iconRefreshTargets.set(key, { tabId, websiteOrigin })
 }
 
 type WebsiteConnection = TabConnection['connections'][string]
@@ -325,7 +320,7 @@ async function promptForWebsiteAccesses(simulationServicesOwner: SimulationServi
 
 export type WebsiteAccessUpdate = {
 	readonly popupRefreshGeneration: number
-	readonly iconRefreshTargets: readonly { readonly tabId: number, readonly websiteOrigin: string }[]
+	readonly iconRefreshTabIds: readonly number[]
 }
 
 // Reconciliation may update request blocks and read storage, including one-time RPC configuration repair. Those operations never call reconciliation. Publish, report and prompt after releasing this lock so those paths can safely enter reconciliation.
@@ -357,7 +352,7 @@ async function reconcileWebsiteApprovalAccessesCollectingFailures(
 	committedSettings: Settings,
 ): Promise<{ readonly update: WebsiteAccessUpdate, readonly failures: readonly unknown[] }> {
 	const popupRefreshGeneration = bumpPopupRefreshGeneration()
-	const iconRefreshTargets = new Map<string, { tabId: number, websiteOrigin: string }>()
+	const iconRefreshTabIds = new Set<number>()
 	const failures = await withAccessReconciliationLock(websiteTabConnections, async () => {
 		const runFailures: unknown[] = []
 		const newlyGranted = new Set<WebsiteConnection>()
@@ -376,7 +371,7 @@ async function reconcileWebsiteApprovalAccessesCollectingFailures(
 		const tabFailures = await Promise.all([...websiteTabConnections.values()].map(async (tabConnection) => {
 			const connectionFailures: unknown[] = []
 			for (const connection of Object.values(tabConnection.connections)) {
-				addIconRefreshTarget(iconRefreshTargets, connection.socket.tabId, connection.websiteOrigin)
+				iconRefreshTabIds.add(connection.socket.tabId)
 				connectionFailures.push(...await reconcileConnection(websiteTabConnections, connection, inputs, newlyGranted))
 			}
 			return connectionFailures
@@ -395,7 +390,7 @@ async function reconcileWebsiteApprovalAccessesCollectingFailures(
 		return failures
 	})
 	notifyWebsiteLifecycle(websiteTabConnections.lifecycle?.accessReconciled)
-	return { update: { popupRefreshGeneration, iconRefreshTargets: [...iconRefreshTargets.values()] }, failures }
+	return { update: { popupRefreshGeneration, iconRefreshTabIds: [...iconRefreshTabIds] }, failures }
 }
 
 // Awaited prompt and icon work, reporting failures; module-private so callers choose between startWebsiteAccessUiUpdateInBackground and updateWebsiteApprovalAccesses. Runs after the settings lock is released, because access dialogs can activate another address.
@@ -405,19 +400,16 @@ async function finishWebsiteAccessUpdate(
 	update: WebsiteAccessUpdate,
 	promptForAccessesIfNeeded: boolean,
 ): Promise<void> {
-	const iconRefreshTargets = new Map<string, { tabId: number, websiteOrigin: string }>()
-	for (const target of update.iconRefreshTargets) addIconRefreshTarget(iconRefreshTargets, target.tabId, target.websiteOrigin)
+	const iconRefreshTabIds = new Set(update.iconRefreshTabIds)
 	if (promptForAccessesIfNeeded && simulationServicesOwner !== undefined) {
 		await promptForWebsiteAccesses(simulationServicesOwner, websiteTabConnections)
 	}
 	try {
 		for (const tabState of await getAllTabStates()) {
-			if (websiteTabConnections.has(tabState.tabId)) continue
-			if (tabState.website?.websiteOrigin === undefined) continue
-			addIconRefreshTarget(iconRefreshTargets, tabState.tabId, tabState.website.websiteOrigin)
+			if (tabState.website !== undefined) iconRefreshTabIds.add(tabState.tabId)
 		}
-		await Promise.all([...iconRefreshTargets.values()].map(({ tabId, websiteOrigin }) =>
-			updateExtensionIcon(tabId, websiteOrigin, update.popupRefreshGeneration)
+		await Promise.all([...iconRefreshTabIds].map((tabId) =>
+			updateExtensionIcon(tabId, update.popupRefreshGeneration)
 		))
 	} catch (error) {
 		await reportUnexpectedError(error, { source: 'website_access_icons', details: { popupRefreshGeneration: update.popupRefreshGeneration } })
@@ -482,7 +474,7 @@ async function revokeAffectedApprovalsAfterReconciliationFailure(websiteTabConne
 function refreshIconsAfterFailedReconciliation(websiteTabConnections: WebsiteTabConnections) {
 	startWebsiteAccessUiUpdateInBackground(undefined, websiteTabConnections, {
 		popupRefreshGeneration: bumpPopupRefreshGeneration(),
-		iconRefreshTargets: [...websiteTabConnections.values()].flatMap((tab) => Object.values(tab.connections).map(({ socket, websiteOrigin }) => ({ tabId: socket.tabId, websiteOrigin }))),
+		iconRefreshTabIds: [...websiteTabConnections.keys()],
 	}, false)
 }
 
