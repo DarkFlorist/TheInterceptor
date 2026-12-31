@@ -734,6 +734,8 @@ const WindowMessageSignerAccountsChanged = funtypes.ReadonlyObject({
 		}),
 		funtypes.ReadonlyPartial({
 			error: ErrorWithCodeAndOptionalData,
+			// Set when a passive account read provided no accounts, which says nothing about a wallet connection prompt that is still open.
+			accountPromptUnanswered: funtypes.Literal(true),
 		}),
 	)
 })
