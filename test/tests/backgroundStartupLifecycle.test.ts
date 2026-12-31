@@ -73,7 +73,7 @@ describe('background startup lifecycle', () => {
 		const listenerRegistration = connectionHandler.indexOf('tryRegisterContentScriptPortListeners(')
 		const startupGate = connectionHandler.indexOf('connectionInitializationPromise = initializeContentScriptConnectionAfterBackgroundStartup(')
 		const connectionRegistration = connectionHandler.indexOf('registerWebsiteConnectionAndProvisionallyClaimSignerState(')
-		const firstTabStateWrite = connectionHandler.indexOf('await updateTabState(')
+		const firstTabStateWrite = connectionHandler.indexOf('await recordConnectedFrameAddress(')
 
 		assert.equal(listenerRegistration >= 0 && listenerRegistration < startupGate, true)
 		assert.equal(startupGate < connectionRegistration && connectionRegistration < firstTabStateWrite, true)

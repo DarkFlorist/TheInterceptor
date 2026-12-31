@@ -15,7 +15,7 @@ import { useRpcConnectionsList } from '../hooks/useRpcConnectionsList.js'
 import { CenterToPageTextSpinner } from '../subcomponents/Spinner.js'
 import { ETHEREUM_LOGS_LOGGER_ADDRESS } from '../../utils/constants.js'
 import { SimulationStackRows } from '../simulationExplaining/Transactions.js'
-import { sanitizeStoredWebsiteIcon } from '../../utils/websiteIcons.js'
+import { EmbeddedWebsiteNotice, getWebsiteAddressText, getWebsiteIcon } from '../subcomponents/embeddedWebsite.js'
 import { useAsyncState } from '../../utils/preact-utilities.js'
 import { AsyncActionButton } from '../subcomponents/AsyncAction.js'
 import { EditEnsLabelHash } from './EditEnsLabelHash.js'
@@ -179,7 +179,7 @@ export function FetchSimulationStack() {
 	const activeAddress = useSignal<bigint | undefined>(undefined)
 
 	if (changeRequest.value === undefined || shownSimulationStack.value.addressBookEntries === undefined) return <main> <CenterToPageTextSpinner text = { 'Getting simulation stack...'  }/></main>
-	const websiteIcon = sanitizeStoredWebsiteIcon(changeRequest.value.website.icon)
+	const websiteIcon = getWebsiteIcon(changeRequest.value.website)
 	return (
 		<main>
 			<Hint>
@@ -212,9 +212,10 @@ export function FetchSimulationStack() {
 						<div class = 'media-content' style = 'padding-bottom: 10px'>
 							<div class = 'content'>
 								<p class = 'title' style = 'white-space: normal; text-align: center; padding: 10px;'>
-									<b>	{ changeRequest.value.website.websiteOrigin } </b>
+									<b>	{ getWebsiteAddressText(changeRequest.value.website) } </b>
 									would like to retrieve your Simulation Stack
 								</p>
+								<EmbeddedWebsiteNotice website = { changeRequest.value.website }/>
 								<div class = 'notification transaction-importance-box simulation-stack-view'>
 									<div style = 'width: 100%;'>
 										<p class = 'paragraph' style = { { minWidth: '400px' } }> Your simulation stack includes references to the following addresses. Sharing this information may allow the website to link these addresses together:</p>

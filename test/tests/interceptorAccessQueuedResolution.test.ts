@@ -5,7 +5,7 @@ import { MessageToPopup } from '../../app/ts/types/interceptor-messages.js'
 import type { Website } from '../../app/ts/types/websiteAccessTypes.js'
 import type { InterceptedRequest, WebsiteSocket } from '../../app/ts/utils/requests.js'
 import { replaceProperty } from '../harness/globals.js'
-import { METAMASK_ERROR_NOT_AUTHORIZED } from '../../app/ts/utils/constants.js'
+import { METAMASK_ERROR_ALREADY_PENDING, METAMASK_ERROR_NOT_AUTHORIZED } from '../../app/ts/utils/constants.js'
 import { addressString, createEthereumWithGetBlockCounter, createPort, installLegacyBackgroundBrowserMock, loadModules, noopPublishRpcConnectionStatus } from './backgroundEthAccountsTestHarness.js'
 
 const ACTIVE_ACCOUNT = 0xd8da6bf26964af9d7eed9e03e53415d37aa96045n
@@ -46,6 +46,10 @@ async function setupTwoWebsites() {
 	const addToAccessQueue = async (website: Website, socket: WebsiteSocket, request: InterceptedRequest) => {
 		await modules.requestAccessFromUser(simulationServicesOwner, websiteTabConnections, socket, website, request, activeAddress, await modules.requireSettingsWithReadableNetwork(), activeAddress, noopPublishRpcConnectionStatus)
 	}
+	// The prompt that a connection update opens, for example when the wallet shares its accounts, has no request of the page behind it.
+	const promptWithoutRequest = async (website: Website, socket: WebsiteSocket) => {
+		await modules.requestAccessFromUser(simulationServicesOwner, websiteTabConnections, socket, website, undefined, activeAddress, await modules.requireSettingsWithReadableNetwork(), activeAddress, undefined)
+	}
 	const sendFromWebsite = async (website: Website, socket: WebsiteSocket, port: browser.runtime.Port, request: InterceptedRequest) => {
 		await modules.handleInterceptedRequest(port, website.websiteOrigin, website, simulationServicesOwner, socket, request, websiteTabConnections, noopPublishRpcConnectionStatus)
 	}
@@ -67,7 +71,7 @@ async function setupTwoWebsites() {
 		})
 		return dialogUpdates.at(-1)?.map((pending) => pending.website.websiteOrigin)
 	}
-	return { websiteTabConnections, addToAccessQueue, answerAccessRequest, browserMock, getLastDialogOrigins, getQueuedOrigins, queuedPort, requestingPort, sendFromWebsite }
+	return { websiteTabConnections, addToAccessQueue, answerAccessRequest, browserMock, getLastDialogOrigins, getQueuedOrigins, promptWithoutRequest, queuedPort, requestingPort, sendFromWebsite }
 }
 
 function getWebsiteReplies(messages: ReturnType<typeof createPort>['messages'], requestId: number) {
@@ -178,4 +182,34 @@ describe('resolving an access request while another request stays queued', () =>
 			assert.deepEqual(await getQueuedOrigins(), [])
 		})
 	}
+})
+
+describe('a page request that finds a prompt without a request', () => {
+	test.each([
+		{ userReply: 'Approved', expectedReply: { result: [addressString(ACTIVE_ACCOUNT)] } },
+		{ userReply: 'Rejected', expectedReply: { errorCode: METAMASK_ERROR_NOT_AUTHORIZED } },
+	] as const)('is answered by that prompt when it comes from the same frame and the user has $userReply', async ({ userReply, expectedReply }) => {
+		const { answerAccessRequest, getQueuedOrigins, promptWithoutRequest, requestingPort, sendFromWebsite } = await setupTwoWebsites()
+		await promptWithoutRequest(REQUESTING_WEBSITE, REQUESTING_SOCKET)
+		await sendFromWebsite(REQUESTING_WEBSITE, REQUESTING_SOCKET, requestingPort.port, createRequest(REQUESTING_SOCKET, REQUESTING_REQUEST_ID, 'eth_requestAccounts'))
+
+		assert.deepEqual(getWebsiteReplies(requestingPort.messages, REQUESTING_REQUEST_ID), [])
+		assert.deepEqual(await getQueuedOrigins(), [REQUESTING_WEBSITE.websiteOrigin])
+
+		await answerAccessRequest(REQUESTING_WEBSITE, userReply)
+		assert.deepEqual(getWebsiteReplies(requestingPort.messages, REQUESTING_REQUEST_ID), [expectedReply])
+	})
+
+	test('is told that access is already pending when another frame opened the prompt or another request waits for it', async () => {
+		const { promptWithoutRequest, queuedPort, requestingPort, sendFromWebsite } = await setupTwoWebsites()
+		await promptWithoutRequest(REQUESTING_WEBSITE, REQUESTING_SOCKET)
+
+		await sendFromWebsite(REQUESTING_WEBSITE, QUEUED_SOCKET, queuedPort.port, createRequest(QUEUED_SOCKET, QUEUED_REQUEST_ID, 'eth_requestAccounts'))
+		assert.deepEqual(getWebsiteReplies(queuedPort.messages, QUEUED_REQUEST_ID), [{ errorCode: METAMASK_ERROR_ALREADY_PENDING.error.code }])
+
+		await sendFromWebsite(REQUESTING_WEBSITE, REQUESTING_SOCKET, requestingPort.port, createRequest(REQUESTING_SOCKET, REQUESTING_REQUEST_ID, 'eth_requestAccounts'))
+		await sendFromWebsite(REQUESTING_WEBSITE, REQUESTING_SOCKET, requestingPort.port, createRequest(REQUESTING_SOCKET, REQUESTING_REQUEST_ID + 1, 'eth_requestAccounts'))
+		assert.deepEqual(getWebsiteReplies(requestingPort.messages, REQUESTING_REQUEST_ID), [])
+		assert.deepEqual(getWebsiteReplies(requestingPort.messages, REQUESTING_REQUEST_ID + 1), [{ errorCode: METAMASK_ERROR_ALREADY_PENDING.error.code }])
+	})
 })

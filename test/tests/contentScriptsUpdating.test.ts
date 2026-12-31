@@ -48,7 +48,7 @@ type BrowserMockOptions = {
 }
 
 type ManifestV2RegistrationOperation = 'register' | 'unregister' | 'register MAIN' | 'unregister MAIN'
-type ManifestV2ContentScriptOptions = browser.contentScripts.RegisteredContentScriptOptions & { readonly world?: string }
+type ManifestV2ContentScriptOptions = browser.contentScripts.RegisteredContentScriptOptions & { readonly world?: string, readonly matchOriginAsFallback?: boolean }
 
 type RegisteredContentScript = {
 	readonly id: string
@@ -167,7 +167,8 @@ function installBrowserMock({ metamaskCompatibilityMode, manifestVersion = 3, fi
 			contentScripts: {
 				async register(options: ManifestV2ContentScriptOptions) {
 					// Like Firefox before 128, which rejects the option by name.
-					if ('world' in options && !firefoxSupportsMainWorld) throw new Error('Unexpected property "world"')
+					const unsupportedOption = firefoxSupportsMainWorld ? undefined : ['world', 'matchOriginAsFallback'].find((option) => option in options)
+					if (unsupportedOption !== undefined) throw new Error(`Unexpected property "${ unsupportedOption }"`)
 					const isMainWorld = options.world === 'MAIN'
 					recordManifestV2Operation(isMainWorld ? 'register MAIN' : 'register')
 					manifestV2Registrations.add(options)
@@ -806,6 +807,8 @@ describe('content script injection strategy', () => {
 			assert.equal(getManifestV2Registrations().length, 1)
 			assert.equal(registration?.runAt, 'document_start')
 			assert.deepEqual(registration?.matches, ['file://*/*', 'http://*/*', 'https://*/*'])
+			assert.equal(registration?.allFrames, true)
+			assert.equal(registration?.matchAboutBlank, true)
 			assert.deepEqual(registration?.js?.slice(1), [
 				{ file: '/vendor/webextension-polyfill/dist/browser-polyfill.js' },
 				{ file: '/inpage/js/listenContentScript.js' },
@@ -817,9 +820,54 @@ describe('content script injection strategy', () => {
 		assert.deepEqual(getManifestV2WebAccessibleResources().sort(), [...new Set([...configuredInjectedFiles, ...configuredPageWorldScripts])].sort())
 	})
 
+	// Runs both registrations' own checks for a document and tells whether each one leaves it out. A frame without an address runs with the origin of the site that created it.
+	async function getExclusions(disabledSites: readonly string[], { url, origin = new URL(url).origin, isTopLevel = true }: { readonly url: string, readonly origin?: string, readonly isTopLevel?: boolean }) {
+		const { getManifestV2BridgeCheckCode, getManifestV2ProviderCode } = await loadModules()
+		const createDocumentContext = () => {
+			const self = { origin }
+			return { location: new URL(url), self, top: isTopLevel ? self : {}, document: {} }
+		}
+		return [
+			runInNewContext(`${ getManifestV2BridgeCheckCode(disabledSites, false) }; globalThis[Symbol.for('TheInterceptor.disabledForDocument')] === true`, createDocumentContext()),
+			runInNewContext(`${ getManifestV2ProviderCode(disabledSites, 'globalThis.providerRan = true') }; globalThis.providerRan !== true`, createDocumentContext()),
+		]
+	}
+
+	test('frames without an address follow the setting of the site that created them', async () => {
+		installBrowserMock({ manifestVersion: 2 })
+		for (const url of ['about:blank', 'about:srcdoc', 'blob:http://example.com:8080/id']) {
+			const frame = { url, origin: 'http://example.com:8080', isTopLevel: false }
+			assert.deepEqual(await getExclusions(['example.com:8080'], frame), [true, true], url)
+			assert.deepEqual(await getExclusions(['example.com', 'other.test'], frame), [false, false], url)
+		}
+		// Such a frame hides its creator when it is sandboxed, so the registration leaves it out through its globs instead.
+		assert.deepEqual(await getExclusions(['example.com'], { url: 'about:srcdoc', origin: 'null', isTopLevel: false }), [false, false])
+	})
+
+	test('a sandboxed frame with an address follows the setting of that address', async () => {
+		installBrowserMock({ manifestVersion: 2 })
+		const frame = { url: 'https://example.com/widget', origin: 'null', isTopLevel: false }
+		assert.deepEqual(await getExclusions(['example.com'], frame), [true, true])
+		assert.deepEqual(await getExclusions(['other.test'], frame), [false, false])
+	})
+
+	test('a tab that shows no site is left out, unlike a local file', async () => {
+		installBrowserMock({ manifestVersion: 2 })
+		assert.deepEqual(await getExclusions([], { url: 'about:blank', origin: 'null' }), [true, true])
+		assert.deepEqual(await getExclusions([], { url: 'about:blank', origin: 'https://opener.test' }), [false, false])
+		assert.deepEqual(await getExclusions([], { url: 'file:///home/user/page.html', origin: 'null' }), [false, false])
+	})
+
+	test('names the bare origin of each disabled site to leave out its sandboxed frames without an address', async () => {
+		installBrowserMock({ manifestVersion: 2 })
+		const { getManifestV2ExcludeGlobs } = await loadModules()
+		assert.deepEqual(getManifestV2ExcludeGlobs(['example.com:8080', '[::1]:8545']), ['http://example.com:8080/', 'https://example.com:8080/', 'http://[::1]:8545/', 'https://[::1]:8545/'])
+		// These would match other sites, or no site.
+		assert.deepEqual(getManifestV2ExcludeGlobs(['', '*.example.com', 'exam?le.com', 'example.com/path']), [])
+	})
+
 	test('both manifest v2 registrations leave out exactly the documents whose host and port are disabled', async () => {
 		installBrowserMock({ manifestVersion: 2 })
-		const { getManifestV2BridgeCheckCode, getManifestV2ProviderCode } = await loadModules()
 		const { getHostWithPort } = await import('../../app/ts/utils/requests.js')
 		const urls = [
 			'http://example.com/',
@@ -837,8 +885,7 @@ describe('content script injection strategy', () => {
 			const disabledOrigin = getHostWithPort(disabledUrl)
 			for (const url of urls) {
 				const disabledSites = ['other.test', disabledOrigin]
-				const bridgeIsDisabled = runInNewContext(`${ getManifestV2BridgeCheckCode(disabledSites, false) }; globalThis[Symbol.for('TheInterceptor.disabledForDocument')] === true`, { location: new URL(url) })
-				const providerIsDisabled = runInNewContext(`${ getManifestV2ProviderCode(disabledSites, 'globalThis.providerRan = true') }; globalThis.providerRan !== true`, { location: new URL(url), document: {} })
+				const [bridgeIsDisabled, providerIsDisabled] = await getExclusions(disabledSites, { url })
 				assert.deepEqual([bridgeIsDisabled, providerIsDisabled], [getHostWithPort(url) === disabledOrigin, getHostWithPort(url) === disabledOrigin], `${ url } with ${ disabledOrigin } disabled`)
 			}
 		}
@@ -923,12 +970,14 @@ describe('content script injection strategy', () => {
 		}
 		const getScripts = (registrations: readonly ManifestV2ContentScriptOptions[]) => registrations.map(({ world, js }) => ({ world, js }))
 
-		test('registers the bridge and the provider separately, in the top frame at document_start', async () => {
+		test('registers the bridge and the provider separately, in every frame at document_start', async () => {
 			const { getManifestV2Registrations } = installBrowserMock({ manifestVersion: 2, firefoxSupportsMainWorld: true, websiteAccess: disabledWebsiteAccess })
 			await (await loadModules()).refreshContentScriptInjectionStrategy()
 
 			assert.deepEqual(getScripts(getManifestV2Registrations()), await getExpectedScripts(['disabled.test']))
-			for (const { matches, runAt, allFrames } of getManifestV2Registrations()) assert.deepEqual({ matches, runAt, allFrames }, { matches: ['file://*/*', 'http://*/*', 'https://*/*'], runAt: 'document_start', allFrames: false })
+			for (const { matches, excludeGlobs, runAt, allFrames, matchOriginAsFallback } of getManifestV2Registrations()) {
+				assert.deepEqual({ matches, excludeGlobs, runAt, allFrames, matchOriginAsFallback }, { matches: ['file://*/*', 'http://*/*', 'https://*/*'], excludeGlobs: ['http://disabled.test/', 'https://disabled.test/'], runAt: 'document_start', allFrames: true, matchOriginAsFallback: true })
+			}
 		})
 
 		test('a compatibility mode change replaces both registrations with the scripts of the new mode', async () => {

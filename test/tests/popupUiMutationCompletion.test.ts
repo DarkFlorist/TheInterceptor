@@ -215,6 +215,7 @@ describe('UI mutation completion', () => {
 		for (const [tabId, websiteOrigin] of [[1, website.websiteOrigin], [2, 'unrelated.test']] as const) {
 			const socket = { tabId, connectionName: 0n }
 			connections.set(tabId, { connections: { [modules.websiteSocketToString(socket)]: { port: createPort(tabId).port, socket, websiteOrigin, approved: true, wantsToConnect: true } } })
+			await modules.updateTabState(tabId, previous => ({ ...previous, website: { websiteOrigin, icon: undefined, title: undefined } }))
 		}
 		const iconBefore = (await modules.getTabState(1)).tabIconDetails
 		const originalSet = browser.storage.local.set.bind(browser.storage.local)
@@ -371,6 +372,7 @@ describe('UI mutation completion', () => {
 		const socket = { tabId: 1, connectionName: 0n }
 		const connection = { port: createPort(1).port, socket, websiteOrigin: 'blocked-removal.test', approved: true, wantsToConnect: true }
 		const connections: WebsiteTabConnections = new Map([[1, { connections: { [modules.websiteSocketToString(socket)]: connection } }]])
+		await modules.updateTabState(1, previous => ({ ...previous, website: { websiteOrigin: 'blocked-removal.test', icon: undefined, title: undefined } }))
 		// The existing rule remains enforced if its replacement fails; the icon queries actual applied rules.
 		Object.defineProperty(browser.declarativeNetRequest, 'getDynamicRules', { configurable: true, value: async () => [{ id: 1, action: { type: 'block' }, condition: { initiatorDomains: ['blocked-removal.test'], domainType: 'thirdParty' } }] })
 		Object.defineProperty(browser.declarativeNetRequest, 'updateDynamicRules', { configurable: true, value: async () => { throw new Error('Cannot reconcile removed account access') } })
@@ -394,6 +396,7 @@ describe('UI mutation completion', () => {
 		const socket = { tabId: 1, connectionName: 0n }
 		const connection = { port: createPort(1).port, socket, websiteOrigin: 'https://blocked.invalid', approved: true, wantsToConnect: true }
 		const connections: WebsiteTabConnections = new Map([[1, { connections: { [modules.websiteSocketToString(socket)]: connection } }]])
+		await modules.updateTabState(1, previous => ({ ...previous, website: { websiteOrigin: 'https://blocked.invalid', icon: undefined, title: undefined } }))
 		await modules.updateWebsiteAccess(() => [{ website: { websiteOrigin: 'https://blocked.invalid' }, access: true, declarativeNetRequestBlockMode: 'block-all' }])
 		Object.defineProperty(browser.declarativeNetRequest, 'updateDynamicRules', { configurable: true, value: async () => { throw new Error('Cannot reconcile request blocking rules') } })
 		const { ethereum, tokenPriceService } = createEthereumWithGetBlockCounter({ count: 0 })

@@ -142,17 +142,18 @@ describe('extension icon deduping', () => {
 		await changeSimulationMode({ simulationMode: false, activeSigningAddress: undefined })
 		await updateTabState(1, (previousState) => ({
 			...previousState,
+			website: { websiteOrigin: 'example.test', icon: undefined, title: 'Example' },
 			tabIconDetails: {
 				icon: ICON_SIMULATING,
 				iconReason: 'The Interceptor simulates your sent transactions.',
 			},
 		}))
 
-		await updateExtensionIcon(1, 'example.test', 0)
+		await updateExtensionIcon(1, 0)
 		assert.equal(setIconCalls.length, 1)
 		assert.equal(setTitleCalls.length, 1)
 
-		await updateExtensionIcon(1, 'example.test', 0)
+		await updateExtensionIcon(1, 0)
 		assert.equal(setIconCalls.length, 1)
 		assert.equal(setTitleCalls.length, 1)
 	})
@@ -164,13 +165,14 @@ describe('extension icon deduping', () => {
 		await changeSimulationMode({ simulationMode: false, activeSigningAddress: undefined })
 		await updateTabState(1, (previousState) => ({
 			...previousState,
+			website: { websiteOrigin: 'example.test', icon: undefined, title: 'Example' },
 			tabIconDetails: {
 				icon: ICON_NOT_ACTIVE,
 				iconReason: 'Old reason',
 			},
 		}))
 
-		await updateExtensionIcon(1, 'example.test', 0)
+		await updateExtensionIcon(1, 0)
 		assert.equal(setIconCalls.length, 0)
 		assert.equal(setTitleCalls.length, 1)
 		assert.equal(setTitleCalls[0]?.title, 'No active address selected.')
@@ -183,13 +185,14 @@ describe('extension icon deduping', () => {
 		await changeSimulationMode({ simulationMode: false, activeSigningAddress: undefined })
 		await updateTabState(1, (previousState) => ({
 			...previousState,
+			website: { websiteOrigin: 'example.test', icon: undefined, title: 'Example' },
 			tabIconDetails: {
 				icon: ICON_SIMULATING,
 				iconReason: 'No active address selected.',
 			},
 		}))
 
-		await updateExtensionIcon(1, 'example.test', 0)
+		await updateExtensionIcon(1, 0)
 		assert.equal(setIconCalls.length, 1)
 		assert.equal(setTitleCalls.length, 0)
 		assert.deepEqual(setIconCalls[0]?.path, { 128: ICON_NOT_ACTIVE })
@@ -207,6 +210,7 @@ describe('extension icon deduping', () => {
 		}])
 		await updateTabState(1, (previousState) => ({
 			...previousState,
+			website: { websiteOrigin: 'example.test', icon: undefined, title: 'Example' },
 			tabIconDetails: {
 				icon: ICON_SIMULATING,
 				iconReason: 'The Interceptor simulates your sent transactions.',
@@ -214,19 +218,20 @@ describe('extension icon deduping', () => {
 		}))
 
 		await updateDeclarativeNetRequestBlocks(new Map())
-		await updateExtensionIcon(1, 'example.test', 0)
+		await updateExtensionIcon(1, 0)
 
 		assert.deepEqual(setIconCalls.at(-1)?.path, { 128: ICON_ACCESS_DENIED })
 		assert.match(setTitleCalls.at(-1)?.title ?? '', /DENIED.*blocking external requests/u)
 	})
 
-	test('access refresh collapses duplicate icon recomputations for the same tab and origin', async () => {
+	test('access refresh collapses duplicate icon recomputations for the same tab', async () => {
 		const { setIconCalls, setTitleCalls } = installBrowserMock([{ id: 1, url: 'https://example.test', status: 'complete' }])
 		const { changeSimulationMode, requireSettingsWithReadableNetwork, updateTabState, updateWebsiteApprovalAccesses } = await loadModules()
 
 		await changeSimulationMode({ simulationMode: false, activeSigningAddress: undefined })
 		await updateTabState(1, (previousState) => ({
 			...previousState,
+			website: { websiteOrigin: 'example.test', icon: undefined, title: 'Example' },
 			tabIconDetails: {
 				icon: ICON_SIMULATING,
 				iconReason: 'The Interceptor simulates your sent transactions.',
@@ -253,6 +258,25 @@ describe('extension icon deduping', () => {
 
 		assert.equal(setIconCalls.length, 1)
 		assert.equal(setTitleCalls.length, 1)
+	})
+
+	test('website access of an iframe does not change the icon of the page around it', async () => {
+		const { setIconCalls, setTitleCalls } = installBrowserMock([{ id: 1, url: 'https://example.test', status: 'complete' }])
+		const { requireSettingsWithReadableNetwork, updateTabState, updateWebsiteAccess, updateWebsiteApprovalAccesses } = await loadModules()
+		await updateWebsiteAccess(() => [{ website: { websiteOrigin: 'embedded.test', icon: undefined, title: undefined }, addressAccess: undefined, access: false }])
+		await updateTabState(1, (previousState) => ({ ...previousState, website: { websiteOrigin: 'example.test', icon: undefined, title: 'Example' } }))
+		const connection = (connectionName: bigint, websiteOrigin: string) => ({ port: createPort(1), socket: { tabId: 1, connectionName }, websiteOrigin, approved: false, wantsToConnect: false })
+
+		await updateWebsiteApprovalAccesses(
+			undefined,
+			new Map([[1, { connections: { page: connection(0n, 'example.test'), iframe: connection(1n, 'embedded.test') } }]]),
+			await requireSettingsWithReadableNetwork(),
+			true,
+		)
+		await flushAsyncWork()
+
+		assert.equal(setIconCalls.some(({ path }) => JSON.stringify(path) === JSON.stringify({ 128: ICON_ACCESS_DENIED })), false)
+		assert.equal(setTitleCalls.some(({ title }) => title?.includes('embedded.test') === true), false)
 	})
 
 	test('access refresh updates stale icons for tabs without active connections', async () => {
@@ -486,6 +510,7 @@ describe('extension icon deduping', () => {
 		}])
 		await updateTabState(1, (previousState) => ({
 			...previousState,
+			website: { websiteOrigin: 'example.test', icon: undefined, title: 'Example' },
 			signerName,
 			signerConnected: true,
 			signerAccounts: [signerAccount],
@@ -493,7 +518,7 @@ describe('extension icon deduping', () => {
 			activeSigningAddress: signerAccount,
 		}))
 
-		await updateExtensionIcon(1, 'example.test', 0)
+		await updateExtensionIcon(1, 0)
 		return setTitleCalls.at(-1)?.title ?? ''
 	}
 

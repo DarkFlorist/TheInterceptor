@@ -118,16 +118,24 @@ export const updateContentScriptInjectionStrategyManifestV3 = async ({ injection
 	}
 }
 
-// Firefox ignores ports in match patterns and compares globs with the whole URL, credentials included, so neither can exclude exactly one stored origin. Each registration therefore carries a check that compares the document's host and port with the disabled origins as getHostWithPort writes them.
-const getDisabledSiteCheckExpression = (interceptorDisabledSites: readonly string[]) => `${ JSON.stringify(interceptorDisabledSites) }.includes(location.host)`
+// Firefox ignores ports in match patterns and compares globs with the whole URL, credentials included, so neither can exclude exactly one stored origin. Each registration therefore carries a check that compares the document's host and port with the disabled origins as getHostWithPort writes them. A frame without an address of its own, such as about:blank, srcdoc or blob:, belongs to the site that created it, whose origin it runs with. A tab that shows about:blank or data: without a site behind it is left out as well. Firefox matches those too, while Chrome does not.
+const getExcludedDocumentCheckExpression = (interceptorDisabledSites: readonly string[]) => `(() => {
+const site = location.host || (/^https?:\\/\\/(.+)$/.exec(self.origin) ?? ['', ''])[1];
+return ${ JSON.stringify(interceptorDisabledSites) }.includes(site) || (site === '' && self === top && location.protocol !== 'file:');
+})()`
+
+// A sandboxed frame without an address of its own has an origin that does not name the site that created it, so the check above cannot tell. Firefox compares globs with that site's bare origin for such a frame, port included, so naming it excludes exactly those frames. For a document with an address the same glob only matches the front page of the disabled site.
+export const getManifestV2ExcludeGlobs = (interceptorDisabledSites: readonly string[]) => interceptorDisabledSites
+	.filter((origin) => origin !== '' && !/[*?/]/.test(origin))
+	.flatMap((origin) => [`http://${ origin }/`, `https://${ origin }/`])
 
 // Runs before document_start.ts. The second mark tells it that the provider has its own MAIN-world registration, so it starts only the bridge.
-export const getManifestV2BridgeCheckCode = (interceptorDisabledSites: readonly string[], providerHasOwnRegistration: boolean) => `globalThis[Symbol.for('TheInterceptor.disabledForDocument')] = ${ getDisabledSiteCheckExpression(interceptorDisabledSites) }; globalThis[Symbol.for('TheInterceptor.providerHasOwnRegistration')] = ${ providerHasOwnRegistration }`
+export const getManifestV2BridgeCheckCode = (interceptorDisabledSites: readonly string[], providerHasOwnRegistration: boolean) => `globalThis[Symbol.for('TheInterceptor.disabledForDocument')] = ${ getExcludedDocumentCheckExpression(interceptorDisabledSites) }; globalThis[Symbol.for('TheInterceptor.providerHasOwnRegistration')] = ${ providerHasOwnRegistration }`
 
-// The provider for one MAIN-world registration, wrapped in its site check. Two registrations can match a document while a change replaces one with the other, so the first one that starts a provider marks the document and any other does nothing. The mark is on the document, because a browser can keep the window object for the next document. The checks wrap the provider here instead of being part of inpage.ts, because a page that runs before a provider loaded any other way could set the mark itself.
+// The provider for one MAIN-world registration, wrapped in its document check. Two registrations can match a document while a change replaces one with the other, so the first one that starts a provider marks the document and any other does nothing. The mark is on the document, because a browser can keep the window object for the next document. The checks wrap the provider here instead of being part of inpage.ts, because a page that runs before a provider loaded any other way could set the mark itself.
 export const getManifestV2ProviderCode = (interceptorDisabledSites: readonly string[], providerSource: string) => `{
 const providerStarted = Symbol.for('TheInterceptor.providerStarted')
-if (!${ getDisabledSiteCheckExpression(interceptorDisabledSites) } && document[providerStarted] !== true) {
+if (!${ getExcludedDocumentCheckExpression(interceptorDisabledSites) } && document[providerStarted] !== true) {
 Object.defineProperty(document, providerStarted, { value: true });
 ${ providerSource }
 }
@@ -139,23 +147,27 @@ async function readExtensionFile(path: string) {
 	return await response.text()
 }
 
-// Firefox 128 added the world option to contentScripts.register together with this enum. Firefox 127 has neither and rejects the option. Asking for the enum decides this the same way every time, while trying a registration could mistake any other failure for a missing feature.
-function canRegisterMainWorldContentScripts() {
+// Firefox 128 added the world and matchOriginAsFallback options to contentScripts.register together with this enum. Firefox 127 has none of them and rejects the options. Asking for the enum decides this the same way every time, while trying a registration could mistake any other failure for a missing feature.
+function hasFirefox128ContentScriptOptions() {
 	const extensionTypes: unknown = Reflect.get(browser, 'extensionTypes')
 	if (typeof extensionTypes !== 'object' || extensionTypes === null) return false
 	const executionWorld: unknown = Reflect.get(extensionTypes, 'ExecutionWorld')
 	return typeof executionWorld === 'object' && executionWorld !== null && Reflect.get(executionWorld, 'MAIN') === 'MAIN'
 }
 
-// The browser types do not know the world option.
-type ManifestV2ContentScriptOptions = browser.contentScripts.RegisteredContentScriptOptions & { readonly world?: 'MAIN' }
+// The browser types do not know the options that Firefox added in 128.
+type ManifestV2ContentScriptOptions = browser.contentScripts.RegisteredContentScriptOptions & { readonly world?: 'MAIN', readonly matchOriginAsFallback?: boolean }
 
-async function registerManifestV2ContentScript(js: browser.extensionTypes.ExtensionFileOrCode[], world?: 'MAIN') {
+async function registerManifestV2ContentScript(js: browser.extensionTypes.ExtensionFileOrCode[], interceptorDisabledSites: readonly string[], supportsFirefox128Options: boolean, world?: 'MAIN') {
+	const excludeGlobs = getManifestV2ExcludeGlobs(interceptorDisabledSites)
 	const options: ManifestV2ContentScriptOptions = {
 		matches: injectableSitesWildcard,
+		...excludeGlobs.length === 0 ? {} : { excludeGlobs },
 		js,
 		runAt: 'document_start',
-		allFrames: false,
+		allFrames: true,
+		// Covers the frames without an address of their own, as on Chrome. Before 128, Firefox only offers this for about:blank and srcdoc frames that are not sandboxed.
+		...supportsFirefox128Options ? { matchOriginAsFallback: true } : { matchAboutBlank: true },
 		...world === undefined ? {} : { world },
 	}
 	return await browser.contentScripts.register(options)
@@ -168,16 +180,16 @@ type ManifestV2Registrations = {
 }
 
 async function registerManifestV2ContentScripts({ injectionSites: { interceptorDisabledSites }, pageWorldProvider: { metamaskCompatibilityMode } }: ContentScriptRegistrationConfiguration): Promise<ManifestV2Registrations> {
-	const providerHasOwnRegistration = canRegisterMainWorldContentScripts()
+	const providerHasOwnRegistration = hasFirefox128ContentScriptOptions()
 	const bridgeScripts = [{ code: getManifestV2BridgeCheckCode(interceptorDisabledSites, providerHasOwnRegistration) }, ...asRootRelativePaths(getManifestV2IsolatedWorldInjections(metamaskCompatibilityMode).map(({ file }) => file)).map((file) => ({ file }))]
-	if (!providerHasOwnRegistration) return { bridge: await registerManifestV2ContentScript(bridgeScripts), provider: undefined }
+	if (!providerHasOwnRegistration) return { bridge: await registerManifestV2ContentScript(bridgeScripts, interceptorDisabledSites, providerHasOwnRegistration), provider: undefined }
 	// Read before registering anything, so a failure here leaves nothing to undo.
 	const providerSources = await Promise.all(asRootRelativePaths(getPageWorldScriptPaths(metamaskCompatibilityMode)).map(readExtensionFile))
 	const providerCode = getManifestV2ProviderCode(interceptorDisabledSites, providerSources.join('\n'))
 	// The bridge comes first, so no page can get a provider whose requests nobody answers.
-	const bridge = await registerManifestV2ContentScript(bridgeScripts)
+	const bridge = await registerManifestV2ContentScript(bridgeScripts, interceptorDisabledSites, providerHasOwnRegistration)
 	try {
-		return { bridge, provider: await registerManifestV2ContentScript([{ code: providerCode }], 'MAIN') }
+		return { bridge, provider: await registerManifestV2ContentScript([{ code: providerCode }], interceptorDisabledSites, providerHasOwnRegistration, 'MAIN') }
 	} catch (error: unknown) {
 		try {
 			await bridge.unregister()

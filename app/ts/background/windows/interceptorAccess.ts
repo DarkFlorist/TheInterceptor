@@ -421,6 +421,11 @@ export async function requestAccessFromUser(
 			activeAddress: activeAddressEntry?.address,
 		}
 
+		// A connection update, such as the wallet sharing its accounts, can open the prompt before the page's own request gets here. That prompt has no request to answer, so it takes this one instead of the page being told that access is already pending.
+		const canAnswerRequest = (pending: PendingAccessRequest) => pending.accessRequestId === accessRequestId
+			&& pending.request === undefined
+			&& websiteSocketToString(pending.socket) === websiteSocketToString(socket)
+
 		const pendingRequests = await updatePendingAccessRequests(async (previousPendingAccessRequests) => {
 			// check that it doesn't have access already
 			if (await verifyAccessForCurrentRequest(await requireSettingsWithReadableNetwork()) !== 'askAccess') return previousPendingAccessRequests
@@ -429,12 +434,13 @@ export async function requestAccessFromUser(
 			if (previousPendingAccessRequests.find((x) => x.accessRequestId === accessRequestId) === undefined) {
 				return previousPendingAccessRequests.concat(pendingRequest)
 			}
-			return previousPendingAccessRequests
+			return previousPendingAccessRequests.map((pending) => canAnswerRequest(pending) ? { ...pending, request } : pending)
 		})
 		const oldPendingRequest = pendingRequests.previous.find((x) => x.accessRequestId === accessRequestId)
 		if (oldPendingRequest !== undefined) {
 			if (openedDialog !== undefined) await tryFocusingTabOrWindow(openedDialog.popupOrTab)
-			if (request !== undefined) {
+			const waitsForAnswer = request !== undefined && pendingRequests.current.some((pending) => pending.request !== undefined && doesUniqueRequestIdentifiersMatch(pending.request.uniqueRequestIdentifier, request.uniqueRequestIdentifier))
+			if (request !== undefined && !waitsForAnswer) {
 				replyToInterceptedRequest(websiteTabConnections, {
 					type: 'result',
 					uniqueRequestIdentifier: request.uniqueRequestIdentifier,

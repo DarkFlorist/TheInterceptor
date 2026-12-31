@@ -61,6 +61,8 @@
 		"test:browser:wallet-signing": "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 bun ./test/benchmarks/walletSigning.ts",
 		"test:browser:harness-contract": "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 bun ./test/benchmarks/browserHarnessContract.ts",
 		"test:browser:provider-injection": "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 bun ./test/benchmarks/providerInjection.ts",
+		"test:browser:iframe-injection": "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 bun ./test/benchmarks/iframeInjection.ts",
+		"test:browser:iframe-identity": "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 bun ./test/benchmarks/iframeIdentity.ts",
 		"test:browser:rpc-communication": "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 RPC_REJECTION_REQUEST_COUNT=20 RPC_REJECTION_ROUNDS=2 RPC_REJECTION_MIXED=true RPC_REJECTION_RELOAD_EVERY=1 bun ./test/benchmarks/rpcRejection.ts",
 		"test:firefox-rpc-communication": "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 RPC_REJECTION_REQUEST_COUNT=20 RPC_REJECTION_ROUNDS=2 RPC_REJECTION_MIXED=true RPC_REJECTION_RELOAD_EVERY=1 bun ./test/benchmarks/rpcRejection.ts --browser=firefox",
 		"test:browsers": "bun ./scripts/test-browsers.mts",

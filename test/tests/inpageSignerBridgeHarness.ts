@@ -95,6 +95,8 @@ function parseInpageRequest(value: unknown): InpageRequest | undefined {
 	}
 }
 
+const FAKE_BRIDGE_ID = 'fake bridge'
+
 const isCaptureListener = (options: PageEventListenerOptions | undefined) => typeof options === 'object' ? options.capture === true : options === true
 
 export function createFakeWindow({ onConnectedToSignerRequest, handleRequest, handleSignerRequest, metamaskCompatibilityMode = true, signerChainIdReply = '0x1', signerInitialSelectedAddress, bridgeStartsLate = false }: FakeWindowOptions = {}) {
@@ -182,6 +184,7 @@ export function createFakeWindow({ onConnectedToSignerRequest, handleRequest, ha
 		},
 		postMessage: (data, _targetOrigin, transfer) => {
 			if (isMessageWithType(data) && data.type === 'interceptor_bridge_port') {
+				if (!('bridgeId' in data) || data.bridgeId !== FAKE_BRIDGE_ID) throw new Error('the bridge port was not addressed to this bridge')
 				const port = transfer?.find((item): item is MessagePort => item instanceof MessagePort)
 				if (port === undefined) throw new Error('missing bridge port')
 				bridgePort = port
@@ -192,7 +195,7 @@ export function createFakeWindow({ onConnectedToSignerRequest, handleRequest, ha
 		},
 	}
 
-	const announceBridgeReady = () => { fakeWindow.dispatchEvent(new Event(INTERCEPTOR_BRIDGE_READY_EVENT)) }
+	const announceBridgeReady = () => { fakeWindow.dispatchEvent(new CustomEvent(INTERCEPTOR_BRIDGE_READY_EVENT, { detail: FAKE_BRIDGE_ID })) }
 	const startBridge = () => {
 		fakeWindow.addEventListener(INTERCEPTOR_BRIDGE_QUERY_EVENT, announceBridgeReady)
 		announceBridgeReady()

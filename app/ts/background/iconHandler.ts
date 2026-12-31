@@ -11,7 +11,7 @@ import { getSettingsSnapshot, getWebsiteAccess } from './settings.js'
 import { getRpcConnectionStatus } from './connectionStatusStorage.js'
 import { getTabState, removeTabState, updateTabState } from './tabStorage.js'
 import { getLastKnownCurrentTabId } from './currentTab.js'
-import { checkAndPrintRuntimeLastError, doesTabExist, getTabIfExists, isMissingBrowserTargetError, silenceChromeUnCaughtPromise } from '../utils/requests.js'
+import { checkAndPrintRuntimeLastError, doesTabExist, getHostWithPort, getTabIfExists, isMissingBrowserTargetError, parseUrl, silenceChromeUnCaughtPromise } from '../utils/requests.js'
 import { modifyObject } from '../utils/typescript.js'
 import { getRpcWarningState } from '../utils/rpcConnectionUi.js'
 import { getPrettySignerName, isSignerMissing } from '../utils/signerMetadata.js'
@@ -114,13 +114,16 @@ async function waitForLoadedTab(tabId: number) {
 
 const runTabIconUpdate = createScopedKeyedSerialExecutor<object, number>()
 
-export async function updateExtensionIcon(tabId: number, websiteOrigin: string, popupRefreshGeneration: number) {
+// The toolbar icon describes the page the tab shows. An iframe's website access must not change it.
+export async function updateExtensionIcon(tabId: number, popupRefreshGeneration: number) {
 	// Keep a tab's stored state and browser action writes ordered, without blocking active settings or other tabs.
 	await runTabIconUpdate(browser, tabId, async () => {
 		if (!(await doesTabExist(tabId))) {
 			await removeTabState(tabId)
 			return
 		}
+		const websiteOrigin = (await getTabState(tabId)).website?.websiteOrigin
+		if (websiteOrigin === undefined) return
 		const blockingWebsitePromise = areWeBlocking(tabId, websiteOrigin)
 		silenceChromeUnCaughtPromise(blockingWebsitePromise)
 		const addShieldIfNeeded = async (icon: TabIcon): Promise<TabIcon> => await blockingWebsitePromise ? addBlockingShieldToIcon(icon) : icon
@@ -158,7 +161,13 @@ export async function updateExtensionBadge() {
 	return await setExtensionBadgeText( { text: '' } )
 }
 
-export async function retrieveWebsiteDetails(tabId: number, websiteOrigin?: string) {
+function isTabShowingWebsite(tab: browser.tabs.Tab | undefined, websiteOrigin: string) {
+	const url = parseUrl(tab?.url)
+	return url !== undefined && getHostWithPort(url.href) === websiteOrigin
+}
+
+// Reads the title and icon of the page the tab shows. They are returned only if that page belongs to `websiteOrigin`, because the tab can navigate to another site while this waits.
+export async function retrieveWebsiteDetails(tabId: number, websiteOrigin: string) {
 	let loadedTab
 	try {
 		loadedTab = await waitForLoadedTab(tabId)
@@ -167,13 +176,11 @@ export async function retrieveWebsiteDetails(tabId: number, websiteOrigin?: stri
 		if (isMissingBrowserTargetError(error)) return { title: undefined, icon: undefined }
 		throw error
 	}
-	if (loadedTab === undefined) return { title: undefined, icon: undefined }
+	if (loadedTab === undefined || !isTabShowingWebsite(loadedTab, websiteOrigin)) return { title: undefined, icon: undefined }
 
-	if (websiteOrigin !== undefined) {
-		const { cachedIcon, hasStoredWebsiteAccess } = await getCachedWebsiteIcon(tabId, websiteOrigin)
-		if (cachedIcon !== undefined) return { title: loadedTab?.title, icon: cachedIcon }
-		if (!hasStoredWebsiteAccess) return { title: loadedTab?.title, icon: undefined }
-	}
+	const { cachedIcon, hasStoredWebsiteAccess } = await getCachedWebsiteIcon(tabId, websiteOrigin)
+	if (cachedIcon !== undefined) return { title: loadedTab.title, icon: cachedIcon }
+	if (!hasStoredWebsiteAccess) return { title: loadedTab.title, icon: undefined }
 
 	// if the tab is not ready yet try to wait for a while for it to be ready, if not, we just have no icon to show on firefox
 	let maxRetries = 10
@@ -187,6 +194,7 @@ export async function retrieveWebsiteDetails(tabId: number, websiteOrigin?: stri
 		if (maxRetries <= 0) break // timeout
 	}
 	const tab = await getTabIfExists(tabId)
+	if (!isTabShowingWebsite(tab, websiteOrigin)) return { title: undefined, icon: undefined }
 	const pageUrl = tab?.url ?? 'unknown'
 	const failToLoadFavicon = (reason: string) => {
 		console.warn(`Failed to load favicon for tab ${ tabId } (${ pageUrl }): ${ reason }`)

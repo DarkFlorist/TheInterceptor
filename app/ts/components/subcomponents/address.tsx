@@ -5,7 +5,7 @@ import type { RenameAddressCallBack } from '../../types/user-interface-types.js'
 import type { AddressBookEntries, AddressBookEntry } from '../../types/addressBookTypes.js'
 import type { Website } from '../../types/websiteAccessTypes.js'
 import { resolveSignal, type SignalOrValue } from '../../utils/signals.js'
-import { sanitizeStoredWebsiteIcon } from '../../utils/websiteIcons.js'
+import { getEmbeddedInText, getWebsiteAddressText, getWebsiteIcon } from './embeddedWebsite.js'
 import { getAddressBookEntriesForChainIdMorePreciseFirst } from '../../utils/addressBook.js'
 import { Blockie } from './SVGBlockie.js'
 import { AddressBookEntryIcon } from './AddressBookEntryIcon.js'
@@ -172,16 +172,15 @@ export function WebsiteOriginText({ website, class: cssClass, style }: {
 }) {
 	const currentWebsite = resolveSignal(website)
 	if (currentWebsite === undefined) return <></>
-	const icon = sanitizeStoredWebsiteIcon(currentWebsite.icon)
-	const { websiteOrigin, title } = currentWebsite
+	const icon = getWebsiteIcon(currentWebsite)
 	return <div class = { `website-origin-text${ cssClass === undefined ? '' : ` ${ cssClass }` }` } style = { style }>
 		<span class = 'website-origin-text-icon'>
 			{ icon === undefined ? <></> : <img src = { icon } width = '24' height = '24' style = 'width: 24px; height: 24px;' /> }
 		</span>
 
 		<div class = 'media-content website-origin-text-body'>
-			<p class = 'title is-5 is-spaced address-text website-origin-text-origin'>{ websiteOrigin }</p>
-			<p class = 'subtitle is-7 website-origin-text-title'> { title } </p>
+			<p class = 'title is-5 is-spaced address-text website-origin-text-origin'>{ getWebsiteAddressText(currentWebsite) }</p>
+			<p class = 'subtitle is-7 website-origin-text-title'> { getEmbeddedInText(currentWebsite) ?? currentWebsite.title } </p>
 		</div>
 	</div>
 }

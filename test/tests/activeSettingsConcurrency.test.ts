@@ -471,10 +471,11 @@ describe('active settings concurrency', () => {
 
 	test('a slow icon refresh does not block the next address change or leave stale toolbar state', async () => {
 		installLegacyBackgroundBrowserMock()
-		const { changeActiveAddressAndChain, requireSettingsWithReadableNetwork, updateUserAddressBookEntries, updateWebsiteAccess, websiteSocketToString, getTabState } = await loadModules()
+		const { changeActiveAddressAndChain, requireSettingsWithReadableNetwork, updateUserAddressBookEntries, updateWebsiteAccess, websiteSocketToString, getTabState, updateTabState } = await loadModules()
 		await updateUserAddressBookEntries(() => [firstAddress, { ...secondAddress, askForAddressAccess: true }])
 		const websiteOrigin = 'example.test'
 		await updateWebsiteAccess(() => [{ website: { websiteOrigin }, access: true }])
+		await updateTabState(1, previous => ({ ...previous, website: { websiteOrigin, icon: undefined, title: undefined } }))
 		const secondAccountPublished = createDeferredSignal()
 		const { port } = createPort(1, (message) => {
 			if (message.method === 'accountsChanged' && Array.isArray(message.result) && message.result.length === 0) secondAccountPublished.resolve()
@@ -579,9 +580,10 @@ describe('active settings concurrency', () => {
 
 	test.each(['direct', 'selection'])('completes access UI after a persisted %s transition throws', async (entryPoint) => {
 		installLegacyBackgroundBrowserMock()
-		const { activateAddressSelection, changeActiveAddressAndChain, requireSettingsWithReadableNetwork, getTabState, updateUserAddressBookEntries, websiteSocketToString, getPendingAccessRequests, resolveInterceptorAccess } = await loadModules()
+		const { activateAddressSelection, changeActiveAddressAndChain, requireSettingsWithReadableNetwork, getTabState, updateTabState, updateUserAddressBookEntries, websiteSocketToString, getPendingAccessRequests, resolveInterceptorAccess } = await loadModules()
 		const selectedAddress = { ...secondAddress, askForAddressAccess: true }
 		await updateUserAddressBookEntries(() => [selectedAddress])
+		await updateTabState(1, previous => ({ ...previous, website: { websiteOrigin: 'example.test', icon: undefined, title: undefined } }))
 		const socket = { tabId: 1, connectionName: 0n }
 		const { port } = createPort(1)
 		const connections: WebsiteTabConnections = new Map([[1, { connections: {

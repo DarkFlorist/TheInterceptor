@@ -163,6 +163,18 @@ export const checkAndPrintRuntimeLastError = () => {
 	if (error !== null && error !== undefined && error.message !== undefined) console.error(error)
 }
 
+// Undefined means the text is not a URL. `URL.canParse` would be simpler, but Firefox only has it from version 115 and the extension supports older ones.
+export function parseUrl(text: string | undefined) {
+	if (text === undefined) return undefined
+	try {
+		return new URL(text)
+	} catch (error: unknown) {
+		// `new URL` reports unparseable input with a TypeError; anything else is unexpected and propagates.
+		if (error instanceof TypeError) return undefined
+		throw error
+	}
+}
+
 export const getHostWithPort = (urlString: string): string => {
 	const url = new URL(urlString)
 	return url.port ? `${ url.hostname }:${ url.port }` : url.hostname
