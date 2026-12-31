@@ -95,6 +95,7 @@ export async function ethAccountsReply(simulationServicesOwner: SimulationServic
 					signerStateOwnerGeneration: signerStateToken.ownerGeneration,
 					signerProviderGeneration: signerStateToken.signerProviderGeneration,
 					error: signerAccountError,
+					...signerAccountsReply.requestAccounts ? {} : { accountPromptUnanswered: true },
 				},
 			})
 			await sendPopupMessageToOpenWindows({ method: 'popup_accounts_update' })
@@ -143,6 +144,7 @@ export async function ethAccountsReply(simulationServicesOwner: SimulationServic
 				socket: signerStateToken.socket,
 				signerStateOwnerGeneration: signerStateToken.ownerGeneration,
 				signerProviderGeneration: signerStateToken.signerProviderGeneration,
+				...signerAccountsReply.requestAccounts || signerAccounts.length > 0 ? {} : { accountPromptUnanswered: true },
 			},
 		})
 		notifyWebsiteLifecycle(websiteTabConnections.lifecycle?.signerAccountsChanged, signerStateToken.socket)

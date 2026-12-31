@@ -1,6 +1,6 @@
 import * as assert from 'node:assert'
 import { describe, test } from 'bun:test'
-import { confirmedSignerOwnership, createEthereumWithGetBlockCounter, createPort, createRestoringBrowserMockInstaller, loadModules, noopPublishRpcConnectionStatus } from './backgroundEthAccountsTestHarness.js'
+import { confirmedSignerOwnership, createEthereumWithGetBlockCounter, createPort, createRestoringBrowserMockInstaller, loadModules, noopPublishRpcConnectionStatus, waitForInternalWindowMessageDelivery, waitForPortMessageCount } from './backgroundEthAccountsTestHarness.js'
 
 const installBackgroundBrowserMockForTest = createRestoringBrowserMockInstaller()
 
@@ -424,5 +424,128 @@ describe('background eth_requestAccounts address consent', () => {
 		const access = (await requireSettingsWithReadableNetwork()).websiteAccess.find((entry) => entry.website.websiteOrigin === websiteOrigin)
 		assert.equal(access?.access, true)
 		assert.deepEqual(access?.addressAccess, [{ address: account, access: true }])
+	})
+})
+
+describe('background eth_requestAccounts while the signer handshake reads accounts', () => {
+	const account = 0x5757575757575757575757575757575757575757n
+	const accountString = '0x5757575757575757575757575757575757575757'
+	const emptyPassiveReply = { type: 'success', accounts: [], requestAccounts: false }
+
+	// Reproduces a page load on a site-approved website: the handshake asks for the already shared accounts, the page asks to connect, and passiveReply answers the handshake while the wallet's connection prompt is still open.
+	async function openWalletPromptDuringHandshake(passiveReply: Record<string, unknown>) {
+		installBackgroundBrowserMockForTest()
+		const modules = await loadModules()
+		const { handleInterceptedRequest, websiteSocketToString, changeSimulationMode, setUseSignersAddressAsActiveAddress, updateWebsiteAccess } = modules
+		const websiteOrigin = 'https://example.test'
+		const website = { websiteOrigin, icon: undefined, title: undefined }
+		await changeSimulationMode({ simulationMode: false, activeSimulationAddress: undefined, activeSigningAddress: undefined })
+		await setUseSignersAddressAsActiveAddress(false)
+		await updateWebsiteAccess(() => [{ website, access: true, addressAccess: undefined }])
+
+		const socket = { tabId: 1, connectionName: 0n }
+		const { port, messages } = createPort(socket.tabId, undefined, 0)
+		const websiteTabConnections = new Map([[socket.tabId, { ...confirmedSignerOwnership(socket), connections: {
+			[websiteSocketToString(socket)]: { port, socket, websiteOrigin, approved: false, wantsToConnect: true },
+		} }]])
+		const { simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
+		const sendSignerMessage = async (requestId: number, method: string, params: readonly unknown[]) => await handleInterceptedRequest(port, websiteOrigin, website, simulationServicesOwner, socket, {
+			interceptorRequest: true,
+			interceptorInternalRequest: true,
+			usingInterceptorWithoutSigner: false,
+			uniqueRequestIdentifier: { requestId, requestSocket: socket },
+			method,
+			params,
+		}, websiteTabConnections, noopPublishRpcConnectionStatus)
+		const replyWithSignerAccounts = async (requestId: number, reply: Record<string, unknown>) => {
+			await sendSignerMessage(requestId, 'eth_accounts_reply', [{ signerProviderGeneration: 1, ...reply }])
+			await waitForInternalWindowMessageDelivery()
+		}
+
+		await sendSignerMessage(200, 'connected_to_signer', [true, 'MetaMask', 1])
+		assert.equal(messages.filter((message) => message.method === 'request_signer_to_eth_accounts').length, 1)
+		const requestSettled = handleInterceptedRequest(port, websiteOrigin, website, simulationServicesOwner, socket, {
+			interceptorRequest: true,
+			usingInterceptorWithoutSigner: false,
+			uniqueRequestIdentifier: { requestId: 10, requestSocket: socket },
+			method: 'eth_requestAccounts',
+		}, websiteTabConnections, noopPublishRpcConnectionStatus)
+		await waitForPortMessageCount(messages, 'request_signer_to_eth_requestAccounts', 1)
+		await replyWithSignerAccounts(201, passiveReply)
+
+		return {
+			...modules,
+			replyWithSignerAccounts,
+			requestSettled,
+			readPageReplies: () => messages.filter((message) => message.requestId === 10 && message.type === 'result' && message.method !== 'accountsChanged').map(({ method, result, error }) => ({ method, result, errorCode: error?.code })),
+			readAccountsChangedCount: () => messages.filter((message) => message.method === 'accountsChanged').length,
+			answerAccessDialog: async (userReply: 'Approved' | 'Rejected') => {
+				const pendingRequest = (await modules.getPendingAccessRequests())[0]
+				if (pendingRequest === undefined) throw new Error('Missing address access request')
+				assert.equal(pendingRequest.requestAccessToAddress?.address, account)
+				await modules.resolveInterceptorAccess(simulationServicesOwner, websiteTabConnections, {
+					userReply,
+					requestAccessToAddress: account,
+					originalRequestAccessToAddress: account,
+					accessRequestId: pendingRequest.accessRequestId,
+				}, noopPublishRpcConnectionStatus)
+			},
+		}
+	}
+
+	test.each([
+		{ name: 'an empty account list', passiveReply: emptyPassiveReply },
+		{ name: 'an error', passiveReply: { type: 'error', requestAccounts: false, error: { code: -32603, message: 'Passive account read failed' } } },
+	])('resolves the first request after both approvals when the handshake reads $name', async ({ passiveReply }) => {
+		const flow = await openWalletPromptDuringHandshake(passiveReply)
+		assert.deepEqual(flow.readPageReplies(), [])
+		assert.equal((await flow.getPendingAccessRequests()).length, 0)
+
+		await flow.replyWithSignerAccounts(202, { type: 'success', accounts: [accountString], requestAccounts: true })
+		await flow.requestSettled
+		assert.deepEqual(flow.readPageReplies(), [])
+		assert.equal(flow.readAccountsChangedCount(), 0)
+
+		await flow.answerAccessDialog('Approved')
+		assert.deepEqual(flow.readPageReplies(), [{ method: 'eth_accounts', result: [accountString], errorCode: undefined }])
+	})
+
+	test('rejects the request without an access dialog when the user rejects the wallet prompt', async () => {
+		const flow = await openWalletPromptDuringHandshake(emptyPassiveReply)
+		await flow.replyWithSignerAccounts(202, { type: 'error', requestAccounts: true, error: { code: 4001, message: 'User rejected the request.' } })
+		await flow.requestSettled
+
+		assert.deepEqual(flow.readPageReplies(), [{ method: 'eth_requestAccounts', result: undefined, errorCode: 4001 }])
+		assert.equal(flow.readAccountsChangedCount(), 0)
+		assert.equal((await flow.getPendingAccessRequests()).length, 0)
+		assert.equal((await flow.requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, undefined)
+	})
+
+	test('refuses the request when the wallet answers its prompt without accounts', async () => {
+		const flow = await openWalletPromptDuringHandshake(emptyPassiveReply)
+		await flow.replyWithSignerAccounts(202, { type: 'success', accounts: [], requestAccounts: true })
+		await flow.requestSettled
+
+		assert.deepEqual(flow.readPageReplies(), [{ method: 'eth_requestAccounts', result: undefined, errorCode: 4100 }])
+		assert.equal((await flow.getPendingAccessRequests()).length, 0)
+	})
+
+	test('refuses the request when the user approves the wallet prompt but rejects the access dialog', async () => {
+		const flow = await openWalletPromptDuringHandshake(emptyPassiveReply)
+		await flow.replyWithSignerAccounts(202, { type: 'success', accounts: [accountString], requestAccounts: true })
+		await flow.requestSettled
+		await flow.answerAccessDialog('Rejected')
+
+		assert.deepEqual(flow.readPageReplies(), [{ method: 'eth_requestAccounts', result: undefined, errorCode: 4100 }])
+		assert.equal(flow.readAccountsChangedCount(), 0)
+		assert.deepEqual((await flow.requireSettingsWithReadableNetwork()).websiteAccess[0]?.addressAccess, [{ address: account, access: false }])
+	})
+
+	test('keeps using accounts the wallet already shares when they arrive before the prompt is answered', async () => {
+		const flow = await openWalletPromptDuringHandshake({ type: 'success', accounts: [accountString], requestAccounts: false })
+		await flow.requestSettled
+		assert.deepEqual(flow.readPageReplies(), [])
+		await flow.answerAccessDialog('Approved')
+		assert.deepEqual(flow.readPageReplies(), [{ method: 'eth_accounts', result: [accountString], errorCode: undefined }])
 	})
 })
