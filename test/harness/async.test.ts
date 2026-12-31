@@ -78,8 +78,13 @@ describe('waitForValue', () => {
 
 	test('times out at the deadline instead of reading a value that appears after it', async () => {
 		const start = performance.now()
-		// The value only appears once the 20 ms deadline has passed and the polling interval is much longer, so a read made after the deadline would return it.
-		const readValueAppearingAfterDeadline = () => performance.now() - start >= 20 ? 'too late' : undefined
+		// The polling interval is much longer than the 20 ms deadline, so a read made after the deadline would return the value. The 20 ms are counted from the first read, which happens after the deadline is set, so the value never appears before it.
+		let firstRead: number | undefined
+		const readValueAppearingAfterDeadline = () => {
+			const now = performance.now()
+			firstRead ??= now
+			return now - firstRead > 20 ? 'too late' : undefined
+		}
 		await assert.rejects(waitForValue(readValueAppearingAfterDeadline, { timeoutMs: 20, intervalMs: 1000, description: 'a late value' }), /^Error: Timed out after 20 ms waiting for a late value$/)
 		assert.ok(performance.now() - start < 1000, 'the wait ended at its deadline instead of after a whole polling interval')
 	})
