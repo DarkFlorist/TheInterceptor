@@ -225,6 +225,8 @@ async function requestSignerAccountsFromSigner(
 		const listener = createInternalMessageListener( (message: WindowMessage) => {
 			if (message.method !== 'window_signer_accounts_changed') return
 			if (websiteSocketToString(message.data.socket) !== websiteSocketToString(signerStateToken.socket)) return
+			// The signer handshake and wallet events read accounts outside this serialized request. Their empty or failed reply must not end the wait while the user is still deciding in the wallet.
+			if (requestAccounts && message.data.accountPromptUnanswered === true) return
 			const currentSignerStateToken = getConfirmedSignerStateToken(websiteTabConnections, socket.tabId)
 			const messageMatchesCurrentSignerState = currentSignerStateToken !== undefined
 				&& currentSignerStateToken.port === signerStateToken.port
