@@ -1,5 +1,5 @@
 import { assertNever } from '../utils/typescript.js'
-import type { Website, WebsiteAccess, WebsiteAccessArray, WebsiteAddressAccess } from '../types/websiteAccessTypes.js'
+import type { StoredWebsite, WebsiteAccess, WebsiteAccessArray, WebsiteAddressAccess } from '../types/websiteAccessTypes.js'
 
 // Pure website-access field semantics shared by authority reconciliation and transactional rollback. Storage orchestration does not decide which fields grant access. Equality, and for transaction-rolled-back types also rollback, for every field of a stored type; the mapped types make a field added to that type without a rule here a compile error.
 type FieldEquality<T> = { readonly [Key in keyof T]-?: { readonly isSame: (first: T[Key], second: T[Key]) => boolean } }
@@ -45,7 +45,7 @@ const websiteRules = {
 	websiteOrigin: { isSame: Object.is, rollback: (_previous, _updated, current) => current },
 	title: revertUnlessOverwritten<string>(Object.is),
 	icon: revertUnlessOverwritten<string>(Object.is),
-} satisfies FieldRules<Website>
+} satisfies FieldRules<StoredWebsite>
 
 type WebsiteAccessRules = { readonly [Key in keyof WebsiteAccess]-?: FieldRules<WebsiteAccess>[Key] & { readonly affectsApproval: boolean } }
 const websiteAccessRules = {

@@ -7,7 +7,7 @@ import { AsyncActionButton } from '../subcomponents/AsyncAction.js'
 import { tryFocusingTabOrWindow } from '../ui-utils.js'
 import type { PendingChainChangeConfirmationPromise } from '../../types/user-interface-types.js'
 import { noReplyExpectingBrowserRuntimeOnMessageListener } from '../../utils/browser.js'
-import { sanitizeStoredWebsiteIcon } from '../../utils/websiteIcons.js'
+import { EmbeddedWebsiteNotice, getWebsiteAddressText, getWebsiteIcon } from '../subcomponents/embeddedWebsite.js'
 import { createAsyncActionRunner, useAsyncState } from '../../utils/preact-utilities.js'
 
 export function getChangeChainActionState(params: { hasSupportedRpc: boolean, simulationMode: boolean }) {
@@ -72,7 +72,7 @@ export function ChangeChain() {
 	})
 	const rejectPending = rejectChainChangeState.value.state === 'pending'
 	const approvePending = approveChainChangeState.value.state === 'pending'
-	const websiteIcon = sanitizeStoredWebsiteIcon(chainChangeData.value.website.icon)
+	const websiteIcon = getWebsiteIcon(chainChangeData.value.website)
 	return (
 		<main>
 			<div class = 'block' style = 'margin-bottom: 0px; margin: 10px'>
@@ -103,10 +103,11 @@ export function ChangeChain() {
 					<div class = 'media-content' style = 'padding-bottom: 10px'>
 						<div class = 'content'>
 							<p class = 'title' style = 'white-space: normal; text-align: center; padding: 10px;'>
-								<b>	{ chainChangeData.value.website.websiteOrigin } </b>
+								<b>	{ getWebsiteAddressText(chainChangeData.value.website) } </b>
 								would like to switch to
 								<b> { chainChangeData.value.rpcNetwork.name } </b>
 							</p>
+							<EmbeddedWebsiteNotice website = { chainChangeData.value.website }/>
 							{ actionState.errorText === undefined ? <></> : <ErrorComponent text = { actionState.errorText }/> }
 						</div>
 					</div>

@@ -1,6 +1,7 @@
 import type { InterceptorAccessListParams } from '../../types/user-interface-types.js'
 import { useSignal, useSignalEffect } from '@preact/signals'
 import { SmallAddress } from '../subcomponents/address.js'
+import { getWebsiteAddressText } from '../subcomponents/embeddedWebsite.js'
 import { CopyToClipboard } from '../subcomponents/CopyToClipboard.js'
 import { addressString, checksummedAddress } from '../../utils/bigint.js'
 import { sendPopupMessageToBackgroundPage } from '../../background/backgroundUtils.js'
@@ -232,7 +233,7 @@ export function InterceptorAccessList(param: InterceptorAccessListParams) {
 					: <></> }
 					{ editableAccessList.value === undefined ? <></> : editableAccessList.value.map((access, accessListIndex) => (
 						<li key = { access.websiteAccess.website.websiteOrigin }>
-							{ access.removed ? <p style = 'color: var(--danger-color)' > { `Forgot ${ access.websiteAccess.website.websiteOrigin }. `}</p> :
+							{ access.removed ? <p style = 'color: var(--danger-color)' > { `Forgot ${ getWebsiteAddressText(access.websiteAccess.website) }. `}</p> :
 								<div class = 'card'>
 									<div class = 'card-header'>
 										<div class = 'card-header-icon unset-cursor' >
@@ -246,7 +247,7 @@ export function InterceptorAccessList(param: InterceptorAccessListParams) {
 												copyMessage = 'Website address copied!'
 											>
 												<p class = 'paragraph noselect nopointer' style = 'text-overflow: ellipsis; overflow: hidden; white-space: nowrap; display: block; width: 13em'>
-													{ access.websiteAccess.website.websiteOrigin }
+													{ getWebsiteAddressText(access.websiteAccess.website) }
 												</p>
 											</CopyToClipboard>
 										</div>

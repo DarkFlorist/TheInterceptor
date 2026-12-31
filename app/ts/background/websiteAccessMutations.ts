@@ -1,4 +1,4 @@
-import type { Website, WebsiteAccess, WebsiteAccessArray } from '../types/websiteAccessTypes.js'
+import { toStoredWebsite, type Website, type WebsiteAccess, type WebsiteAccessArray } from '../types/websiteAccessTypes.js'
 import type { EthereumAddress } from '../types/wire-types.js'
 import { replaceElementInReadonlyArray } from '../utils/typed-arrays.js'
 import { modifyObject } from '../utils/typescript.js'
@@ -9,7 +9,7 @@ export type WebsiteAccessMutation = (previousWebsiteAccess: WebsiteAccessArray) 
 export const withInterceptorDisabledForWebsite = (website: Website, interceptorDisabled: boolean): WebsiteAccessMutation => (previousWebsiteAccess) => {
 	const index = previousWebsiteAccess.findIndex((entry) => entry.website.websiteOrigin === website.websiteOrigin)
 	const previousAccess = index !== -1 ? previousWebsiteAccess[index] : undefined
-	if (previousAccess === undefined) return [...previousWebsiteAccess, { website, addressAccess: [], interceptorDisabled }]
+	if (previousAccess === undefined) return [...previousWebsiteAccess, { website: toStoredWebsite(website), addressAccess: [], interceptorDisabled }]
 	return replaceElementInReadonlyArray(previousWebsiteAccess, index, { ...previousAccess, interceptorDisabled })
 }
 

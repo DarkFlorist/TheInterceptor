@@ -140,7 +140,6 @@ export async function registerWebsiteConnectionAndProvisionallyClaimSignerState(
 ) {
 	return await runSignerStateOperation(websiteTabConnections, socket.tabId, async () => {
 		let tabConnection = websiteTabConnections.get(socket.tabId)
-		const createdTabConnection = tabConnection === undefined
 		if (tabConnection === undefined) {
 			tabConnection = { connections: {} }
 			websiteTabConnections.set(socket.tabId, tabConnection)
@@ -152,7 +151,7 @@ export async function registerWebsiteConnectionAndProvisionallyClaimSignerState(
 			settleSignerRequestsForReplacedState(previousSignerStateToken)
 			await updateTabState(socket.tabId, clearSignerDerivedTabState)
 		}
-		return { createdTabConnection, provisionallyClaimedSignerState: isTopFrame }
+		return { provisionallyClaimedSignerState: isTopFrame }
 	})
 }
 

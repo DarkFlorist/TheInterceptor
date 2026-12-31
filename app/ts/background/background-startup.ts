@@ -15,11 +15,13 @@ import { resumeAddressBookPublication } from './addressBookChangePublication.js'
 import { initializeWatchAssetWindowListeners, recoverWatchAssetQueue } from './windows/watchAsset.js'
 import { buildCurrentSimulationInput, getUpdatedSimulationState } from './simulationUpdating.js'
 import { popupMessageHandler } from './popupMessageRouting.js'
-import { retrieveWebsiteDetails, updateExtensionBadge, updateExtensionIcon } from './iconHandler.js'
+import { getFrameIdentityUrl, getRequestingWebsite } from './requestingWebsite.js'
+import { recordConnectedFrameAddress, recordConnectedFrameDetails, recordLoadedTabWebsite } from './tabWebsite.js'
+import { updateExtensionBadge, updateExtensionIcon } from './iconHandler.js'
 import { getRpcConnectionStatus, setRpcConnectionStatus } from './connectionStatusStorage.js'
-import { removeTabState, updateTabState } from './tabStorage.js'
+import { removeTabState } from './tabStorage.js'
 import { getPrimaryRpcForChain } from './rpcListStorage.js'
-import type { TabConnection, TabState, WebsiteTabConnections } from '../types/user-interface-types.js'
+import type { TabConnection, WebsiteTabConnections } from '../types/user-interface-types.js'
 import type { EthereumBlockHeader } from '../types/wire-types.js'
 import type { EthereumClientService } from '../simulation/services/EthereumClientService.js'
 import type { RpcRequestLifecycleCallbacks, SlowRpcRequest } from '../simulation/services/EthereumJSONRpcRequestHandler.js'
@@ -28,13 +30,12 @@ import { getSocketFromPort, isTopFramePort, sendPopupMessageToOpenWindows, websi
 import { createSubscriptionReconnectGrace, sendSubscriptionMessagesForNewBlock } from '../simulation/services/EthereumSubscriptionService.js'
 import { Semaphore } from '../utils/semaphore.js'
 import { RawInterceptedRequest, checkAndThrowRuntimeLastError, getFrameOrigins, getHostWithPort, isMissingBrowserTargetError, silenceChromeUnCaughtPromise } from '../utils/requests.js'
-import { DEFAULT_TAB_CONNECTION, ICON_NOT_ACTIVE, METAMASK_ERROR_FAILED_TO_PARSE_REQUEST } from '../utils/constants.js'
+import { METAMASK_ERROR_FAILED_TO_PARSE_REQUEST } from '../utils/constants.js'
 import { reportUnexpectedError, isExpectedInfrastructureError } from '../utils/errors.js'
 import { printError, reportLocalRecoveryBestEffort } from '../utils/errorReports.js'
 import { refreshContentScriptInjectionStrategy } from './contentScriptInjectionStrategy.js'
 import { checkIfInterceptorShouldSleep } from './sleeping.js'
 import { onCloseWindowOrTab, resolvePendingRequestsForMissingConfirmationWindows } from './windows/confirmTransaction.js'
-import { modifyObject } from '../utils/typescript.js'
 import { updateDeclarativeNetRequestBlocks } from './requestBlocking.js'
 import { updatePopupVisualisationIfNeeded } from './popupVisualisationUpdater.js'
 import { POPUP_PERFORMANCE_MARKS, markPerformance } from '../utils/popupPerformance.js'
@@ -152,11 +153,11 @@ async function onContentScriptConnected(waitForStartup: () => Promise<{ simulati
 		printError(`Could not connect to a port: ${ port.name}`)
 		return
 	}
-	const frameOrigins = getFrameOrigins(port.sender.url)
+	const frameOrigins = getFrameOrigins(getFrameIdentityUrl({ ...port.sender, url: port.sender.url }))
 	const { websiteOrigin } = frameOrigins
 	const identifier = websiteSocketToString(socket)
 	const websitePromise = (async () => {
-		const website = { websiteOrigin, ...await retrieveWebsiteDetails(socket.tabId, websiteOrigin) }
+		const website = await getRequestingWebsite(port, socket.tabId, websiteOrigin)
 		await updateKnownWebsiteMetadata(website)
 		return website
 	})()
@@ -230,14 +231,9 @@ async function onContentScriptConnected(waitForStartup: () => Promise<{ simulati
 
 	connectionInitializationPromise = initializeContentScriptConnectionAfterBackgroundStartup(waitForStartup, async () => {
 		const registration = await registerWebsiteConnectionAndProvisionallyClaimSignerState(websiteTabConnections, socket, newConnection, isTopFrame)
-		if (registration.createdTabConnection) {
-			await updateTabState(socket.tabId, (previousState: TabState) => {
-				return modifyObject(previousState, {
-					website: { websiteOrigin, icon: undefined, title: undefined },
-					tabIconDetails: { icon: ICON_NOT_ACTIVE, iconReason: 'No active address selected.' },
-				})
-			})
-			void catchAllErrorsAndCall(async () => updateExtensionIcon(socket.tabId, websiteOrigin, bumpPopupRefreshGeneration()))
+		await recordConnectedFrameAddress(socket.tabId, websiteOrigin, isTopFrame)
+		if (isTopFrame) {
+			void catchAllErrorsAndCall(async () => updateExtensionIcon(socket.tabId, bumpPopupRefreshGeneration()))
 		}
 		if (registration.provisionallyClaimedSignerState) {
 			sendSubscriptionReplyOrCallBackToPort(port, { type: 'result', method: 'request_signer_connection_status', result: [] })
@@ -247,7 +243,7 @@ async function onContentScriptConnected(waitForStartup: () => Promise<{ simulati
 	await flushPendingTerminalRepliesForConnectedPortWithRetry(websiteTabConnections, socket, port)
 	try {
 		const website = await websitePromise
-		await updateTabState(socket.tabId, (previousState: TabState) => modifyObject(previousState, { website }))
+		await recordConnectedFrameDetails(socket.tabId, website, isTopFrame)
 		checkAndThrowRuntimeLastError()
 	} catch(error: unknown) {
 		if (isMissingBrowserTargetError(error)) return
@@ -372,12 +368,9 @@ const onTabUpdated = async (tabId: number, changeInfo: browser.tabs._OnUpdatedCh
 	await waitForBackgroundStartup()
 	if (changeInfo.status !== 'complete') return
 	if (tab.url === undefined) return
-	const websiteOrigin = getHostWithPort(tab.url)
-	const website = { websiteOrigin, ...await retrieveWebsiteDetails(tabId, websiteOrigin) }
-	await updateKnownWebsiteMetadata(website)
-	await updateTabState(tabId, (previousState: TabState) => modifyObject(previousState, { website, tabIconDetails: DEFAULT_TAB_CONNECTION }))
+	await recordLoadedTabWebsite(tabId, getHostWithPort(tab.url))
 	await updateDeclarativeNetRequestBlocks(websiteTabConnections)
-	await updateExtensionIcon(tabId, websiteOrigin, bumpPopupRefreshGeneration())
+	await updateExtensionIcon(tabId, bumpPopupRefreshGeneration())
 })
 
 const onCloseWindow = async (id: number) => await catchAllErrorsAndCall(async () => {
