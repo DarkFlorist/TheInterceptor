@@ -142,3 +142,9 @@ describe('website access of an embedded site', () => {
 		}
 	})
 })
+
+test('frames in Firefox versions that do not tell the origin are named by their URL as far as it goes', async () => {
+	assert.deepEqual(await describeFrame({ url: 'blob:https://embedded.test:8443/id', frameId: 4 }), embedded('embedded.test:8443', 'trusted.test'))
+	assert.equal((await describeFrame({ url: 'blob:https://trusted.test/id', frameId: 4 })).embeddedIn, undefined)
+	assert.deepEqual(await describeFrame({ url: 'about:blank', frameId: 4 }), embedded('', 'trusted.test'))
+})

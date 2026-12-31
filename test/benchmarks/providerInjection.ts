@@ -1,12 +1,13 @@
 import { canPageOutrunProvider, getProviderInjectionFailure, type ProviderInjectionResult } from './providerInjectionAssertions.js'
+import { countProviders, recordFirstPageScript, requestChainId } from './providerObservations.js'
+import { setInterceptorDisabled } from './siteSetting.js'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { launchBrowserSession, selectedBrowser, waitForBrowserCondition, type BrowserSession } from './browserHarness.js'
 
 // Checks in either browser that the provider exists before a page's own scripts run, and that disabling the Interceptor for a site leaves out exactly that host and port.
-const firstPageScript = 'window.injectionObservations = { providerAtFirstPageScript: window.ethereum?.isInterceptor === true }'
-const firstPageScriptHash = createHash('sha256').update(firstPageScript).digest('base64')
-const pageHtml = `<!doctype html><html><head><script>${ firstPageScript }</script></head><body>Interceptor provider injection check</body></html>`
+const firstPageScriptHash = createHash('sha256').update(recordFirstPageScript).digest('base64')
+const pageHtml = `<!doctype html><html><head><script>${ recordFirstPageScript }</script></head><body>Interceptor provider injection check</body></html>`
 // The strict policy allows only the page's own first script, so the provider cannot rely on inline scripts.
 const strictCspPath = '/strict-csp'
 const pagePaths = ['/no-csp', strictCspPath]
@@ -15,11 +16,6 @@ const pageLoadsPerPath = 5
 
 // Polls for the provider so a page where it arrives late, or never, is told apart from one where it arrived in time.
 const waitForInterceptorProvider = 'new Promise((resolve) => { const startedAt = Date.now(); const poll = () => { if (window.ethereum?.isInterceptor === true) resolve(true); else if (Date.now() - startedAt > 10000) resolve(false); else setTimeout(poll, 50) }; poll() })'
-
-// Every provider in the page answers an EIP-6963 request once, so the answers count the providers.
-const countProviders = `(() => { let providerCount = 0; const count = (event) => { if (event.detail.provider.isInterceptor === true) providerCount += 1 }; window.addEventListener('eip6963:announceProvider', count); window.dispatchEvent(new Event('eip6963:requestProvider')); window.removeEventListener('eip6963:announceProvider', count); return providerCount })()`
-// The reply crosses the content script bridge, so it also shows that the page has a working bridge.
-const requestChainId = 'Promise.race([Promise.resolve(window.ethereum?.request({ method: \'eth_chainId\' })), new Promise((resolve) => setTimeout(() => resolve(\'no reply\'), 10000))])'
 
 type PageResult = ProviderInjectionResult & { readonly path: string, readonly load: number }
 
@@ -57,12 +53,11 @@ async function loadHasProvider(session: BrowserSession, url: string) {
 	} finally { await page.close() }
 }
 
-// Uses the popup's own message, so storage, script registration and exclusion all run as they do for a user.
 async function checkDisabledSite(session: BrowserSession, disabledBaseUrl: string, otherPortBaseUrl: string) {
 	const { host } = new URL(disabledBaseUrl)
 	const extensionPage = await session.openExtensionPage('html/settingsView.html')
 	const setDisabled = async (interceptorDisabled: boolean) => {
-		await extensionPage.evaluate(`(async () => { await browser.runtime.sendMessage(${ JSON.stringify({ method: 'popup_setDisableInterceptor', data: { website: { websiteOrigin: host }, interceptorDisabled } }) }) })()`)
+		await setInterceptorDisabled(extensionPage, host, interceptorDisabled)
 		// The scripts are replaced after the setting is stored, so load the page until it reflects the change.
 		await waitForBrowserCondition(async () => await loadHasProvider(session, `${ disabledBaseUrl }/no-csp`) === !interceptorDisabled, `the provider ${ interceptorDisabled ? 'missing from' : 'back on' } ${ host }`)
 	}

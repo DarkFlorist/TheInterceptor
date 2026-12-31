@@ -23,7 +23,7 @@ test('the provider sends its bridge port only once, however often the bridge ann
 		fakeWindow.postMessage(...message)
 	} }
 	await withFakeInpageWindow(countingWindow, 'bridge-announces-repeatedly', async () => {
-		countingWindow.dispatchEvent(new Event(INTERCEPTOR_BRIDGE_READY_EVENT))
+		countingWindow.dispatchEvent(new CustomEvent(INTERCEPTOR_BRIDGE_READY_EVENT, { detail: 'another announcement' }))
 		assert.equal(sentPorts, 1)
 	})
 })

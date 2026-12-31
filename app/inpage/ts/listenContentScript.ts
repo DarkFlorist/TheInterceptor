@@ -274,6 +274,8 @@ function listenContentScript(connectionName: string | undefined, diagnosticsSour
 		}
 	}
 
+	// A new iframe first shows about:blank. Firefox can deliver a message that page sent to itself to the page that replaces it, so the port must name the bridge it was sent to. Otherwise the bridge would take the port of a provider that is gone, and the current provider would never get an answer.
+	const bridgeId = generateId(40)
 	globalThis.addEventListener('message', (messageEvent: MessageEvent<unknown>) => {
 		if (
 			inpagePort !== undefined
@@ -281,6 +283,8 @@ function listenContentScript(connectionName: string | undefined, diagnosticsSour
 			|| messageEvent.data === null
 			|| !('type' in messageEvent.data)
 			|| messageEvent.data.type !== INTERCEPTOR_BRIDGE_PORT_MESSAGE
+			|| !('bridgeId' in messageEvent.data)
+			|| messageEvent.data.bridgeId !== bridgeId
 		) return
 		const port = messageEvent.ports[0]
 		if (port === undefined) {
@@ -290,7 +294,7 @@ function listenContentScript(connectionName: string | undefined, diagnosticsSour
 		inpagePort = port
 		inpagePort.onmessage = (portMessageEvent: MessageEvent<unknown>) => forwardInpageMessageToBackground(portMessageEvent.data)
 	})
-	const announceBridgeReady = () => { globalThis.dispatchEvent(new Event(INTERCEPTOR_BRIDGE_READY_EVENT)) }
+	const announceBridgeReady = () => { globalThis.dispatchEvent(new CustomEvent(INTERCEPTOR_BRIDGE_READY_EVENT, { detail: bridgeId })) }
 	globalThis.addEventListener(INTERCEPTOR_BRIDGE_QUERY_EVENT, announceBridgeReady)
 	announceBridgeReady()
 

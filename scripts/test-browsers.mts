@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url'
 export const sharedBrowserScenarios = [
 	{ id: 'browser-harness-contract', script: 'test:browser:harness-contract', args: [] },
 	{ id: 'provider-injection', script: 'test:browser:provider-injection', args: [] },
+	{ id: 'iframe-injection', script: 'test:browser:iframe-injection', args: [] },
+	{ id: 'iframe-identity', script: 'test:browser:iframe-identity', args: [] },
 	{ id: 'wallet-signing', script: 'test:browser:wallet-signing', args: [] },
 	{ id: 'rpc-communication', script: 'test:browser:rpc-communication', args: [] },
 ] as const
@@ -12,7 +14,6 @@ export const sharedBrowserScenarios = [
 export const browserSpecificChecks = [
 	{ engine: 'chrome', script: 'test:chrome-gnosis-safe-cosigning-communication', reason: 'Exercises Chrome CDP clipboard grants, MV3 worker storage and signer-window handoff; the Firefox harness does not expose this CDP flow.' },
 	{ engine: 'chrome', script: 'test:chrome-communication', reason: 'Exercises MV3 native MAIN/ISOLATED script registration, IPv6 registration and service-worker startup; Firefox MV2 uses different APIs and a persistent background page.' },
-	{ engine: 'chrome', script: 'test:chrome-iframe-identity', reason: 'Exercises requests from iframes and prerendered pages; the Interceptor does not run in Firefox iframes yet (#1808).' },
 ] as const
 
 export const browserTestTargets = [

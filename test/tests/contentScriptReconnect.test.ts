@@ -23,6 +23,9 @@ type ContentScriptMockState = {
 
 type ContentScriptSource = 'manifest-v2-document-start' | 'standalone-listener'
 let contentScriptMockImportId = 0
+// The ID the bridge under test announced, which a provider sends back with its port.
+let announcedBridgeId: unknown
+const recordAnnouncedBridgeId = (event: Event) => { announcedBridgeId = 'detail' in event ? event.detail : undefined }
 // A stand-in provider with the compatibility-mode marker the build fills in, so tests can tell which mode's provider document-start inlined.
 const stubPageWorldProviderSource = 'const metamaskCompatibilityModeAtPageLoad = false // [[metamaskCompatibilityModeAtPageLoad]]'
 const contentScriptListenerGlobalKey = Symbol.for('TheInterceptor.listenContentScript')
@@ -70,6 +73,8 @@ async function withContentScriptMock(source: ContentScriptSource, run: (state: C
 	const addEventListener = (type: string, listener: EventListenerOrEventListenerObject) => {
 		eventListeners.set(type, [...eventListeners.get(type) ?? [], listener])
 	}
+	// The mock replaces only addEventListener, so this listener receives the events the bridge really dispatches.
+	globalThis.addEventListener(INTERCEPTOR_BRIDGE_READY_EVENT, recordAnnouncedBridgeId)
 	Object.defineProperty(globalThis, 'browser', { configurable: true, writable: true, value: browserMock })
 	Object.defineProperty(globalThis, 'addEventListener', { configurable: true, writable: true, value: addEventListener })
 	if (legacyListenerDescriptor !== undefined) Object.defineProperty(globalThis, 'listenContentScript', legacyListenerDescriptor)
@@ -116,6 +121,7 @@ async function withContentScriptMock(source: ContentScriptSource, run: (state: C
 		else Object.defineProperty(globalThis, 'browser', browserDescriptor)
 		if (addEventListenerDescriptor === undefined) Reflect.deleteProperty(globalThis, 'addEventListener')
 		else Object.defineProperty(globalThis, 'addEventListener', addEventListenerDescriptor)
+		globalThis.removeEventListener(INTERCEPTOR_BRIDGE_READY_EVENT, recordAnnouncedBridgeId)
 		if (documentDescriptor === undefined) Reflect.deleteProperty(globalThis, 'document')
 		else Object.defineProperty(globalThis, 'document', documentDescriptor)
 		if (interceptorInjectedDescriptor === undefined) Reflect.deleteProperty(globalThis, 'interceptorInjected')
@@ -132,6 +138,10 @@ function dispatchWindowMessage(eventListeners: Map<string, EventListenerOrEventL
 	}
 }
 
+function sendPortToBridge(eventListeners: Map<string, EventListenerOrEventListenerObject[]>, port: MessagePort, bridgeId = announcedBridgeId) {
+	dispatchWindowMessage(eventListeners, new MessageEvent('message', { data: { type: 'interceptor_bridge_port', bridgeId }, ports: [port] }))
+}
+
 function getPostedBridgeRequestId(value: unknown) {
 	if (typeof value !== 'object' || value === null || !('data' in value)) return undefined
 	const data = value.data
@@ -143,7 +153,7 @@ async function dispatchBridgeRequest(eventListeners: Map<string, EventListenerOr
 	const channel = new MessageChannel()
 	const receivedMessages: unknown[] = []
 	channel.port1.onmessage = (event: MessageEvent<unknown>) => receivedMessages.push(event.data)
-	dispatchWindowMessage(eventListeners, new MessageEvent('message', { data: { type: 'interceptor_bridge_port' }, ports: [channel.port2] }))
+	sendPortToBridge(eventListeners, channel.port2)
 	channel.port1.postMessage({
 		type: 'interceptor_bridge_request',
 		method,
@@ -321,7 +331,7 @@ async function verifyRpcMethodDoesNotImplicitlyEnableReplay(source: ContentScrip
 async function verifyRetainedRequestsReplayBeforeNewerPendingRequests(source: ContentScriptSource) {
 	await withContentScriptMock(source, async ({ backgroundMessageListeners, disconnectListeners, eventListeners, postedMessages }) => {
 		const channel = new MessageChannel()
-		dispatchWindowMessage(eventListeners, new MessageEvent('message', { data: { type: 'interceptor_bridge_port' }, ports: [channel.port2] }))
+		sendPortToBridge(eventListeners, channel.port2)
 		channel.port1.postMessage({
 			type: 'interceptor_bridge_request',
 			method: 'example_replayableMethod',
@@ -386,7 +396,7 @@ async function verifySettlementRemovesInFlightReplay(source: ContentScriptSource
 async function verifyAcknowledgementAdvancesQueuedRequests(source: ContentScriptSource) {
 	await withContentScriptMock(source, async ({ backgroundMessageListeners, disconnectListeners, eventListeners, postedMessages, getConnectionCount }) => {
 		const channel = new MessageChannel()
-		dispatchWindowMessage(eventListeners, new MessageEvent('message', { data: { type: 'interceptor_bridge_port' }, ports: [channel.port2] }))
+		sendPortToBridge(eventListeners, channel.port2)
 		for (const requestId of [1, 2]) {
 			channel.port1.postMessage({
 				type: 'interceptor_bridge_request',
@@ -533,6 +543,18 @@ if (process.env.INTERCEPTOR_CONTENT_SCRIPT_RECONNECT_TEST_CHILD === 'true') {
 
 	test('manifest v2 document-start ignores acknowledgements from a stale port without diagnostics', async () => {
 		await verifyStalePortAcknowledgementIsIgnored('manifest-v2-document-start')
+	})
+
+	test('the bridge ignores the port that a provider of the previous document sent to its own bridge', async () => {
+		await withContentScriptMock('standalone-listener', async ({ eventListeners, postedMessages }) => {
+			const previousDocument = new MessageChannel()
+			sendPortToBridge(eventListeners, previousDocument.port2, 'the bridge of the about:blank page')
+			previousDocument.port1.postMessage({ type: 'interceptor_bridge_request', method: 'connected_to_signer', usingInterceptorWithoutSigner: false, requestId: 1 })
+			await dispatchBridgeRequest(eventListeners, 'eth_chainId')
+			await waitFor(() => postedMessages.length > 0)
+			assert.ok(JSON.stringify(postedMessages[0]).includes('eth_chainId'))
+			previousDocument.port1.close()
+		})
 	})
 
 	test('the bridge announces itself when it starts and whenever a provider asks', async () => {

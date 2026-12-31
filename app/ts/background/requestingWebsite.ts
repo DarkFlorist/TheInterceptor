@@ -15,7 +15,8 @@ const isWebUrl = (url: URL) => url.protocol === 'http:' || url.protocol === 'htt
 // An `about:blank` or `about:srcdoc` iframe runs with the origin of the page that created it, so that origin is its address. Sandboxed frames without a web URL have the opaque origin 'null' and keep their own address-less URL.
 export function getFrameIdentityUrl(sender: MessageSender & { readonly url: string }) {
 	if (isTopFrameSender(sender) || isWebUrl(new URL(sender.url))) return sender.url
-	const origin = parseUrl(sender.origin)
+	// Firefox before 126 does not tell the origin. The URL of a blob: frame still contains it.
+	const origin = parseUrl(sender.origin ?? new URL(sender.url).origin)
 	return origin !== undefined && isWebUrl(origin) ? origin.href : sender.url
 }
 

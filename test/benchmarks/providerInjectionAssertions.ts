@@ -1,9 +1,14 @@
 export type InjectionObservations = { readonly providerAtFirstPageScript: boolean, readonly providerCount: number }
 export type ProviderInjectionResult = { readonly providerArrived: boolean | undefined, readonly observations: InjectionObservations | undefined, readonly chainId: string | undefined }
 
+const isFirefoxBefore128 = (browser: string, browserVersion: string) => browser === 'firefox' && Number.parseInt(browserVersion, 10) < 128
+
+// Firefox before 128 runs no extension's content scripts in sandboxed iframes and data: iframes, so no other wallet is there either.
+export const canInjectIntoSandboxedAndDataFrames = (browser: string, browserVersion: string) => !isFirefoxBefore128(browser, browserVersion)
+
 // Firefox before 128 cannot register the provider as a MAIN-world content script. On a page whose CSP blocks inline scripts it loads the provider from its extension URL, which the page can outrun.
 export function canPageOutrunProvider(browser: string, browserVersion: string, pageCspBlocksInlineScripts: boolean) {
-	return browser === 'firefox' && Number.parseInt(browserVersion, 10) < 128 && pageCspBlocksInlineScripts
+	return isFirefoxBefore128(browser, browserVersion) && pageCspBlocksInlineScripts
 }
 
 export function getProviderInjectionFailure({ providerArrived, observations, chainId }: ProviderInjectionResult, mayArriveAfterFirstPageScript: boolean) {

@@ -1,10 +1,10 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
-import { launchChromeBrowserSession } from './chromeHarness.js'
-import { approveBrowserRequest, waitForBrowserCondition, waitForExtensionPage, type BrowserPage } from './browserHarness.js'
+import { approveBrowserRequest, launchBrowserSession, selectedBrowser, waitForBrowserCondition, waitForExtensionPage, type BrowserPage } from './browserHarness.js'
+import { canInjectIntoSandboxedAndDataFrames } from './providerInjectionAssertions.js'
 import { createBrowserSimulationRpc } from '../fixtures/browserSimulationRpc.js'
 
-// Checks in Chrome that every request popup names the site that made the request, not the site around it. Set IFRAME_IDENTITY_SCREENSHOT_DIR to save a picture of each popup.
+// Checks in either browser that every request popup names the site that made the request, not the site around it. Set IFRAME_IDENTITY_SCREENSHOT_DIR to save a picture of each popup.
 const ACCOUNT = '0xd8da6bf26964af9d7eed9e03e53415d37aa96045'
 const APPROVE_ACCESS_SELECTOR = 'nav.popup-button-row button.is-primary:not(.is-danger)'
 const TRUSTED_TITLE = 'Trusted Portal'
@@ -62,13 +62,13 @@ const check = (condition: boolean, message: string) => { if (!condition) failure
 
 const server = startServer()
 try {
-	const session = await launchChromeBrowserSession()
+	const session = await launchBrowserSession(selectedBrowser())
 	try {
 		const siteUrl = (name: string, pathname: string) => `http://${ name }.localhost:${ server.port }${ pathname }`
 		const address = (name: string) => `${ name }.localhost:${ server.port }`
 		const settings = await session.openExtensionPage('html/settingsView.html')
 		await settings.evaluate(`(async () => { await browser.runtime.sendMessage({ method: 'popup_changeActiveRpc', data: ${ JSON.stringify({ name: 'Local RPC', chainId: '0x1', httpsRpc: `http://127.0.0.1:${ server.port }/rpc`, currencyName: 'Ether', currencyTicker: 'ETH', primary: true, minimized: true }) } }) })()`)
-		await session.setViewport(600, 800)
+		if (screenshotDirectory !== undefined) await session.setViewport(600, 800)
 
 		// The page forwards the request to its innermost iframe, or sends it itself when it has none.
 		const requestAndReadPopup = async (page: BrowserPage, popupName: string, name: string, request: { readonly method: string, readonly params?: readonly unknown[] }) => {
@@ -101,11 +101,13 @@ try {
 		await nested.popup.close()
 		await nestedPage.close()
 
-		const sandboxPage = await session.openPage(siteUrl('trusted', '/embeds-sandbox'))
-		const sandbox = await requestAndReadPopup(sandboxPage, 'interceptorAccess', 'access-sandbox', accountRequest)
-		checkEmbeddedPopup('sandboxed access', sandbox.text, 'A page without a web address')
-		await sandbox.popup.close()
-		await sandboxPage.close()
+		if (canInjectIntoSandboxedAndDataFrames(session.browser, session.browserVersion)) {
+			const sandboxPage = await session.openPage(siteUrl('trusted', '/embeds-sandbox'))
+			const sandbox = await requestAndReadPopup(sandboxPage, 'interceptorAccess', 'access-sandbox', accountRequest)
+			checkEmbeddedPopup('sandboxed access', sandbox.text, 'A page without a web address')
+			await sandbox.popup.close()
+			await sandboxPage.close()
+		}
 
 		const page = await session.openPage(siteUrl('trusted', '/embeds-dapp'))
 		const access = await requestAndReadPopup(page, 'interceptorAccess', 'access', accountRequest)
@@ -140,16 +142,19 @@ try {
 		const mainPage = await session.openPage(siteUrl('trusted', '/'))
 		await checkMainPage(mainPage, 'access-main-page')
 
-		// Chrome does not prerender in a tab with a debugger attached, so this tab is opened by a page and activates the prerendered page itself. The Interceptor learns from this event which page a tab shows.
-		await settings.evaluate('(() => { globalThis.loadedUrls = []; browser.tabs.onUpdated.addListener((_tabId, { status }, tab) => { if (status === "complete") globalThis.loadedUrls.push(tab.url) }) })()')
-		await mainPage.evaluate(`void open('/prerenders', '_blank', 'noopener')`)
-		// The page reports itself loaded only while it is prerendered, and is opened after that. Debugging it earlier would cancel the prerendering.
-		await waitForBrowserCondition(async () => await settings.evaluate<boolean>('globalThis.loadedUrls.some((url) => url.endsWith("/prerendered"))') === true, 'the prerendered page to be shown and reported as loaded in its tab')
-		const prerenderedPage = await waitForExtensionPage(session, '/prerendered')
-		check((await prerenderedPage.evaluate<number>(`performance.getEntriesByType('navigation')[0].activationStart`) ?? 0) > 0, 'the page was not prerendered')
-		await checkMainPage(prerenderedPage, 'access-prerendered-main-page')
+		// Firefox does not prerender pages.
+		if (session.browser === 'chrome') {
+			// Chrome does not prerender in a tab with a debugger attached, so this tab is opened by a page and activates the prerendered page itself. The Interceptor learns from this event which page a tab shows.
+			await settings.evaluate('(() => { globalThis.loadedUrls = []; browser.tabs.onUpdated.addListener((_tabId, { status }, tab) => { if (status === "complete") globalThis.loadedUrls.push(tab.url) }) })()')
+			await mainPage.evaluate(`void open('/prerenders', '_blank', 'noopener')`)
+			// The page reports itself loaded only while it is prerendered, and is opened after that. Debugging it earlier would cancel the prerendering.
+			await waitForBrowserCondition(async () => await settings.evaluate<boolean>('globalThis.loadedUrls.some((url) => url.endsWith("/prerendered"))') === true, 'the prerendered page to be shown and reported as loaded in its tab')
+			const prerenderedPage = await waitForExtensionPage(session, '/prerendered')
+			check((await prerenderedPage.evaluate<number>(`performance.getEntriesByType('navigation')[0].activationStart`) ?? 0) > 0, 'the page was not prerendered')
+			await checkMainPage(prerenderedPage, 'access-prerendered-main-page')
+		}
 	} finally { await session.close() }
 } finally { await server.stop(true) }
 console.warn(JSON.stringify({ ok: failures.length === 0, failures }, undefined, 2))
-if (failures.length > 0) throw new Error(`The Chrome iframe identity check found ${ failures.length } failures.`)
-console.warn('Chrome iframe identity check passed.')
+if (failures.length > 0) throw new Error(`The iframe identity check found ${ failures.length } failures.`)
+console.warn('Interceptor shared iframe identity check passed.')
