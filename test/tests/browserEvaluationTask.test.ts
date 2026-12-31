@@ -7,7 +7,7 @@ import { waitForBrowserCondition } from '../benchmarks/browserHarnessUtils.js'
 
 const page = { id: 'page', url: 'about:blank', evaluate: async () => undefined, navigate: async () => undefined, reload: async () => undefined, captureScreenshot: async () => '', close: async () => undefined }
 
-for (const message of ['Execution context was destroyed', 'Cannot find context with specified id', 'Cannot find default execution context', 'no such frame', 'Firefox BiDi script.evaluate: Browsing context has been discarded', 'Firefox BiDi script.evaluate: Evaluation was abandoned']) test(`observations retry known navigation loss: ${ message }`, async () => {
+for (const message of ['Execution context was destroyed', 'Inspected target navigated or closed', 'Cannot find context with specified id', 'Cannot find default execution context', 'no such frame', 'Firefox BiDi script.evaluate: Browsing context has been discarded', 'Firefox BiDi script.evaluate: Evaluation was abandoned', 'Firefox BiDi script.evaluate: AbortError: Actor \'MessageHandlerFrame\' destroyed before query \'MessageHandlerFrameParent:sendCommand\' was resolved']) test(`observations retry known navigation loss: ${ message }`, async () => {
 	const failure = message.startsWith('Firefox BiDi ') ? firefoxEvaluationFailure(new Error(message)) : chromeEvaluationFailure(new Error(message))
 	let calls = 0
 	await waitForBrowserCondition(async () => {

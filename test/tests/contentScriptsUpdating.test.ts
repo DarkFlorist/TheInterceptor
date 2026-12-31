@@ -3,6 +3,8 @@ import * as fs from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { beforeEach, describe, test } from 'bun:test'
 import { waitFor } from '../harness/async.js'
+import { replaceGlobal } from '../harness/globals.js'
+import { createPerTestRestorer } from '../harness/perTest.js'
 import { installManualTimers } from '../harness/timers.js'
 import { withSilencedConsole } from './consoleSilence.js'
 import { getManifestV2IsolatedWorldInjections, getPageWorldScriptPaths } from '../../app/ts/utils/contentScriptInjectionArtifacts.js'
@@ -98,6 +100,7 @@ function installBrowserMock({ metamaskCompatibilityMode, manifestVersion = 3, fi
 					return undefined
 				},
 				getManifest: () => ({ manifest_version: manifestVersion }),
+				getURL: (path: string) => `moz-extension://test${ path }`,
 				onMessage: { addListener: () => undefined, removeListener: () => undefined },
 				onConnect: { addListener: () => undefined, removeListener: () => undefined },
 			},
@@ -814,9 +817,9 @@ describe('content script injection strategy', () => {
 		assert.deepEqual(getManifestV2WebAccessibleResources().sort(), [...new Set([...configuredInjectedFiles, ...configuredPageWorldScripts])].sort())
 	})
 
-	test('both manifest v2 registrations mark exactly the documents whose host and port are disabled', async () => {
+	test('both manifest v2 registrations leave out exactly the documents whose host and port are disabled', async () => {
 		installBrowserMock({ manifestVersion: 2 })
-		const { getManifestV2BridgeCheckCode, getManifestV2ProviderCheckCode } = await loadModules()
+		const { getManifestV2BridgeCheckCode, getManifestV2ProviderCode } = await loadModules()
 		const { getHostWithPort } = await import('../../app/ts/utils/requests.js')
 		const urls = [
 			'http://example.com/',
@@ -835,7 +838,7 @@ describe('content script injection strategy', () => {
 			for (const url of urls) {
 				const disabledSites = ['other.test', disabledOrigin]
 				const bridgeIsDisabled = runInNewContext(`${ getManifestV2BridgeCheckCode(disabledSites, false) }; globalThis[Symbol.for('TheInterceptor.disabledForDocument')] === true`, { location: new URL(url) })
-				const providerIsDisabled = runInNewContext(`${ getManifestV2ProviderCheckCode(disabledSites) }; document[Symbol.for('TheInterceptor.disabledForDocument')] === true`, { location: new URL(url), document: {} })
+				const providerIsDisabled = runInNewContext(`${ getManifestV2ProviderCode(disabledSites, 'globalThis.providerRan = true') }; globalThis.providerRan !== true`, { location: new URL(url), document: {} })
 				assert.deepEqual([bridgeIsDisabled, providerIsDisabled], [getHostWithPort(url) === disabledOrigin, getHostWithPort(url) === disabledOrigin], `${ url } with ${ disabledOrigin } disabled`)
 			}
 		}
@@ -899,12 +902,23 @@ describe('content script injection strategy', () => {
 
 	describe('manifest v2 in a Firefox that supports MAIN-world registrations', () => {
 		const bridgeFiles = (metamaskCompatibilityMode: boolean) => getManifestV2IsolatedWorldInjections(metamaskCompatibilityMode).map(({ file }) => ({ file: `/${ file }` }))
-		const providerFiles = (metamaskCompatibilityMode: boolean) => getPageWorldScriptPaths(metamaskCompatibilityMode).map((file) => ({ file: `/${ file }` }))
+		// Stands in for the extension's own files: the source of a file is its URL in a comment, so the tests can tell which provider was registered.
+		const restorer = createPerTestRestorer()
+		let failNextFileRead = false
+		beforeEach(() => {
+			failNextFileRead = false
+			restorer.restoreAfterTest(replaceGlobal('fetch', async (url: string) => {
+				if (!failNextFileRead) return new Response(`/* ${ url } */`)
+				failNextFileRead = false
+				return new Response('', { status: 404 })
+			}))
+		})
+		const providerSource = (metamaskCompatibilityMode: boolean) => `/* moz-extension://test/${ getPageWorldScriptPaths(metamaskCompatibilityMode)[0] } */`
 		const getExpectedScripts = async (disabledSites: readonly string[], metamaskCompatibilityMode = false) => {
-			const { getManifestV2BridgeCheckCode, getManifestV2ProviderCheckCode } = await loadModules()
+			const { getManifestV2BridgeCheckCode, getManifestV2ProviderCode } = await loadModules()
 			return [
 				{ world: undefined, js: [{ code: getManifestV2BridgeCheckCode(disabledSites, true) }, ...bridgeFiles(metamaskCompatibilityMode)] },
-				{ world: 'MAIN', js: [{ code: getManifestV2ProviderCheckCode(disabledSites) }, ...providerFiles(metamaskCompatibilityMode)] },
+				{ world: 'MAIN', js: [{ code: getManifestV2ProviderCode(disabledSites, providerSource(metamaskCompatibilityMode)) }] },
 			]
 		}
 		const getScripts = (registrations: readonly ManifestV2ContentScriptOptions[]) => registrations.map(({ world, js }) => ({ world, js }))
@@ -957,6 +971,20 @@ describe('content script injection strategy', () => {
 				await enableSite()
 				assert.deepEqual(getScripts(getManifestV2Registrations()), await getExpectedScripts([]))
 			}
+		})
+
+		test('a provider file that cannot be read keeps the previous pair untouched', async () => {
+			const { getManifestV2RegistrationOperations } = installBrowserMock({ manifestVersion: 2, firefoxSupportsMainWorld: true })
+			const { getInterceptorErrorDiagnostics, refreshContentScriptInjectionStrategy } = await loadModules()
+			await refreshContentScriptInjectionStrategy()
+			const operationsBeforeFailure = getManifestV2RegistrationOperations()
+			failNextFileRead = true
+			await withSilencedConsole(refreshContentScriptInjectionStrategy)
+
+			assert.deepEqual(getManifestV2RegistrationOperations(), operationsBeforeFailure)
+			assert.match((await getInterceptorErrorDiagnostics())[0]?.message ?? '', /Could not read the extension file/)
+			// Drops the scheduled retry.
+			await refreshContentScriptInjectionStrategy()
 		})
 
 		test('a provider registration that fails at startup leaves no lone bridge and is retried', async () => {

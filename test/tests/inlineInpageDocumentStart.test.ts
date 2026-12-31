@@ -2,7 +2,7 @@ import * as assert from 'assert'
 import { test } from 'bun:test'
 import * as ts from 'typescript'
 import { getManifestV2DocumentStartScriptPath, getPageWorldScriptPaths } from '../../app/ts/utils/contentScriptInjectionArtifacts.js'
-import { getManifestV2BridgeCheckCode, getManifestV2ProviderCheckCode } from '../../app/ts/utils/contentScriptsUpdating.js'
+import { getManifestV2BridgeCheckCode, getManifestV2ProviderCode } from '../../app/ts/utils/contentScriptsUpdating.js'
 import { metamaskCompatibilityModeAtPageLoadMarker, pageWorldProviderScriptPathMarker, pageWorldProviderSourceMarker } from '../../scripts/content-script-injection-markers.mts'
 import { generateInpageArtifacts, inlineDocumentStartPageWorldProvider, inlineMetamaskCompatibilityModeAtPageLoad } from '../../scripts/inline-inpage-document-start.mts'
 import { bundlePageWorldProvider } from '../../build/bundler.mts'
@@ -52,7 +52,6 @@ function runDocumentStart(documentStartSource: string, { pageCspBlocksInlineScri
 	Reflect.set(pageWindow, 'parent', pageWindow)
 	Reflect.set(pageWindow, 'top', pageWindow)
 	const pageDocument: { currentScript: FakeScriptElement | undefined } = { currentScript: undefined }
-	Reflect.set(pageWindow, 'document', pageDocument)
 	const insertedScripts: { readonly external: boolean, readonly ranSynchronously: boolean, readonly src: string }[] = []
 	const scriptContainer = {
 		children: [{}, {}],
@@ -145,22 +144,21 @@ test('MV2 document-start starts only the bridge when the provider has its own re
 	}
 })
 
-// Runs the provider's MAIN-world registrations that match one document, each as its site check followed by the provider, in the page world they share.
+// Runs the provider's MAIN-world registrations that match one document, in the page world they share.
 function runProviderRegistrations(providerSource: string, disabledSitesOfRegistrations: readonly (readonly string[])[]) {
 	const pageDocument = {}
-	const pageWindow = Object.assign(new EventTarget(), { document: pageDocument, postMessage: () => undefined, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout })
+	const pageWindow = Object.assign(new EventTarget(), { postMessage: () => undefined, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout })
 	Reflect.set(pageWindow, 'parent', pageWindow)
 	Reflect.set(pageWindow, 'top', pageWindow)
 	let providerCount = 0
 	pageWindow.addEventListener('eip6963:announceProvider', () => { providerCount += 1 })
 	for (const disabledSites of disabledSitesOfRegistrations) {
-		new Function('document', 'location', getManifestV2ProviderCheckCode(disabledSites))(pageDocument, new URL('https://disabled.test/'))
-		new Function('window', 'document', providerSource)(pageWindow, pageDocument)
+		new Function('window', 'document', 'location', getManifestV2ProviderCode(disabledSites, providerSource))(pageWindow, pageDocument, new URL('https://disabled.test/'))
 	}
 	// Every provider in the page answers a request once.
 	providerCount = 0
 	pageWindow.dispatchEvent(new Event('eip6963:requestProvider'))
-	return { providerCount, hasDisabledMark: Reflect.has(pageDocument, Symbol.for('TheInterceptor.disabledForDocument')) }
+	return { providerCount, marksOnDocument: Reflect.ownKeys(pageDocument).length }
 }
 
 test('a document matched by overlapping MAIN-world registrations gets one provider if any of them allows it, and none otherwise', async () => {
@@ -175,9 +173,18 @@ test('a document matched by overlapping MAIN-world registrations gets one provid
 		{ registrations: [disabled, disabled], expectedProviders: 0 },
 	]) {
 		for (const metamaskCompatibilityMode of [false, true]) {
-			assert.deepEqual(runProviderRegistrations(await bundleProviderFromSource(metamaskCompatibilityMode), registrations), { providerCount: expectedProviders, hasDisabledMark: false }, JSON.stringify(registrations))
+			assert.deepEqual(runProviderRegistrations(await bundleProviderFromSource(metamaskCompatibilityMode), registrations), { providerCount: expectedProviders, marksOnDocument: expectedProviders }, JSON.stringify(registrations))
 		}
 	}
+})
+
+test('a page cannot stop a provider that loads after its first script by setting the registration mark itself', async () => {
+	const pageDocument = { [Symbol.for('TheInterceptor.providerStarted')]: true, [Symbol.for('TheInterceptor.disabledForDocument')]: true }
+	const pageWindow = Object.assign(new EventTarget(), { document: pageDocument, postMessage: () => undefined, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout })
+	Reflect.set(pageWindow, 'parent', pageWindow)
+	Reflect.set(pageWindow, 'top', pageWindow)
+	new Function('window', 'document', await bundleProviderFromSource(false))(pageWindow, pageDocument)
+	assert.equal(isInterceptorProvider(Reflect.get(pageWindow, 'ethereum')), true)
 })
 
 test('MV2 generated document-start scripts keep no build markers', async () => {

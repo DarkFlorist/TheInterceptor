@@ -2030,17 +2030,6 @@ class InterceptorMessageListener {
 	}
 }
 
-// Firefox can match a document with two registrations of this script while a settings change replaces one with the other. Only the first one whose site check allows it (getManifestV2ProviderCheckCode) may start. The marks are on the document, because a browser can keep the window object for the next document.
-function claimDocument() {
-	const disabledForDocument = Symbol.for('TheInterceptor.disabledForDocument')
-	const providerStarted = Symbol.for('TheInterceptor.providerStarted')
-	const isDisabled = Reflect.get(window.document, disabledForDocument) === true
-	Reflect.deleteProperty(window.document, disabledForDocument)
-	if (isDisabled || Reflect.get(window.document, providerStarted) === true) return false
-	Object.defineProperty(window.document, providerStarted, { value: true })
-	return true
-}
-
 function injectInterceptor() {
 	const interceptorMessageListener = new InterceptorMessageListener()
 	window.addEventListener('message', interceptorMessageListener.onWindowMessage)
@@ -2050,4 +2039,4 @@ function injectInterceptor() {
 	window.dispatchEvent(new Event('ethereum#initialized'))
 }
 
-if (claimDocument()) injectInterceptor()
+injectInterceptor()

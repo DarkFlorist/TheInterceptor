@@ -118,14 +118,26 @@ export const updateContentScriptInjectionStrategyManifestV3 = async ({ injection
 	}
 }
 
-// Firefox ignores ports in match patterns and compares globs with the whole URL, credentials included, so neither can exclude exactly one stored origin. Each registration therefore starts with a check that compares the document's host and port with the disabled origins as getHostWithPort writes them, and the script after it does nothing where the check marked the document.
+// Firefox ignores ports in match patterns and compares globs with the whole URL, credentials included, so neither can exclude exactly one stored origin. Each registration therefore carries a check that compares the document's host and port with the disabled origins as getHostWithPort writes them.
 const getDisabledSiteCheckExpression = (interceptorDisabledSites: readonly string[]) => `${ JSON.stringify(interceptorDisabledSites) }.includes(location.host)`
 
 // Runs before document_start.ts. The second mark tells it that the provider has its own MAIN-world registration, so it starts only the bridge.
 export const getManifestV2BridgeCheckCode = (interceptorDisabledSites: readonly string[], providerHasOwnRegistration: boolean) => `globalThis[Symbol.for('TheInterceptor.disabledForDocument')] = ${ getDisabledSiteCheckExpression(interceptorDisabledSites) }; globalThis[Symbol.for('TheInterceptor.providerHasOwnRegistration')] = ${ providerHasOwnRegistration }`
 
-// Runs before inpage.ts in the page's own world, where the page can see what it leaves behind, so inpage.ts removes the mark again.
-export const getManifestV2ProviderCheckCode = (interceptorDisabledSites: readonly string[]) => `document[Symbol.for('TheInterceptor.disabledForDocument')] = ${ getDisabledSiteCheckExpression(interceptorDisabledSites) }`
+// The provider for one MAIN-world registration, wrapped in its site check. Two registrations can match a document while a change replaces one with the other, so the first one that starts a provider marks the document and any other does nothing. The mark is on the document, because a browser can keep the window object for the next document. The checks wrap the provider here instead of being part of inpage.ts, because a page that runs before a provider loaded any other way could set the mark itself.
+export const getManifestV2ProviderCode = (interceptorDisabledSites: readonly string[], providerSource: string) => `{
+const providerStarted = Symbol.for('TheInterceptor.providerStarted')
+if (!${ getDisabledSiteCheckExpression(interceptorDisabledSites) } && document[providerStarted] !== true) {
+Object.defineProperty(document, providerStarted, { value: true });
+${ providerSource }
+}
+}`
+
+async function readExtensionFile(path: string) {
+	const response = await fetch(browser.runtime.getURL(path))
+	if (!response.ok) throw new Error(`Could not read the extension file ${ path }: ${ response.status }`)
+	return await response.text()
+}
 
 // Firefox 128 added the world option to contentScripts.register together with this enum. Firefox 127 has neither and rejects the option. Asking for the enum decides this the same way every time, while trying a registration could mistake any other failure for a missing feature.
 function canRegisterMainWorldContentScripts() {
@@ -138,10 +150,10 @@ function canRegisterMainWorldContentScripts() {
 // The browser types do not know the world option.
 type ManifestV2ContentScriptOptions = browser.contentScripts.RegisteredContentScriptOptions & { readonly world?: 'MAIN' }
 
-async function registerManifestV2ContentScript(checkCode: string, files: readonly string[], world?: 'MAIN') {
+async function registerManifestV2ContentScript(js: browser.extensionTypes.ExtensionFileOrCode[], world?: 'MAIN') {
 	const options: ManifestV2ContentScriptOptions = {
 		matches: injectableSitesWildcard,
-		js: [{ code: checkCode }, ...asRootRelativePaths(files).map((file) => ({ file }))],
+		js,
 		runAt: 'document_start',
 		allFrames: false,
 		...world === undefined ? {} : { world },
@@ -157,11 +169,15 @@ type ManifestV2Registrations = {
 
 async function registerManifestV2ContentScripts({ injectionSites: { interceptorDisabledSites }, pageWorldProvider: { metamaskCompatibilityMode } }: ContentScriptRegistrationConfiguration): Promise<ManifestV2Registrations> {
 	const providerHasOwnRegistration = canRegisterMainWorldContentScripts()
+	const bridgeScripts = [{ code: getManifestV2BridgeCheckCode(interceptorDisabledSites, providerHasOwnRegistration) }, ...asRootRelativePaths(getManifestV2IsolatedWorldInjections(metamaskCompatibilityMode).map(({ file }) => file)).map((file) => ({ file }))]
+	if (!providerHasOwnRegistration) return { bridge: await registerManifestV2ContentScript(bridgeScripts), provider: undefined }
+	// Read before registering anything, so a failure here leaves nothing to undo.
+	const providerSources = await Promise.all(asRootRelativePaths(getPageWorldScriptPaths(metamaskCompatibilityMode)).map(readExtensionFile))
+	const providerCode = getManifestV2ProviderCode(interceptorDisabledSites, providerSources.join('\n'))
 	// The bridge comes first, so no page can get a provider whose requests nobody answers.
-	const bridge = await registerManifestV2ContentScript(getManifestV2BridgeCheckCode(interceptorDisabledSites, providerHasOwnRegistration), getManifestV2IsolatedWorldInjections(metamaskCompatibilityMode).map(({ file }) => file))
-	if (!providerHasOwnRegistration) return { bridge, provider: undefined }
+	const bridge = await registerManifestV2ContentScript(bridgeScripts)
 	try {
-		return { bridge, provider: await registerManifestV2ContentScript(getManifestV2ProviderCheckCode(interceptorDisabledSites), getPageWorldScriptPaths(metamaskCompatibilityMode), 'MAIN') }
+		return { bridge, provider: await registerManifestV2ContentScript([{ code: providerCode }], 'MAIN') }
 	} catch (error: unknown) {
 		try {
 			await bridge.unregister()
@@ -186,7 +202,7 @@ let currentManifestV2Registrations: ManifestV2Registrations | undefined
 
 export const updateContentScriptInjectionStrategyManifestV2 = async (configuration: ContentScriptRegistrationConfiguration) => {
 	const previousRegistrations = currentManifestV2Registrations
-	// Firefox cannot swap registrations atomically, so the replacements are added first: removing first would let pages load without the provider. A page that loads in between runs both, and document_start.ts and inpage.ts each start if either allows it, once. A page of a site that is just being disabled is then in the same state as one that loaded a moment before the change: it has the provider until it reloads, and the background already refuses its requests.
+	// Firefox cannot swap registrations atomically, so the replacements are added first: removing first would let pages load without the provider. A page that loads in between runs both, and the bridge and the provider each start if either allows it, once. A page of a site that is just being disabled is then in the same state as one that loaded a moment before the change: it has the provider until it reloads, and the background already refuses its requests.
 	currentManifestV2Registrations = await registerManifestV2ContentScripts(configuration)
 	// The provider goes before the bridge it needs.
 	await unregisterReplacedManifestV2ContentScript(previousRegistrations?.provider)

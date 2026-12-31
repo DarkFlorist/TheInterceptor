@@ -26,7 +26,6 @@ export type FakePageWindow = {
 	// Starts as the fake signer; inpage.ts replaces it with the Interceptor provider, and tests replace or delete it to model other wallets.
 	ethereum?: unknown
 	web3?: unknown
-	readonly document: object
 	readonly location: { readonly origin: string }
 	readonly addEventListener: (type: string, listener: PageEventListener, options?: PageEventListenerOptions) => void
 	readonly removeEventListener: (type: string, listener: PageEventListener, options?: PageEventListenerOptions) => void
@@ -154,7 +153,6 @@ export function createFakeWindow({ onConnectedToSignerRequest, handleRequest, ha
 
 	const fakeWindow: FakePageWindow = {
 		ethereum: fakeSigner,
-		document: {},
 		location: { origin: 'https://safe-app.example' },
 		...(signerInitialSelectedAddress === undefined ? {} : { web3: { accounts: [signerInitialSelectedAddress], currentProvider: fakeSigner } }),
 		addEventListener: (type, listener, options) => {
