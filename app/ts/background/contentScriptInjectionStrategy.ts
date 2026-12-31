@@ -3,6 +3,7 @@ import type { WebsiteTabConnections } from '../types/user-interface-types.js'
 import type { WebsiteAccessArray } from '../types/websiteAccessTypes.js'
 import { updateContentScriptInjectionStrategyManifestV2, updateContentScriptInjectionStrategyManifestV3 } from '../utils/contentScriptsUpdating.js'
 import { reportUnexpectedError } from '../utils/errors.js'
+import { createBackoffRetryScheduler } from '../utils/retryScheduler.js'
 import { Semaphore } from '../utils/semaphore.js'
 import { hasSameContentScriptInjectionSitesConfiguration, hasSameContentScriptRegistrationConfiguration, hasSamePageWorldProviderConfiguration, type ContentScriptRegistrationConfiguration } from '../utils/contentScriptInjectionConfiguration.js'
 import { getContentScriptInjectionConfiguration } from './contentScriptInjectionConfigurationLoader.js'
@@ -10,6 +11,8 @@ import { getConnectedTabIdsToReload, reloadTabs } from './reloadConnectedTabs.js
 import { getMetamaskCompatibilityMode } from './settings.js'
 
 const contentScriptInjectionConfigurationSemaphore = new Semaphore(1)
+
+const registrationRetry = createBackoffRetryScheduler(1_000)
 
 type WebsiteAccessUpdateTransaction<Transaction extends StorageTransactionOutcome> = (update: (previousWebsiteAccess: WebsiteAccessArray) => WebsiteAccessArray, afterUpdate: (websiteAccess: WebsiteAccessArray) => Promise<void>) => Promise<Transaction>
 
@@ -19,13 +22,23 @@ type ContentScriptInjectionStrategyRefresh =
 
 // Callers must hold contentScriptInjectionConfigurationSemaphore, which serializes every registration update.
 async function applyContentScriptInjectionStrategy(refresh: ContentScriptInjectionStrategyRefresh) {
-	if (browser.runtime.getManifest().manifest_version === 2) {
-		// MV2 installs a lazy reader because each navigation is injected through webNavigation.
-		await updateContentScriptInjectionStrategyManifestV2(getContentScriptInjectionConfiguration)
-		return
-	}
 	const configuration = refresh.configurationSource === 'storage' ? await getContentScriptInjectionConfiguration() : refresh.configuration
-	await updateContentScriptInjectionStrategyManifestV3(configuration)
+	if (browser.runtime.getManifest().manifest_version === 2) await updateContentScriptInjectionStrategyManifestV2(configuration)
+	else await updateContentScriptInjectionStrategyManifestV3(configuration)
+	registrationRetry.reset()
+}
+
+// Every failed refresh retries until the registration matches storage, also when its setting was rolled back, because the browser's registration can have failed to roll back. The failed refresh is reported by its caller, so failed retries are not reported again. No tabs are reloaded, because by then the user may be using them.
+function scheduleRegistrationRetry() {
+	registrationRetry.schedule(() => {
+		void contentScriptInjectionConfigurationSemaphore.execute(async () => {
+			try {
+				await applyContentScriptInjectionStrategy({ configurationSource: 'storage' })
+			} catch {
+				scheduleRegistrationRetry()
+			}
+		})
+	})
 }
 
 // Each exported entry point below is the one place that reports a refresh failure, once and with the code of its context; the scripting layer only throws.
@@ -34,6 +47,7 @@ export async function refreshContentScriptInjectionStrategy() {
 		try {
 			await applyContentScriptInjectionStrategy({ configurationSource: 'storage' })
 		} catch (error: unknown) {
+			scheduleRegistrationRetry()
 			await reportUnexpectedError(error, { code: 'content_script_registration_failed' })
 		}
 	})
@@ -46,7 +60,7 @@ type ContentScriptConfigurationUpdate<Transaction extends StorageTransactionOutc
 	| { readonly onRefreshFailure: 'reportAndKeepUpdate', readonly refreshFailureCode: string, readonly runUpdate: () => Promise<unknown> }
 
 async function applyConfigurationAndReloadConnectedTabs(websiteTabConnections: WebsiteTabConnections, configuration: ContentScriptRegistrationConfiguration, onRefreshFailure: RefreshFailureHandling) {
-	// Rolled-back updates look up tabs before registering so a lookup failure leaves registration untouched; kept updates register first so the persisted change reaches MV3 registration even when optional tab lookup fails.
+	// Rolled-back updates look up tabs before registering so a lookup failure leaves registration untouched; kept updates register first so the persisted change reaches the registration even when optional tab lookup fails.
 	if (onRefreshFailure === 'rollBackUpdate') {
 		const tabIdsToReload = await getConnectedTabIdsToReload(websiteTabConnections)
 		await applyContentScriptInjectionStrategy({ configurationSource: 'updated', configuration })
@@ -82,6 +96,7 @@ async function updateContentScriptConfigurationAndReloadTabsIfChanged<Snapshot, 
 					await applyConfigurationAndReloadConnectedTabs(websiteTabConnections, configurationAfterUpdate, update.onRefreshFailure)
 				} catch (error: unknown) {
 					refreshErrors.add(error)
+					scheduleRegistrationRetry()
 					throw error
 				}
 			}
