@@ -13,7 +13,7 @@ import { sendSubscriptionReplyOrCallBack } from './messageSending.js'
 import type { WebsiteSocket } from '../utils/requests.js'
 import { getAllTabStates } from './tabStorage.js'
 import { createRpcConfigurationUnavailableError } from '../utils/rpcConfigurationError.js'
-import type { Website, WebsiteAccessArray, WebsiteAddressAccess } from '../types/websiteAccessTypes.js'
+import { toStoredWebsite, type Website, type WebsiteAccessArray, type WebsiteAddressAccess } from '../types/websiteAccessTypes.js'
 import { getUniqueItemsByProperties } from '../utils/typed-arrays.js'
 import { modifyObject } from '../utils/typescript.js'
 import type { AddressBookEntries, AddressBookEntry } from '../types/addressBookTypes.js'
@@ -118,7 +118,7 @@ function getAddressesThatDoNotNeedIndividualAccesses(activeAddressEntries: Addre
 
 const accessDecision = (website: Website, access: boolean, address: bigint | undefined) => (previousWebsiteAccess: WebsiteAccessArray): WebsiteAccessArray => {
 	const foundEntry = previousWebsiteAccess.find((entry) => entry.website.websiteOrigin === website.websiteOrigin)
-	if (foundEntry === undefined) return [...previousWebsiteAccess, { website: { websiteOrigin: website.websiteOrigin, icon: website.icon, title: website.title }, access, addressAccess: address === undefined || !access ? undefined : [ { address, access } ] }]
+	if (foundEntry === undefined) return [...previousWebsiteAccess, { website: toStoredWebsite(website), access, addressAccess: address === undefined || !access ? undefined : [ { address, access } ] }]
 	return previousWebsiteAccess.map((prevAccess) => {
 		if (prevAccess.website.websiteOrigin === website.websiteOrigin) {
 			const websiteData = mergeStoredWebsiteMetadata(prevAccess.website, website)

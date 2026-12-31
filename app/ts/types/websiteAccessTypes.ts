@@ -22,6 +22,11 @@ export const Website = funtypes.Intersect(
 	funtypes.ReadonlyPartial({ embeddedIn: EmbeddingPage }),
 )
 
+// Removes what describes only the request. Everything else is kept, so a field added to `StoredWebsite` is stored without a change here.
+export function toStoredWebsite({ embeddedIn: _embeddedIn, ...storedWebsite }: Website): StoredWebsite {
+	return storedWebsite
+}
+
 export type WebsiteAddressAccess = funtypes.Static<typeof WebsiteAddressAccess>
 export const WebsiteAddressAccess = funtypes.ReadonlyObject({
 	address: EthereumAddress,

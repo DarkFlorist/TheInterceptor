@@ -7,6 +7,7 @@ import { replaceProperty } from '../harness/globals.js'
 installBrowserMockForModuleLoad()
 const { getFrameIdentityUrl, getRequestingWebsite } = await import('../../app/ts/background/requestingWebsite.js')
 const { setAccess } = await import('../../app/ts/background/accessManagement.js')
+const { withInterceptorDisabledForWebsite } = await import('../../app/ts/background/websiteAccessMutations.js')
 const { getWebsiteAccess } = await import('../../app/ts/background/settings.js')
 const { getLatestUnexpectedError } = await import('../../app/ts/background/errorDiagnosticsStorage.js')
 const { getHostWithPort } = await import('../../app/ts/utils/requests.js')
@@ -112,6 +113,11 @@ describe('requesting website', () => {
 })
 
 describe('website access of an embedded site', () => {
+	test('disabling the Interceptor for a site without an entry stores only the address', () => {
+		const [entry] = withInterceptorDisabledForWebsite(embedded('embedded.test', 'trusted.test'), true)([])
+		assert.deepEqual(entry?.website, { websiteOrigin: 'embedded.test', icon: undefined, title: undefined })
+	})
+
 	test('stores only the address, for approvals and denials', async () => {
 		for (const access of [true, false]) {
 			installTab()
