@@ -11,7 +11,7 @@ import { getSettingsSnapshot, getWebsiteAccess } from './settings.js'
 import { getRpcConnectionStatus } from './connectionStatusStorage.js'
 import { getTabState, removeTabState, updateTabState } from './tabStorage.js'
 import { getLastKnownCurrentTabId } from './currentTab.js'
-import { checkAndPrintRuntimeLastError, doesTabExist, getHostWithPort, getTabIfExists, isMissingBrowserTargetError, silenceChromeUnCaughtPromise } from '../utils/requests.js'
+import { checkAndPrintRuntimeLastError, doesTabExist, getHostWithPort, getTabIfExists, isMissingBrowserTargetError, parseUrl, silenceChromeUnCaughtPromise } from '../utils/requests.js'
 import { modifyObject } from '../utils/typescript.js'
 import { getRpcWarningState } from '../utils/rpcConnectionUi.js'
 import { getPrettySignerName, isSignerMissing } from '../utils/signerMetadata.js'
@@ -161,7 +161,10 @@ export async function updateExtensionBadge() {
 	return await setExtensionBadgeText( { text: '' } )
 }
 
-const isTabShowingWebsite = (tab: browser.tabs.Tab | undefined, websiteOrigin: string) => tab?.url !== undefined && URL.canParse(tab.url) && getHostWithPort(tab.url) === websiteOrigin
+function isTabShowingWebsite(tab: browser.tabs.Tab | undefined, websiteOrigin: string) {
+	const url = parseUrl(tab?.url)
+	return url !== undefined && getHostWithPort(url.href) === websiteOrigin
+}
 
 // Reads the title and icon of the page the tab shows. They are returned only if that page belongs to `websiteOrigin`, because the tab can navigate to another site while this waits.
 export async function retrieveWebsiteDetails(tabId: number, websiteOrigin: string) {

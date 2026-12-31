@@ -1,5 +1,5 @@
 import type { EmbeddingPage, Website } from '../types/websiteAccessTypes.js'
-import { getHostWithPort, isMissingBrowserTargetError } from '../utils/requests.js'
+import { getHostWithPort, isMissingBrowserTargetError, parseUrl } from '../utils/requests.js'
 import { reportUnexpectedError } from '../utils/errors.js'
 import { isTopFrameSender } from './backgroundUtils.js'
 import { retrieveWebsiteDetails } from './iconHandler.js'
@@ -11,8 +11,6 @@ type MessageSender = browser.runtime.MessageSender & { readonly origin?: string,
 type DocumentScripting = { executeScript(injection: { target: { tabId: number, documentIds: readonly string[] }, func: () => void, injectImmediately: boolean }): Promise<readonly { readonly result?: unknown }[]> }
 
 const isWebUrl = (url: URL) => url.protocol === 'http:' || url.protocol === 'https:'
-
-const parseUrl = (url: string | undefined) => url !== undefined && URL.canParse(url) ? new URL(url) : undefined
 
 // An `about:blank` or `about:srcdoc` iframe runs with the origin of the page that created it, so that origin is its address. Sandboxed frames without a web URL have the opaque origin 'null' and keep their own address-less URL.
 export function getFrameIdentityUrl(sender: MessageSender & { readonly url: string }) {

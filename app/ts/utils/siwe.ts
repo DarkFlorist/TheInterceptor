@@ -1,6 +1,6 @@
 import { SiweMessage } from '../types/personal-message-definitions.js'
 import { isAddress } from './ethereumBytes.js'
-import { getSchemeAndHostWithPort } from './requests.js'
+import { getSchemeAndHostWithPort, parseUrl } from './requests.js'
 
 // EIP-4361 Sign-In with Ethereum. The parser follows the EIP's ABNF line by line and returns undefined for anything that does not conform exactly, so near-misses keep being shown as plain messages.
 
@@ -52,17 +52,6 @@ export function parseSiweDateTime(text: string): Date | undefined {
 	date.setUTCFullYear(year, month - 1, day)
 	date.setUTCHours(hour, minute, second, Number(fraction.padEnd(3, '0').slice(0, 3)))
 	return new Date(date.getTime() - offsetSign * (offsetHours * 60 + offsetMinutes) * 60_000)
-}
-
-// Undefined means the text is not a URL, so the domain never matches the requesting website and a URI field does not conform.
-function parseUrl(text: string) {
-	try {
-		return new URL(text)
-	} catch (error: unknown) {
-		// `new URL` reports unparseable input with a TypeError; anything else is unexpected and propagates.
-		if (error instanceof TypeError) return undefined
-		throw error
-	}
 }
 
 // The `URI:` field and each resource must be RFC 3986 URIs. The grammar check is completed by the URL parser, which rejects malformed IP literals such as `[abc]`; it is slightly stricter than RFC 3986, for example about ports above 65535, and such a message only falls back to the look-alike warning.

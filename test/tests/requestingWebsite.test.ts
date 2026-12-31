@@ -112,6 +112,13 @@ describe('requesting website', () => {
 	})
 })
 
+test('frames and main pages are described in Firefox versions without URL.canParse', async () => {
+	restoreAfterTest(replaceProperty(URL, 'canParse', undefined))
+	installTab()
+	assert.equal((await describeFrame({ url: TOP_PAGE_URL, origin: 'https://trusted.test', frameId: 0 })).title, 'Trusted title')
+	assert.deepEqual(await describeFrame({ url: 'https://embedded.test/', origin: 'https://embedded.test', frameId: 4 }), embedded('embedded.test', 'trusted.test'))
+})
+
 describe('website access of an embedded site', () => {
 	test('disabling the Interceptor for a site without an entry stores only the address', () => {
 		const [entry] = withInterceptorDisabledForWebsite(embedded('embedded.test', 'trusted.test'), true)([])
