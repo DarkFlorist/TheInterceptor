@@ -2,7 +2,7 @@ import * as assert from 'node:assert'
 import { describe, test } from 'bun:test'
 import { waitFor } from '../harness/async.js'
 import { readProperty } from '../harness/assertions.js'
-import { createFakeWindow, type FakePageWindow, getPageProvider, waitOneEventLoopTurn, withFakeInpageWindow } from './inpageSignerBridgeHarness.js'
+import { createFakeWindow, type FakePageWindow, getPageProvider, runCompatibilityModeProvider, waitOneEventLoopTurn, withFakeInpageWindow } from './inpageSignerBridgeHarness.js'
 
 const createMetaMaskInfo = (uuid: string) => ({ uuid, name: 'MetaMask', icon: 'data:image/svg+xml,<svg/>', rdns: 'io.metamask' })
 
@@ -34,6 +34,35 @@ function injectBraveSigner(fakeWindow: FakePageWindow) {
 	fakeWindow.ethereum = braveSigner
 }
 
+// Injects Coinbase Wallet, which stays the signer when MetaMask announces itself.
+function injectCoinbaseWallet(fakeWindow: FakePageWindow) {
+	const coinbaseWallet = {
+		isCoinbaseWallet: true,
+		isConnected: () => true,
+		request: async ({ method }: { readonly method: string }) => method === 'eth_chainId' ? '0x1' : [],
+		on: () => coinbaseWallet,
+		removeListener: () => coinbaseWallet,
+	}
+	fakeWindow.ethereum = coinbaseWallet
+	fakeWindow.dispatchEvent({ type: 'ethereum#initialized' })
+}
+
+// Starts MetaMask in the order the real extension uses: announce, answer later requests, then take over window.ethereum.
+function installMetaMask(fakeWindow: FakePageWindow, provider: unknown, { injectsWindowEthereum }: { readonly injectsWindowEthereum: boolean }) {
+	const info = createMetaMaskInfo('77777777-7777-4777-8777-777777777771')
+	const announce = () => announceProvider(fakeWindow, { info, provider })
+	announce()
+	fakeWindow.addEventListener('eip6963:requestProvider', announce)
+	if (!injectsWindowEthereum) return info
+	fakeWindow.ethereum = provider
+	fakeWindow.dispatchEvent({ type: 'ethereum#initialized' })
+	return info
+}
+
+const readInfoProperty = (announcement: unknown, property: string) => readProperty(readProperty(announcement, 'info'), property)
+const getUuids = (announcements: readonly unknown[]) => [...new Set(announcements.map((announcement) => readInfoProperty(announcement, 'uuid')))]
+const isInterceptorAnnouncement = (announcement: unknown) => readProperty(readProperty(announcement, 'provider'), 'isInterceptor') === true
+
 function createUnselectedMetaMaskProvider() {
 	const provider = { request: async () => undefined, on: () => provider }
 	return provider
@@ -63,7 +92,7 @@ describe('inpage EIP-6963 announcements in MetaMask compatibility mode', () => {
 			fakeWindow.dispatchEvent({ type: 'eip6963:requestProvider' })
 			const announcementsAfterRequest = getMetaMaskAnnouncements()
 			assert.equal(announcementsAfterRequest.length, 2)
-			assert.deepEqual(readProperty(announcementsAfterRequest[1], 'info'), metaMaskInfo)
+			assert.deepEqual(readProperty(announcementsAfterRequest[1], 'info'), { ...metaMaskInfo, icon: readInfoProperty(getInterceptorAnnouncements()[0], 'icon') })
 			assert.strictEqual(readProperty(announcementsAfterRequest[1], 'provider'), interceptorProvider.object)
 			assert.equal(getInterceptorAnnouncements().length, interceptorAnnouncementCountBeforeRequest + 1)
 			await waitFor(() => signerRequests.includes('eth_chainId'))
@@ -104,19 +133,150 @@ describe('inpage EIP-6963 announcements in MetaMask compatibility mode', () => {
 		})
 	})
 
-	test('announces the Interceptor in compatibility mode when no MetaMask wallet is present', async () => {
-		const { fakeWindow } = createFakeWindow({ metamaskCompatibilityMode: true })
+	test('also announces the Interceptor as MetaMask when no MetaMask wallet is present', async () => {
+		const { fakeWindow } = createFakeWindow()
 		Reflect.deleteProperty(fakeWindow, 'ethereum')
-		const { getInterceptorAnnouncements } = recordDappAnnouncements(fakeWindow)
-
-		await withFakeInpageWindow(fakeWindow, 'compatibility-mode-without-metamask', async () => {
-			const interceptorProvider = getPageProvider(fakeWindow)
-			const initialAnnouncements = getInterceptorAnnouncements()
-			assert.equal(initialAnnouncements.length > 0, true)
-			assert.equal(initialAnnouncements.every((announcement) => readProperty(announcement, 'provider') === interceptorProvider.object), true)
-
+		const { all, getMetaMaskAnnouncements, getInterceptorAnnouncements } = recordDappAnnouncements(fakeWindow)
+		await runCompatibilityModeProvider(fakeWindow)
+		const provider = getPageProvider(fakeWindow).object
+		for (let request = 0; request < 3; request++) {
+			const announcementCount = all.length
 			fakeWindow.dispatchEvent({ type: 'eip6963:requestProvider' })
-			assert.equal(getInterceptorAnnouncements().length, initialAnnouncements.length + 1)
+			assert.deepEqual(all.slice(announcementCount).map((announcement) => readInfoProperty(announcement, 'rdns')), ['dark.florist', 'io.metamask'])
+		}
+		assert.equal(all.every((announcement) => readProperty(announcement, 'provider') === provider), true)
+		const metaMaskUuids = getUuids(getMetaMaskAnnouncements())
+		assert.equal(metaMaskUuids.length, 1)
+		assert.equal(getUuids(getInterceptorAnnouncements()).includes(metaMaskUuids[0]), false)
+		for (const announcement of getMetaMaskAnnouncements()) {
+			assert.equal(readInfoProperty(announcement, 'name'), 'MetaMask')
+			assert.equal(readInfoProperty(announcement, 'icon'), readInfoProperty(getInterceptorAnnouncements()[0], 'icon'))
+		}
+	})
+
+	test('announces the Interceptor as MetaMask next to another wallet when MetaMask is not installed', async () => {
+		const { fakeWindow } = createFakeWindow()
+		injectCoinbaseWallet(fakeWindow)
+		const { getMetaMaskAnnouncements } = recordDappAnnouncements(fakeWindow)
+		await runCompatibilityModeProvider(fakeWindow)
+		fakeWindow.dispatchEvent({ type: 'eip6963:requestProvider' })
+		assert.equal(getMetaMaskAnnouncements().length > 0, true)
+		assert.equal(getMetaMaskAnnouncements().every(isInterceptorAnnouncement), true)
+		assert.equal(getUuids(getMetaMaskAnnouncements()).length, 1)
+	})
+
+	for (const installationOrder of ['before the Interceptor', 'after the Interceptor', 'after the page asked for wallets']) {
+		for (const injectsWindowEthereum of [true, false]) {
+			test(`announces one MetaMask when MetaMask starts ${ installationOrder } and ${ injectsWindowEthereum ? 'takes over' : 'leaves' } window.ethereum`, async () => {
+				const { fakeWindow, fakeSigner, signerRequests, interceptorErrorPayloads } = createFakeWindow()
+				Reflect.deleteProperty(fakeWindow, 'ethereum')
+				if (installationOrder === 'before the Interceptor') installMetaMask(fakeWindow, fakeSigner, { injectsWindowEthereum })
+				const { getMetaMaskAnnouncements } = recordDappAnnouncements(fakeWindow)
+				await runCompatibilityModeProvider(fakeWindow)
+				if (installationOrder === 'after the page asked for wallets') fakeWindow.dispatchEvent({ type: 'eip6963:requestProvider' })
+				if (installationOrder !== 'before the Interceptor') installMetaMask(fakeWindow, fakeSigner, { injectsWindowEthereum })
+				for (let request = 0; request < 3; request++) fakeWindow.dispatchEvent({ type: 'eip6963:requestProvider' })
+
+				assert.equal(getMetaMaskAnnouncements().length > 3, true)
+				assert.equal(getUuids(getMetaMaskAnnouncements()).length, 1)
+				assert.equal(getMetaMaskAnnouncements().every(isInterceptorAnnouncement), true)
+				// The MetaMask that the Interceptor stands in for is the wallet that signs.
+				await waitFor(() => signerRequests.includes('eth_chainId'))
+				assert.deepEqual(interceptorErrorPayloads, [])
+			})
+		}
+	}
+
+	for (const metaMaskStartsFirst of [true, false]) {
+		test(`leaves the real MetaMask as the only MetaMask when another wallet is the signer and MetaMask starts ${ metaMaskStartsFirst ? 'before' : 'after' } the Interceptor`, async () => {
+			const { fakeWindow, fakeSigner: metaMaskProvider, signerRequests } = createFakeWindow()
+			Reflect.deleteProperty(fakeWindow, 'ethereum')
+			if (metaMaskStartsFirst) {
+				injectCoinbaseWallet(fakeWindow)
+				installMetaMask(fakeWindow, metaMaskProvider, { injectsWindowEthereum: false })
+				await runCompatibilityModeProvider(fakeWindow)
+			} else {
+				await runCompatibilityModeProvider(fakeWindow)
+				injectCoinbaseWallet(fakeWindow)
+				installMetaMask(fakeWindow, metaMaskProvider, { injectsWindowEthereum: false })
+			}
+			// Extensions start before the page's own scripts, so the page listens only now.
+			const { getMetaMaskAnnouncements, getInterceptorAnnouncements } = recordDappAnnouncements(fakeWindow)
+			for (let request = 0; request < 3; request++) fakeWindow.dispatchEvent({ type: 'eip6963:requestProvider' })
+
+			assert.equal(getInterceptorAnnouncements().length, 3)
+			assert.equal(getMetaMaskAnnouncements().length, 3)
+			assert.equal(getUuids(getMetaMaskAnnouncements()).length, 1)
+			assert.equal(getMetaMaskAnnouncements().every((announcement) => readProperty(announcement, 'provider') === metaMaskProvider), true)
+			assert.equal(Reflect.has(metaMaskProvider, 'isInterceptor'), false)
+			assert.deepEqual(signerRequests, [])
+		})
+	}
+
+	// An announcement cannot be withdrawn, so this page knows two MetaMasks. Hiding the real one would leave only an entry that signs with the other wallet.
+	test('keeps the real MetaMask reachable when it starts after the page already knows the Interceptor as MetaMask and another wallet is the signer', async () => {
+		const { fakeWindow, fakeSigner: metaMaskProvider } = createFakeWindow()
+		injectCoinbaseWallet(fakeWindow)
+		const { getMetaMaskAnnouncements } = recordDappAnnouncements(fakeWindow)
+		await runCompatibilityModeProvider(fakeWindow)
+		const metaMaskInfo = installMetaMask(fakeWindow, metaMaskProvider, { injectsWindowEthereum: false })
+		const announcementCount = getMetaMaskAnnouncements().length
+		fakeWindow.dispatchEvent({ type: 'eip6963:requestProvider' })
+
+		assert.deepEqual(getMetaMaskAnnouncements().slice(announcementCount), [{ info: metaMaskInfo, provider: metaMaskProvider }])
+		assert.strictEqual(readProperty(getMetaMaskAnnouncements().at(-1), 'provider'), metaMaskProvider)
+	})
+
+	test('never announces a MetaMask outside compatibility mode', async () => {
+		const { fakeWindow, sendBackgroundMessage } = createFakeWindow({ metamaskCompatibilityMode: false })
+		Reflect.deleteProperty(fakeWindow, 'ethereum')
+		const { getMetaMaskAnnouncements, getInterceptorAnnouncements } = recordDappAnnouncements(fakeWindow)
+		await withFakeInpageWindow(fakeWindow, 'compatibility-mode-off-without-metamask', async () => {
+			await waitOneEventLoopTurn()
+			sendBackgroundMessage({ interceptorApproved: true, type: 'result', method: 'request_signer_connection_status', result: [] })
+			await waitOneEventLoopTurn()
+			fakeWindow.dispatchEvent({ type: 'eip6963:requestProvider' })
+			assert.equal(getInterceptorAnnouncements().length > 0, true)
+			assert.deepEqual(getMetaMaskAnnouncements(), [])
+		})
+	})
+
+	test('announces the Interceptor as MetaMask to an open page once compatibility mode becomes known', async () => {
+		let metamaskCompatibilityMode = false
+		const { fakeWindow, sendBackgroundMessage } = createFakeWindow({
+			handleRequest: (request, reply) => {
+				if (request.method !== 'connected_to_signer') return false
+				reply({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: request.method, result: { metamaskCompatibilityMode } })
+				return true
+			},
+		})
+		Reflect.deleteProperty(fakeWindow, 'ethereum')
+		const { getMetaMaskAnnouncements } = recordDappAnnouncements(fakeWindow)
+		await withFakeInpageWindow(fakeWindow, 'late-compatibility-mode-without-metamask', async () => {
+			await waitOneEventLoopTurn()
+			fakeWindow.dispatchEvent({ type: 'eip6963:requestProvider' })
+			assert.deepEqual(getMetaMaskAnnouncements(), [])
+
+			metamaskCompatibilityMode = true
+			sendBackgroundMessage({ interceptorApproved: true, type: 'result', method: 'request_signer_connection_status', result: [] })
+			await waitFor(() => getMetaMaskAnnouncements().length === 1)
+			fakeWindow.dispatchEvent({ type: 'eip6963:requestProvider' })
+			assert.equal(getMetaMaskAnnouncements().length, 2)
+			assert.equal(getMetaMaskAnnouncements().every(isInterceptorAnnouncement), true)
+			assert.equal(getUuids(getMetaMaskAnnouncements()).length, 1)
+		})
+	})
+
+	test('does not add a MetaMask when compatibility mode becomes known on a page that already knows a MetaMask the Interceptor does not use', async () => {
+		const { fakeWindow, fakeSigner: metaMaskProvider, interceptorErrorPayloads } = createFakeWindow()
+		injectCoinbaseWallet(fakeWindow)
+		const { getMetaMaskAnnouncements } = recordDappAnnouncements(fakeWindow)
+		installMetaMask(fakeWindow, metaMaskProvider, { injectsWindowEthereum: false })
+		await withFakeInpageWindow(fakeWindow, 'late-compatibility-mode-with-unselected-metamask', async () => {
+			await waitFor(() => getPageProvider(fakeWindow).isMetaMask === true)
+			fakeWindow.dispatchEvent({ type: 'eip6963:requestProvider' })
+			assert.equal(getMetaMaskAnnouncements().every((announcement) => readProperty(announcement, 'provider') === metaMaskProvider), true)
+			assert.deepEqual(interceptorErrorPayloads, [])
 		})
 	})
 
@@ -172,6 +332,7 @@ describe('inpage EIP-6963 announcements in MetaMask compatibility mode', () => {
 				sendBackgroundMessage({ interceptorApproved: true, type: 'result', method: 'request_signer_connection_status', result: [] })
 				await waitFor(() => getAppliedModeCount() === 2)
 				assert.strictEqual(requestAnnouncedProvider(), enabledAfterPageLoad ? interceptorProvider : announcedMetaMaskProvider)
+				assert.deepEqual(getUuids(getMetaMaskAnnouncements()), [metaMaskInfo.uuid])
 			})
 		})
 	}

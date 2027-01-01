@@ -12,6 +12,7 @@
 // createFakeWindow plays both sides of the page: the dapp window (events, postMessage and an injected fake MetaMask signer) and the background script behind the bridge MessagePort. handleRequest sees every bridge request first and returns true when it answered or deliberately swallowed it; otherwise the default background replies in handleInpageRequest answer.
 import { canReadObjectProperties, type PropertiesOf } from '../harness/assertions.js'
 import { replaceGlobal, replaceProperty } from '../harness/globals.js'
+import { bundlePageWorldProvider } from '../../build/bundler.mts'
 
 export type PageEvent = { readonly type: string, readonly data?: unknown, readonly detail?: unknown, readonly ports?: readonly MessagePort[], readonly origin?: string, readonly source?: unknown, readonly stopImmediatePropagation?: () => void }
 export type PageEventListener = (event: PageEvent) => void
@@ -277,6 +278,14 @@ export async function withFakeInpageWindow<T>(fakeWindow: FakePageWindow, scenar
 	} finally {
 		restoreWindow()
 	}
+}
+
+// Runs the provider the build makes for compatibility mode, which knows the mode before the background answers. Unlike withFakeInpageWindow, it does not replace globalThis.window.
+let compatibilityModeProviderSource: Promise<string> | undefined
+export async function runCompatibilityModeProvider(fakeWindow: FakePageWindow) {
+	compatibilityModeProviderSource ??= bundlePageWorldProvider(new URL('../../app/inpage/ts/inpage.ts', import.meta.url).pathname, true)
+	const source = await compatibilityModeProviderSource
+	new Function('window', source)(fakeWindow)
 }
 
 // inpage.ts rethrows an error from a dapp event listener on a zero-delay timer, so the page sees it as its own uncaught error. Such an uncaught timer error would fail the bun test run, so this wraps setTimeout and collects every error a timer callback throws instead; call restore() when the test ends.
