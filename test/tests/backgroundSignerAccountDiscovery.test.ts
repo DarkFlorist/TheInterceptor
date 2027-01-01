@@ -439,6 +439,66 @@ describe('background signer account discovery and page ownership', () => {
 		assert.deepEqual(createdPort.messages.filter((message) => message.method === 'eth_accounts' && message.requestId === 307).at(-1)?.result, [accountString])
 	})
 
+	test('asks the wallet again when the page reports its wallet anew just before the accounts are requested', async () => {
+		const browserMock = installBackgroundBrowserMockForTest()
+		const { beginSignerStateConfirmation, confirmSignerState, handleInterceptedRequest, refreshSignerAccountsForTab, websiteSocketToString } = await loadModules()
+		const websiteOrigin = 'https://example.test'
+		const account = 0x6161616161616161616161616161616161616161n
+		const socket = { tabId: 1, connectionName: 60n }
+		const { simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
+		const { port, messages } = createPort(socket.tabId, (message) => {
+			if (message.method !== 'request_signer_to_eth_accounts') return
+			void handleInterceptedRequest(port, websiteOrigin, { websiteOrigin, icon: undefined, title: undefined }, simulationServicesOwner, socket, {
+				interceptorRequest: true,
+				interceptorInternalRequest: true,
+				usingInterceptorWithoutSigner: false,
+				uniqueRequestIdentifier: { requestId: 310, requestSocket: socket },
+				method: 'eth_accounts_reply',
+				params: [{ signerProviderGeneration: 2, type: 'success', accounts: ['0x6161616161616161616161616161616161616161'], requestAccounts: false }],
+			}, websiteTabConnections, noopPublishRpcConnectionStatus)
+		}, 0, socket.connectionName)
+		const tabConnection = {
+			...confirmedSignerOwnership(socket),
+			connections: { [websiteSocketToString(socket)]: { port, socket, websiteOrigin, approved: true, wantsToConnect: true } },
+		}
+		const websiteTabConnections: WebsiteTabConnections = new Map([[socket.tabId, tabConnection]])
+		const { local } = browserMock.browser.storage
+		const readLocalStorage = local.get
+		local.get = async (keys) => {
+			local.get = readLocalStorage
+			beginSignerStateConfirmation(tabConnection)
+			confirmSignerState(tabConnection, 2)
+			return await readLocalStorage(keys)
+		}
+
+		assert.deepEqual(await refreshSignerAccountsForTab(websiteTabConnections, socket.tabId, false), { accounts: [account], error: undefined })
+		assert.equal(messages.filter((message) => message.method === 'request_signer_to_eth_accounts').length, 1)
+	})
+
+	test('asks a newly connected wallet for its network, except while simulating with another address', async () => {
+		installBackgroundBrowserMockForTest()
+		const { changeSimulationMode, persistWebsiteAccessChange, setUseSignersAddressAsActiveAddress, websiteSocketToString } = await loadModules()
+		const websiteOrigin = 'https://example.test'
+		for (const { simulationMode, useSignersAddress, expectedRequests } of [
+			{ simulationMode: false, useSignersAddress: false, expectedRequests: 1 },
+			{ simulationMode: true, useSignersAddress: true, expectedRequests: 1 },
+			{ simulationMode: true, useSignersAddress: false, expectedRequests: 0 },
+		]) {
+			await changeSimulationMode({ simulationMode, activeSimulationAddress: undefined, activeSigningAddress: undefined })
+			await setUseSignersAddressAsActiveAddress(useSignersAddress)
+			const socket = { tabId: 1, connectionName: 61n }
+			const { port, messages } = createPort(socket.tabId, undefined, 0, socket.connectionName)
+			const websiteTabConnections: WebsiteTabConnections = new Map([[socket.tabId, {
+				...confirmedSignerOwnership(socket),
+				connections: { [websiteSocketToString(socket)]: { port, socket, websiteOrigin, approved: false, wantsToConnect: true } },
+			}]])
+			const grantAccess = async () => await persistWebsiteAccessChange(undefined, websiteTabConnections, { websiteOrigin, icon: undefined, title: undefined }, true, undefined, false)
+			await grantAccess()
+			await grantAccess()
+			assert.equal(messages.filter((message) => message.method === 'request_signer_chainId').length, expectedRequests)
+		}
+	})
+
 	test('rejects stale account and chain callbacks from an older signer epoch on the current port', async () => {
 		installBackgroundBrowserMockForTest()
 		const {

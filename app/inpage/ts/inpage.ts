@@ -1926,6 +1926,16 @@ class InterceptorMessageListener {
 		this.discoverAnnouncedMetaMaskProvider()
 	}
 
+	// On a page that looks for wallets with EIP-6963, Ambire's window.ethereum answers eth_accounts with an empty list, without asking the wallet, until an eth_requestAccounts call went through it. Ambire applies that to every caller, so the Interceptor and the page would both take a connected wallet for a disconnected one after a reload. The call that opens the gate reaches only a stand-in here: it does not prompt the user or contact the wallet.
+	private readonly openAmbireAccountGate = (provider: WindowEthereum) => {
+		try {
+			Object.assign(provider, { request: async () => [] })
+			void provider.request({ method: 'eth_requestAccounts' }).catch((error: unknown) => { this.reportSignerDiscoveryError('open Ambire account gate', error) })
+		} catch (error: unknown) {
+			this.reportSignerDiscoveryError('open Ambire account gate', error)
+		}
+	}
+
 	public readonly handleEthereumInitialized = () => {
 		this.injectEthereumIntoWindow()
 		if (this.signerName === 'NoSigner' || this.signerName === 'Brave') this.discoverAnnouncedMetaMaskProvider()
@@ -2017,6 +2027,7 @@ class InterceptorMessageListener {
 			this.installControlledAccountCompatibilityProperties()
 			inpageWindow.ethereum = this.createInterceptorProvider(fallbackSignerWindowEthereum)
 		} else {
+			if (rootIsAmbire) this.openAmbireAccountGate(fallbackSignerWindowEthereum)
 			Object.assign(fallbackSignerWindowEthereum, this.createInterceptorProvider(fallbackSignerWindowEthereum))
 		}
 		this.installControlledAccountCompatibilityProperties()

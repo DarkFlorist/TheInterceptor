@@ -22,7 +22,7 @@ import { mergeStoredWebsiteMetadata } from '../utils/websiteIcons.js'
 import { reportAsUnexpectedError, reportUnexpectedError, surfaceFailures } from '../utils/errors.js'
 import { runEachIndependently } from '../utils/array.js'
 import { bumpPopupRefreshGeneration } from './popupRefreshGeneration.js'
-import { getActiveAddressForCurrentSignerState } from './signerStateOwnership.js'
+import { getActiveAddressForCurrentSignerState, sendCallbackToConfirmedSignerOwner } from './signerStateOwnership.js'
 import { getAddressBookEntriesForChainIdMorePreciseFirst } from '../utils/addressBook.js'
 import { notifyWebsiteLifecycle } from './websiteLifecycle.js'
 import { getWebsiteAccessForAddress, hasAccess, hasAddressAccess, type ApprovalState } from './websiteAccessPolicy.js'
@@ -157,10 +157,12 @@ function connectToPort(
 	const wasApproved = getWebsiteSocketConnection(websiteTabConnections, socket)?.approved === true
 	setWebsitePortApproval(websiteTabConnections, socket, true)
 	if (!wasApproved) notifyWebsiteLifecycle(websiteTabConnections.lifecycle?.approvalChanged, socket, true)
+	// The wallet's network is ignored until the website has access, and a wallet can keep a different one for every website. Ask for it again, so the Interceptor does not keep showing its own network while the wallet signs on another.
+	const signerNetworkFailures = collectFailure(() => { if (!wasApproved && (!settings.simulationMode || settings.useSignersAddressAsActiveAddress)) sendCallbackToConfirmedSignerOwner(websiteTabConnections, socket.tabId, { method: 'request_signer_chainId', result: [] }) })
 	const notificationFailures = collectFailure(() => { if (shouldSendUnscopedConnectionEvents(socket)) sendProviderConnectionEventsToPort(websiteTabConnections, socket, settings, connectWithActiveAddress === undefined ? [] : [connectWithActiveAddress]) })
 	return (async () => {
 		const blockFailures = await runEachIndependently([async () => { if (!wasApproved) await updateDeclarativeNetRequestBlocks(websiteTabConnections) }], async (step) => await step())
-		return [...notificationFailures, ...blockFailures]
+		return [...signerNetworkFailures, ...notificationFailures, ...blockFailures]
 	})()
 }
 
