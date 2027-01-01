@@ -274,9 +274,11 @@ function listenContentScript(connectionName: string | undefined, diagnosticsSour
 		}
 	}
 
+	// The provider always connects from this same window, so a port sent by another window is ignored. Compare with window, because globalThis is a separate sandbox object in Firefox content scripts.
 	globalThis.addEventListener('message', (messageEvent: MessageEvent<unknown>) => {
 		if (
 			inpagePort !== undefined
+			|| messageEvent.source !== window
 			|| typeof messageEvent.data !== 'object'
 			|| messageEvent.data === null
 			|| !('type' in messageEvent.data)
