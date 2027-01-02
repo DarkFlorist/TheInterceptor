@@ -4,7 +4,7 @@ import { type InterceptedRequestForward, serializeInpageReply, serializeInpageCa
 import { type WebsiteSocket, checkAndThrowRuntimeLastError, isMissingBrowserTargetError } from '../utils/requests.js'
 import type { WebsiteTabConnections } from '../types/user-interface-types.js'
 import { websiteSocketToString } from './backgroundUtils.js'
-import { isIgnorablePortLifecycleError } from './contentScriptPortLifecycle.js'
+import { isIgnorablePortLifecycleError } from '../utils/extensionMessaging.js'
 import { attemptDeliveryAfterManifestV2Reconnect, attemptSocketDeliveryAfterManifestV2Reconnect } from './manifestV2Reconnect.js'
 
 type OutboundInpageMessage =

@@ -29,10 +29,6 @@ export async function appendInterceptorErrorDiagnostic(diagnostic: InterceptorEr
 	})
 }
 
-export async function clearInterceptorErrorDiagnostics() {
-	await storage.remove('interceptorErrorDiagnostics')
-}
-
 export async function setLatestUnexpectedError(latestUnexpectedError: UnexpectedErrorOccured | undefined) {
 	if (latestUnexpectedError === undefined) return await storage.remove('latestUnexpectedError')
 	return await storage.set({ latestUnexpectedError })

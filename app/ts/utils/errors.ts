@@ -1,4 +1,4 @@
-import { sendPopupMessageToOpenWindowsWithoutUnexpectedErrorReport } from '../background/backgroundUtils.js'
+import { sendPopupMessageToOpenWindowsWithoutUnexpectedErrorReport } from './extensionMessaging.js'
 import { setLatestUnexpectedError } from '../background/errorDiagnosticsStorage.js'
 import type { JsonRpcErrorResponse } from '../types/JsonRpc-types.js'
 import type { UnexpectedErrorOccured } from '../types/interceptor-reply-messages.js'
