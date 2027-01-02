@@ -1,4 +1,4 @@
-import { INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE } from '../../app/shared/ts/bridgeWireProtocol.js'
+import { INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE, INTERCEPTOR_BRIDGE_QUERY_EVENT, INTERCEPTOR_BRIDGE_READY_EVENT } from '../../app/shared/ts/bridgeWireProtocol.js'
 import * as assert from 'assert'
 import { test } from 'bun:test'
 import * as ts from 'typescript'
@@ -547,6 +547,20 @@ if (process.env.INTERCEPTOR_CONTENT_SCRIPT_RECONNECT_TEST_CHILD === 'true') {
 
 	test('manifest v2 document-start ignores acknowledgements from a stale port without diagnostics', async () => {
 		await verifyStalePortAcknowledgementIsIgnored('manifest-v2-document-start')
+	})
+
+	test('the bridge announces itself when it starts and whenever a provider asks', async () => {
+		let announcements = 0
+		const countAnnouncement = () => { announcements += 1 }
+		// The mock replaces only addEventListener, so this listener receives the events the bridge really dispatches.
+		globalThis.addEventListener(INTERCEPTOR_BRIDGE_READY_EVENT, countAnnouncement)
+		try {
+			await withContentScriptMock('standalone-listener', async ({ eventListeners }) => {
+				assert.equal(announcements, 1)
+				for (const listener of eventListeners.get(INTERCEPTOR_BRIDGE_QUERY_EVENT) ?? []) if (typeof listener === 'function') listener(new Event(INTERCEPTOR_BRIDGE_QUERY_EVENT))
+				assert.equal(announcements, 2)
+			})
+		} finally { globalThis.removeEventListener(INTERCEPTOR_BRIDGE_READY_EVENT, countAnnouncement) }
 	})
 
 	test('reconnect probes an acknowledged operation without repeating its parameters', async () => {

@@ -1,6 +1,6 @@
 function injectPageWorldScripts() {
 	if ((globalThis as unknown as { interceptorInjected: true | undefined }).interceptorInjected) return
-	// Set by the check that precedes this script in its registration (getManifestV2DisabledSiteCheckCode) when the user disabled the Interceptor for this site.
+	// Set by the check that precedes this script in its registration (getManifestV2BridgeCheckCode) when the user disabled the Interceptor for this site.
 	if (Reflect.get(globalThis, Symbol.for('TheInterceptor.disabledForDocument')) === true) return
 
 	const checkAndThrowRuntimeLastError = () => {
@@ -8,10 +8,8 @@ function injectPageWorldScripts() {
 		if (error !== null && error !== undefined && error.message !== undefined) throw new Error(error.message)
 	}
 
-	try {
-		const contentScriptListener = Reflect.get(globalThis, Symbol.for('TheInterceptor.listenContentScript'))
-		if (typeof contentScriptListener !== 'function') throw new Error('Interceptor content script listener was not initialized')
-		contentScriptListener(undefined, 'document-start')
+	// Only for Firefox before 128, which cannot register the provider as a MAIN-world content script.
+	const addProviderToPage = () => {
 		const container = document.head || document.documentElement
 		const insertAndRemoveScript = (script: HTMLScriptElement) => {
 			container.insertBefore(script, container.children[1])
@@ -31,6 +29,14 @@ function injectPageWorldScripts() {
 			externalProviderScript.src = browser.runtime.getURL(pageWorldProviderScriptPath)
 			insertAndRemoveScript(externalProviderScript)
 		}
+	}
+
+	try {
+		const contentScriptListener = Reflect.get(globalThis, Symbol.for('TheInterceptor.listenContentScript'))
+		if (typeof contentScriptListener !== 'function') throw new Error('Interceptor content script listener was not initialized')
+		contentScriptListener(undefined, 'document-start')
+		// Set by the same check when the provider has its own registration, which the page's CSP does not apply to.
+		if (Reflect.get(globalThis, Symbol.for('TheInterceptor.providerHasOwnRegistration')) !== true) addProviderToPage()
 		;(globalThis as unknown as { interceptorInjected?: boolean }).interceptorInjected = true
 		checkAndThrowRuntimeLastError()
 	} catch (error) {

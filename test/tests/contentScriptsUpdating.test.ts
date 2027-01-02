@@ -3,6 +3,8 @@ import * as fs from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { beforeEach, describe, test } from 'bun:test'
 import { waitFor } from '../harness/async.js'
+import { replaceGlobal } from '../harness/globals.js'
+import { createPerTestRestorer } from '../harness/perTest.js'
 import { installManualTimers } from '../harness/timers.js'
 import { withSilencedConsole } from './consoleSilence.js'
 import { getManifestV2IsolatedWorldInjections, getPageWorldScriptPaths } from '../../app/ts/utils/contentScriptInjectionArtifacts.js'
@@ -28,6 +30,8 @@ type RuntimeMessage = {
 type BrowserMockOptions = {
 	readonly metamaskCompatibilityMode?: boolean
 	readonly manifestVersion?: 2 | 3
+	// Firefox 128 and later. Without it the mock behaves like the older Firefox versions the extension still supports.
+	readonly firefoxSupportsMainWorld?: boolean
 	readonly registerError?: Error
 	readonly registerErrors?: readonly (Error | undefined)[]
 	readonly registerWait?: Promise<void>
@@ -43,7 +47,8 @@ type BrowserMockOptions = {
 	readonly tabsQueryError?: Error
 }
 
-type ManifestV2RegistrationOperation = 'register' | 'unregister'
+type ManifestV2RegistrationOperation = 'register' | 'unregister' | 'register MAIN' | 'unregister MAIN'
+type ManifestV2ContentScriptOptions = browser.contentScripts.RegisteredContentScriptOptions & { readonly world?: string }
 
 type RegisteredContentScript = {
 	readonly id: string
@@ -51,7 +56,7 @@ type RegisteredContentScript = {
 	readonly excludeMatches?: readonly string[]
 }
 
-function installBrowserMock({ metamaskCompatibilityMode, manifestVersion = 3, registerError, registerErrors, registerWait, onRegister, updateError, registeredContentScriptIds = [], registeredContentScripts: initialRegisteredContentScripts, websiteAccess, storageGetErrorAfterSet, settingsReadError, storageGetWaits, onStorageGet, tabsQueryError }: BrowserMockOptions = {}) {
+function installBrowserMock({ metamaskCompatibilityMode, manifestVersion = 3, firefoxSupportsMainWorld = false, registerError, registerErrors, registerWait, onRegister, updateError, registeredContentScriptIds = [], registeredContentScripts: initialRegisteredContentScripts, websiteAccess, storageGetErrorAfterSet, settingsReadError, storageGetWaits, onStorageGet, tabsQueryError }: BrowserMockOptions = {}) {
 	const storageState: Record<string, unknown> = {
 		...(metamaskCompatibilityMode === undefined ? {} : { metamaskCompatibilityMode }),
 		...(websiteAccess === undefined ? {} : { websiteAccess }),
@@ -68,13 +73,13 @@ function installBrowserMock({ metamaskCompatibilityMode, manifestVersion = 3, re
 	const pendingRegisterErrors = [...registerErrors ?? (registerError === undefined ? [] : [registerError])]
 	let failNextStorageGet = false
 	const pendingStorageGetWaits = [...storageGetWaits ?? []]
-	const manifestV2Registrations = new Set<browser.contentScripts.RegisteredContentScriptOptions>()
+	const manifestV2Registrations = new Set<ManifestV2ContentScriptOptions>()
 	const manifestV2RegistrationOperations: ManifestV2RegistrationOperation[] = []
-	let failingManifestV2Operation: ManifestV2RegistrationOperation | undefined
+	const failingManifestV2Operations: ManifestV2RegistrationOperation[] = []
 	const recordManifestV2Operation = (operation: ManifestV2RegistrationOperation) => {
 		manifestV2RegistrationOperations.push(operation)
-		if (failingManifestV2Operation !== operation) return
-		failingManifestV2Operation = undefined
+		if (failingManifestV2Operations[0] !== operation) return
+		failingManifestV2Operations.shift()
 		throw new Error(`${ operation } failed`)
 	}
 	const getStorageItems = (keys?: string | string[] | Record<string, unknown> | null) => {
@@ -95,6 +100,7 @@ function installBrowserMock({ metamaskCompatibilityMode, manifestVersion = 3, re
 					return undefined
 				},
 				getManifest: () => ({ manifest_version: manifestVersion }),
+				getURL: (path: string) => `moz-extension://test${ path }`,
 				onMessage: { addListener: () => undefined, removeListener: () => undefined },
 				onConnect: { addListener: () => undefined, removeListener: () => undefined },
 			},
@@ -157,15 +163,19 @@ function installBrowserMock({ metamaskCompatibilityMode, manifestVersion = 3, re
 				async get() { return undefined },
 				async update() { return undefined },
 			},
+			extensionTypes: { RunAt: { DOCUMENT_START: 'document_start' }, ...firefoxSupportsMainWorld ? { ExecutionWorld: { ISOLATED: 'ISOLATED', MAIN: 'MAIN' } } : {} },
 			contentScripts: {
-				async register(options: browser.contentScripts.RegisteredContentScriptOptions) {
-					recordManifestV2Operation('register')
+				async register(options: ManifestV2ContentScriptOptions) {
+					// Like Firefox before 128, which rejects the option by name.
+					if ('world' in options && !firefoxSupportsMainWorld) throw new Error('Unexpected property "world"')
+					const isMainWorld = options.world === 'MAIN'
+					recordManifestV2Operation(isMainWorld ? 'register MAIN' : 'register')
 					manifestV2Registrations.add(options)
 					return {
 						async unregister() {
 							// Like Firefox, it drops the registration before it can fail, and works only once.
 							if (!manifestV2Registrations.delete(options)) throw new Error('Content script already unregistered')
-							recordManifestV2Operation('unregister')
+							recordManifestV2Operation(isMainWorld ? 'unregister MAIN' : 'unregister')
 						},
 					}
 				},
@@ -195,7 +205,7 @@ function installBrowserMock({ metamaskCompatibilityMode, manifestVersion = 3, re
 		getReloadedTabs() { return [...reloadedTabs] },
 		getManifestV2Registrations() { return [...manifestV2Registrations] },
 		getManifestV2RegistrationOperations() { return [...manifestV2RegistrationOperations] },
-		failNextManifestV2Operation(operation: ManifestV2RegistrationOperation) { failingManifestV2Operation = operation },
+		failNextManifestV2Operation(operation: ManifestV2RegistrationOperation) { failingManifestV2Operations.push(operation) },
 	}
 }
 
@@ -807,9 +817,9 @@ describe('content script injection strategy', () => {
 		assert.deepEqual(getManifestV2WebAccessibleResources().sort(), [...new Set([...configuredInjectedFiles, ...configuredPageWorldScripts])].sort())
 	})
 
-	test('the manifest v2 registration marks exactly the documents whose host and port are disabled', async () => {
+	test('both manifest v2 registrations leave out exactly the documents whose host and port are disabled', async () => {
 		installBrowserMock({ manifestVersion: 2 })
-		const { getManifestV2DisabledSiteCheckCode } = await loadModules()
+		const { getManifestV2BridgeCheckCode, getManifestV2ProviderCode } = await loadModules()
 		const { getHostWithPort } = await import('../../app/ts/utils/requests.js')
 		const urls = [
 			'http://example.com/',
@@ -826,15 +836,17 @@ describe('content script injection strategy', () => {
 		for (const disabledUrl of urls) {
 			const disabledOrigin = getHostWithPort(disabledUrl)
 			for (const url of urls) {
-				const isMarkedDisabled = runInNewContext(`${ getManifestV2DisabledSiteCheckCode(['other.test', disabledOrigin]) }; globalThis[Symbol.for('TheInterceptor.disabledForDocument')] === true`, { location: new URL(url) })
-				assert.equal(isMarkedDisabled, getHostWithPort(url) === disabledOrigin, `${ url } with ${ disabledOrigin } disabled`)
+				const disabledSites = ['other.test', disabledOrigin]
+				const bridgeIsDisabled = runInNewContext(`${ getManifestV2BridgeCheckCode(disabledSites, false) }; globalThis[Symbol.for('TheInterceptor.disabledForDocument')] === true`, { location: new URL(url) })
+				const providerIsDisabled = runInNewContext(`${ getManifestV2ProviderCode(disabledSites, 'globalThis.providerRan = true') }; globalThis.providerRan !== true`, { location: new URL(url), document: {} })
+				assert.deepEqual([bridgeIsDisabled, providerIsDisabled], [getHostWithPort(url) === disabledOrigin, getHostWithPort(url) === disabledOrigin], `${ url } with ${ disabledOrigin } disabled`)
 			}
 		}
 	})
 
 	test('a website access change registers the new manifest v2 scripts before removing the previous ones', async () => {
 		const { getManifestV2Registrations, getManifestV2RegistrationOperations, getReloadedTabs } = installBrowserMock({ manifestVersion: 2, websiteAccess: [] })
-		const { getManifestV2DisabledSiteCheckCode, refreshContentScriptInjectionStrategy } = await loadModules()
+		const { getManifestV2BridgeCheckCode, refreshContentScriptInjectionStrategy } = await loadModules()
 		const { tryUpdateWebsiteAccessAndContentScriptInjectionStrategy } = await import('../../app/ts/background/websiteAccessUpdating.js')
 		await refreshContentScriptInjectionStrategy()
 		const operationsBeforeChange = getManifestV2RegistrationOperations().length
@@ -842,7 +854,7 @@ describe('content script injection strategy', () => {
 		await tryUpdateWebsiteAccessAndContentScriptInjectionStrategy(new Map([[42, { connections: {} }]]), () => disabledWebsiteAccess)
 
 		assert.deepEqual(getManifestV2RegistrationOperations().slice(operationsBeforeChange), ['register', 'unregister'])
-		assert.deepEqual(getManifestV2Registrations().map(({ js }) => js?.[0]), [{ code: getManifestV2DisabledSiteCheckCode(['disabled.test']) }])
+		assert.deepEqual(getManifestV2Registrations().map(({ js }) => js?.[0]), [{ code: getManifestV2BridgeCheckCode(['disabled.test'], false) }])
 		assert.deepEqual(getReloadedTabs(), [42])
 	})
 
@@ -871,7 +883,7 @@ describe('content script injection strategy', () => {
 
 	test('a failure while removing the previous manifest v2 registration is reported and keeps the replacement', async () => {
 		const { failNextManifestV2Operation, getManifestV2Registrations, getStorageState } = installBrowserMock({ manifestVersion: 2, websiteAccess: disabledWebsiteAccess })
-		const { getInterceptorErrorDiagnostics, getManifestV2DisabledSiteCheckCode, refreshContentScriptInjectionStrategy } = await loadModules()
+		const { getInterceptorErrorDiagnostics, getManifestV2BridgeCheckCode, refreshContentScriptInjectionStrategy } = await loadModules()
 		const { tryUpdateWebsiteAccessAndContentScriptInjectionStrategy } = await import('../../app/ts/background/websiteAccessUpdating.js')
 		const getCheckCodes = () => getManifestV2Registrations().map(({ js }) => js?.[0])
 		await refreshContentScriptInjectionStrategy()
@@ -880,12 +892,141 @@ describe('content script injection strategy', () => {
 		await withSilencedConsole(async () => await tryUpdateWebsiteAccessAndContentScriptInjectionStrategy(new Map(), () => []))
 
 		assert.deepEqual(getStorageState().websiteAccess, [])
-		assert.deepEqual(getCheckCodes(), [{ code: getManifestV2DisabledSiteCheckCode([]) }])
+		assert.deepEqual(getCheckCodes(), [{ code: getManifestV2BridgeCheckCode([], false) }])
 		assert.deepEqual((await getInterceptorErrorDiagnostics()).map(({ code }) => code), ['content_script_unregistration_failed'])
 
 		await tryUpdateWebsiteAccessAndContentScriptInjectionStrategy(new Map(), () => disabledWebsiteAccess)
-		assert.deepEqual(getCheckCodes(), [{ code: getManifestV2DisabledSiteCheckCode(['disabled.test']) }])
+		assert.deepEqual(getCheckCodes(), [{ code: getManifestV2BridgeCheckCode(['disabled.test'], false) }])
 		assert.equal((await getInterceptorErrorDiagnostics()).length, 1)
+	})
+
+	describe('manifest v2 in a Firefox that supports MAIN-world registrations', () => {
+		const bridgeFiles = (metamaskCompatibilityMode: boolean) => getManifestV2IsolatedWorldInjections(metamaskCompatibilityMode).map(({ file }) => ({ file: `/${ file }` }))
+		// Stands in for the extension's own files: the source of a file is its URL in a comment, so the tests can tell which provider was registered.
+		const restorer = createPerTestRestorer()
+		let failNextFileRead = false
+		beforeEach(() => {
+			failNextFileRead = false
+			restorer.restoreAfterTest(replaceGlobal('fetch', async (url: string) => {
+				if (!failNextFileRead) return new Response(`/* ${ url } */`)
+				failNextFileRead = false
+				return new Response('', { status: 404 })
+			}))
+		})
+		const providerSource = (metamaskCompatibilityMode: boolean) => `/* moz-extension://test/${ getPageWorldScriptPaths(metamaskCompatibilityMode)[0] } */`
+		const getExpectedScripts = async (disabledSites: readonly string[], metamaskCompatibilityMode = false) => {
+			const { getManifestV2BridgeCheckCode, getManifestV2ProviderCode } = await loadModules()
+			return [
+				{ world: undefined, js: [{ code: getManifestV2BridgeCheckCode(disabledSites, true) }, ...bridgeFiles(metamaskCompatibilityMode)] },
+				{ world: 'MAIN', js: [{ code: getManifestV2ProviderCode(disabledSites, providerSource(metamaskCompatibilityMode)) }] },
+			]
+		}
+		const getScripts = (registrations: readonly ManifestV2ContentScriptOptions[]) => registrations.map(({ world, js }) => ({ world, js }))
+
+		test('registers the bridge and the provider separately, in the top frame at document_start', async () => {
+			const { getManifestV2Registrations } = installBrowserMock({ manifestVersion: 2, firefoxSupportsMainWorld: true, websiteAccess: disabledWebsiteAccess })
+			await (await loadModules()).refreshContentScriptInjectionStrategy()
+
+			assert.deepEqual(getScripts(getManifestV2Registrations()), await getExpectedScripts(['disabled.test']))
+			for (const { matches, runAt, allFrames } of getManifestV2Registrations()) assert.deepEqual({ matches, runAt, allFrames }, { matches: ['file://*/*', 'http://*/*', 'https://*/*'], runAt: 'document_start', allFrames: false })
+		})
+
+		test('a compatibility mode change replaces both registrations with the scripts of the new mode', async () => {
+			const { getManifestV2Registrations } = installBrowserMock({ manifestVersion: 2, firefoxSupportsMainWorld: true, metamaskCompatibilityMode: false })
+			await (await loadModules()).refreshContentScriptInjectionStrategy()
+			const { setMetamaskCompatibilityMode } = await import('../../app/ts/background/metamaskCompatibilityMode.js')
+			for (const metamaskCompatibilityMode of [true, false]) {
+				await setMetamaskCompatibilityMode(new Map(), metamaskCompatibilityMode)
+				assert.deepEqual(getScripts(getManifestV2Registrations()), await getExpectedScripts([], metamaskCompatibilityMode))
+			}
+		})
+
+		test('a change never leaves a moment without scripts, or with a provider but no bridge', async () => {
+			const { getManifestV2RegistrationOperations } = installBrowserMock({ manifestVersion: 2, firefoxSupportsMainWorld: true, websiteAccess: [] })
+			await (await loadModules()).refreshContentScriptInjectionStrategy()
+			const operationsBeforeChange = getManifestV2RegistrationOperations().length
+			const { tryUpdateWebsiteAccessAndContentScriptInjectionStrategy } = await import('../../app/ts/background/websiteAccessUpdating.js')
+			await tryUpdateWebsiteAccessAndContentScriptInjectionStrategy(new Map(), () => disabledWebsiteAccess)
+
+			assert.deepEqual(getManifestV2RegistrationOperations().slice(operationsBeforeChange), ['register', 'register MAIN', 'unregister MAIN', 'unregister'])
+		})
+
+		test('a failure of either registration keeps the previous pair and rolls back the website access change', async () => {
+			for (const failingOperation of ['register', 'register MAIN'] as const) {
+				const { failNextManifestV2Operation, getManifestV2Registrations, getReloadedTabs, getStorageState } = installBrowserMock({ manifestVersion: 2, firefoxSupportsMainWorld: true, websiteAccess: disabledWebsiteAccess })
+				const { getInterceptorErrorDiagnostics, refreshContentScriptInjectionStrategy } = await loadModules()
+				await refreshContentScriptInjectionStrategy()
+				const registrationsBeforeChange = getManifestV2Registrations()
+				const { tryUpdateWebsiteAccessAndContentScriptInjectionStrategy } = await import('../../app/ts/background/websiteAccessUpdating.js')
+				const enableSite = async () => await tryUpdateWebsiteAccessAndContentScriptInjectionStrategy(new Map([[42, { connections: {} }]]), () => [])
+
+				failNextManifestV2Operation(failingOperation)
+				await withSilencedConsole(enableSite)
+
+				assert.deepEqual(getManifestV2Registrations(), registrationsBeforeChange)
+				assert.deepEqual(getStorageState().websiteAccess, disabledWebsiteAccess)
+				assert.deepEqual(getReloadedTabs(), [])
+				assert.deepEqual((await getInterceptorErrorDiagnostics()).map(({ code }) => code), ['website_access_content_script_refresh_failed'])
+
+				await enableSite()
+				assert.deepEqual(getScripts(getManifestV2Registrations()), await getExpectedScripts([]))
+			}
+		})
+
+		test('a provider file that cannot be read keeps the previous pair untouched', async () => {
+			const { getManifestV2RegistrationOperations } = installBrowserMock({ manifestVersion: 2, firefoxSupportsMainWorld: true })
+			const { getInterceptorErrorDiagnostics, refreshContentScriptInjectionStrategy } = await loadModules()
+			await refreshContentScriptInjectionStrategy()
+			const operationsBeforeFailure = getManifestV2RegistrationOperations()
+			failNextFileRead = true
+			await withSilencedConsole(refreshContentScriptInjectionStrategy)
+
+			assert.deepEqual(getManifestV2RegistrationOperations(), operationsBeforeFailure)
+			assert.match((await getInterceptorErrorDiagnostics())[0]?.message ?? '', /Could not read the extension file/)
+			// Drops the scheduled retry.
+			await refreshContentScriptInjectionStrategy()
+		})
+
+		test('a provider registration that fails at startup leaves no lone bridge and is retried', async () => {
+			const { failNextManifestV2Operation, getManifestV2Registrations } = installBrowserMock({ manifestVersion: 2, firefoxSupportsMainWorld: true })
+			const { refreshContentScriptInjectionStrategy } = await loadModules()
+			const timers = installManualTimers({ onlyDelayMs: 1_000 })
+			try {
+				failNextManifestV2Operation('register MAIN')
+				await withSilencedConsole(refreshContentScriptInjectionStrategy)
+				assert.deepEqual(getManifestV2Registrations(), [])
+
+				assert.equal(timers.pendingCount(), 1)
+				timers.runPending()
+				await waitFor(() => getManifestV2Registrations().length === 2)
+				assert.deepEqual(getScripts(getManifestV2Registrations()), await getExpectedScripts([]))
+			} finally { timers.restore() }
+		})
+
+		test('a failed provider registration whose bridge cannot be rolled back cleanly reports both failures', async () => {
+			const { failNextManifestV2Operation } = installBrowserMock({ manifestVersion: 2, firefoxSupportsMainWorld: true })
+			const { getInterceptorErrorDiagnostics, refreshContentScriptInjectionStrategy } = await loadModules()
+			failNextManifestV2Operation('register MAIN')
+			failNextManifestV2Operation('unregister')
+			await withSilencedConsole(refreshContentScriptInjectionStrategy)
+
+			const diagnostics = await getInterceptorErrorDiagnostics()
+			assert.equal(diagnostics.length, 1)
+			assert.match(diagnostics[0]?.message ?? '', /register MAIN failed.*unregister failed/)
+			// Drops the scheduled retry.
+			await refreshContentScriptInjectionStrategy()
+		})
+
+		test('a failure while removing the previous provider is reported and still removes the previous bridge', async () => {
+			const { failNextManifestV2Operation, getManifestV2Registrations } = installBrowserMock({ manifestVersion: 2, firefoxSupportsMainWorld: true })
+			const { getInterceptorErrorDiagnostics, refreshContentScriptInjectionStrategy } = await loadModules()
+			await refreshContentScriptInjectionStrategy()
+			failNextManifestV2Operation('unregister MAIN')
+			await withSilencedConsole(refreshContentScriptInjectionStrategy)
+
+			assert.deepEqual(getScripts(getManifestV2Registrations()), await getExpectedScripts([]))
+			assert.deepEqual((await getInterceptorErrorDiagnostics()).map(({ code }) => code), ['content_script_unregistration_failed'])
+		})
 	})
 
 	test('a failed refresh is retried until the registration matches, without reloading tabs or reporting again', async () => {
@@ -909,7 +1050,7 @@ describe('content script injection strategy', () => {
 		]
 		for (const failingRefresh of failingRefreshes) {
 			const { failNextManifestV2Operation, getManifestV2Registrations, getManifestV2RegistrationOperations, getReloadedTabs, getStorageState } = installBrowserMock({ manifestVersion: 2, metamaskCompatibilityMode: false, websiteAccess: [] })
-			const { getInterceptorErrorDiagnostics, getManifestV2DisabledSiteCheckCode, refreshContentScriptInjectionStrategy } = await loadModules()
+			const { getInterceptorErrorDiagnostics, getManifestV2BridgeCheckCode, refreshContentScriptInjectionStrategy } = await loadModules()
 			await refreshContentScriptInjectionStrategy()
 			const timers = installManualTimers({ onlyDelayMs: 1_000 })
 			const secondRetryTimers = installManualTimers({ onlyDelayMs: 2_000 })
@@ -931,7 +1072,7 @@ describe('content script injection strategy', () => {
 				const compatibilityMode = getStorageState().metamaskCompatibilityMode === true
 				const disabledSites = failingRefresh === disableSiteWithFailedRollback ? ['disabled.test'] : []
 				assert.deepEqual(registrationsAfterRetry.map(({ js }) => [js?.[0], js?.at(-1)]), [[
-					{ code: getManifestV2DisabledSiteCheckCode(disabledSites) },
+					{ code: getManifestV2BridgeCheckCode(disabledSites, false) },
 					{ file: compatibilityMode ? '/inpage/js/document_start-metamask-compatibility.js' : '/inpage/js/document_start.js' },
 				]])
 				assert.equal(timers.pendingCount() + secondRetryTimers.pendingCount(), 0)

@@ -1,4 +1,4 @@
-import { INTERCEPTOR_DIAGNOSTIC_REQUEST, INTERCEPTOR_BRIDGE_PORT_MESSAGE, INTERCEPTOR_BRIDGE_REQUEST_MESSAGE } from '../../shared/ts/bridgeWireProtocol.js'
+import { INTERCEPTOR_DIAGNOSTIC_REQUEST, INTERCEPTOR_BRIDGE_PORT_MESSAGE, INTERCEPTOR_BRIDGE_QUERY_EVENT, INTERCEPTOR_BRIDGE_READY_EVENT, INTERCEPTOR_BRIDGE_REQUEST_MESSAGE } from '../../shared/ts/bridgeWireProtocol.js'
 import { isAccountConnectionMethod } from '../../shared/ts/accountRequestMethods.js'
 const GNOSIS_SAFE_APPS_RESPONSE_VERSION = '9.1.0'
 const GNOSIS_SAFE_APPS_PENDING_REQUEST_LIMIT = 32
@@ -873,7 +873,13 @@ class InterceptorMessageListener {
 		const channel = new MessageChannel()
 		this.extensionMessagePort = channel.port1
 		channel.port1.onmessage = (messageEvent: MessageEvent<unknown>) => { void this.onMessage(messageEvent) }
-		window.postMessage({ type: INTERCEPTOR_BRIDGE_PORT_MESSAGE }, '*', [channel.port2])
+		// Firefox 128 can run this script before the bridge's registration has compiled, and a port sent then would be lost. Requests made before the bridge is ready wait in the channel.
+		const sendPortToBridge = () => {
+			window.removeEventListener(INTERCEPTOR_BRIDGE_READY_EVENT, sendPortToBridge)
+			window.postMessage({ type: INTERCEPTOR_BRIDGE_PORT_MESSAGE }, '*', [channel.port2])
+		}
+		window.addEventListener(INTERCEPTOR_BRIDGE_READY_EVENT, sendPortToBridge)
+		window.dispatchEvent(new Event(INTERCEPTOR_BRIDGE_QUERY_EVENT))
 	}
 
 	private readonly sendMessageToBackgroundPage = async (messageMethodAndParams: MessageMethodAndParams) => {
