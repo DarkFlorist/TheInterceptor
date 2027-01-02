@@ -5,9 +5,9 @@ import { test } from 'bun:test'
 import { evaluateBrowserTask } from '../benchmarks/browserEvaluationTask.js'
 import { waitForBrowserCondition } from '../benchmarks/browserHarnessUtils.js'
 
-const page = { id: 'page', url: 'about:blank', evaluate: async () => undefined, navigate: async () => undefined, reload: async () => undefined, captureScreenshot: async () => '', close: async () => undefined }
+const page = { id: 'page', url: 'about:blank', evaluate: async () => undefined, navigate: async () => undefined, reload: async () => undefined, evaluateIsolated: async () => undefined, activate: async () => undefined, clickAt: async () => undefined, typeText: async () => undefined, captureScreenshot: async () => '', close: async () => undefined }
 
-for (const message of ['Execution context was destroyed', 'Cannot find context with specified id', 'Cannot find default execution context', 'no such frame', 'Firefox BiDi script.evaluate: Browsing context has been discarded', 'Firefox BiDi script.evaluate: Evaluation was abandoned']) test(`observations retry known navigation loss: ${ message }`, async () => {
+for (const message of ['Execution context was destroyed', 'Cannot find context with specified id', 'Cannot find default execution context', 'no such frame', 'Inspected target navigated or closed', 'Firefox BiDi script.evaluate: Browsing context has been discarded', 'Firefox BiDi script.evaluate: Evaluation was abandoned']) test(`observations retry known navigation loss: ${ message }`, async () => {
 	const failure = message.startsWith('Firefox BiDi ') ? firefoxEvaluationFailure(new Error(message)) : chromeEvaluationFailure(new Error(message))
 	let calls = 0
 	await waitForBrowserCondition(async () => {

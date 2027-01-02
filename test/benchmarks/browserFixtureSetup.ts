@@ -28,6 +28,10 @@ export function withBrowserFixtureSetup(driver: ViewportDriverSession): BrowserS
 				pageUrls.set(page.id, url)
 			},
 			evaluate: async <T = unknown>(expression: string, timeoutMs?: number) => { useDocument(currentUrl()); return await page.evaluate<T>(expression, timeoutMs) },
+			evaluateIsolated: async <T = unknown>(expression: string, timeoutMs?: number) => { useDocument(currentUrl()); return await page.evaluateIsolated<T>(expression, timeoutMs) },
+			activate: async () => { useDocument(currentUrl()); await page.activate() },
+			clickAt: async (x, y) => { useDocument(currentUrl()); await page.clickAt(x, y) },
+			typeText: async (text) => { useDocument(currentUrl()); await page.typeText(text) },
 			reload: async () => { useDocument(currentUrl()); await page.reload() },
 			captureScreenshot: async () => { useDocument(currentUrl()); return await page.captureScreenshot() },
 			close: async () => { await page.close(); pageUrls.delete(page.id) },

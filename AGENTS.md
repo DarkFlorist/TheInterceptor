@@ -24,6 +24,7 @@ The Interceptor is a Bun-managed TypeScript browser extension. Main extension so
 
 - After browser injection, messaging or manifest changes, also run `bun run test:browsers`. It builds and tests Chrome MV3 and Firefox MV2 sequentially and restores the original generated manifest. Install test executables once with `bun run install-chrome` and `bun run install-firefox`.
 - The paired checks run in `.github/workflows/browser-tests.yml`. Both browsers cover provider injection, CSP fallback, wallet approval/signing/rejection, RPC permission replies and reloads.
+- `bun run test:real-wallets` runs the extension next to the real MetaMask and Ambire extensions. It runs nightly and on demand, not as a required check. Use it after changes to connecting, signing or provider injection; see `test/realWallets/README.md`.
 
 ## Final Review Gate
 
