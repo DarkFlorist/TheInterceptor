@@ -546,7 +546,7 @@ const INTERCEPTOR_PROVIDER_INFO: Readonly<EIP6963ProviderInfo> = Object.freeze({
 	icon: 'data:image/svg+xml,%3Csvg%20width%3D%2232%22%20height%3D%2232%22%20viewBox%3D%220%200%2032%2032%22%20fill%3D%22none%22%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3Cpath%20d%3D%22M8%2021.32c.03%200%20.06%200%20.08-.01h.05c.03%200%20.06-.01.09-.01.02%200%20.03%200%20.05-.01.03%200%20.06-.01.09-.01.02%200%20.03%200%20.05-.01.03%200%20.07-.01.1-.02.01%200%20.03%200%20.04-.01.04-.01.08-.01.12-.02h.02c.1-.02.19-.04.29-.07.01%200%20.02-.01.03-.01l.12-.03c.02%200%20.03-.01.05-.01l.1-.03c.01%200%20.01%200%20.02-.01%201.38-.44%203.08-1.52%205.14-3.68l2.07%201.52.79-5.87%203.29-2.67S8.43%205.37%206.76%205.07c-1.67-.29-4.29%201.5-5.37%202.67-.89.96.07%204.21.45%205.37.07.23.32.35.55.27l.04-.01c.17-.06.28-.22.29-.4.01-.24.1-.48.26-.68l.18-.23c.14-.17.32-.3.52-.37l2.79-.98c.36-.13.76-.07%201.07.16l4.49%203.29c.32.23.5.61.47%201l-.01.1c-.02.31-.16.6-.39.8l-.01.01-.28.25-.09.08-.2.17-.1.08c-.06.06-.13.11-.19.17l-.08.07c-.09.08-.18.15-.27.23l-.02.01c-.08.07-.16.14-.24.2l-.08.07-.18.15-.08.07c-.06.05-.12.1-.18.14l-.07.06c-.08.07-.16.13-.24.19l-.02.02c-.07.06-.14.11-.21.17l-.07.05c-.05.04-.11.08-.16.13l-.07.05c-.06.04-.11.08-.16.13l-.05.04c-.07.06-.14.11-.21.16l-.03.04H8.8c-.06.05-.12.09-.18.14l-.06.04c-.05.04-.1.07-.14.1l-.06.04c-.05.04-.1.07-.15.11l-.04.03c-.01.01-.02.01-.03.02l-.01-.01h.04l-1.21-1.3c-.87-1.53.65-3.52%201.55-4.5a.31.31%200%200%200-.04-.45l-1.5-1.1a.31.31%200%200%200-.28-.04l-2.56.89c-.05.02-.1.05-.14.1-.08.1-.09.23-.03.34l1.3%202.26c.05.09.05.19.01.29-.3.61-1.42%202.98-.8%203.64h-.02s.36.68%201.14%201.23c.01.01.02.02.04.02.01.01.02.02.04.02.01.01.02.02.04.02.01.01.02.02.04.02.01.01.02.02.04.02.01.01.03.02.04.02.01.01.02.01.04.02.01.01.03.02.04.02.01.01.03.01.04.02s.03.02.04.02c-.01.05.01.06.02.07.02.01.03.02.05.02.01.01.02.01.04.02s.03.02.05.02c.01.01.02.01.04.02.01.01.03.02.05.03.01%200%20.02.01.03.01.03.01.06.03.09.04.01%200%20.01%200%20.02.01.03.01.05.02.08.03.01%200%20.02.01.03.01.02.01.04.02.06.02.01%200%20.03.01.04.01.02.01.04.01.06.02.01%200%20.03.01.04.01.02.01.04.01.06.02.01%200%20.03.01.04.01.02.01.04.01.06.02.01%200%20.03.01.04.01.02%200%20.04.01.07.01.01%200%20.03.01.04.01.02%200%20.05.01.07.01.01%200%20.03%200%20.04.01.03%200%20.05.01.08.01.01%200%20.02%200%20.03.01.03%200%20.06.01.09.01h.02c.08.01.16.01.24.02zm3.85-10.75c0-.57.46-1.03%201.03-1.03s1.03.46%201.03%201.03-.46%201.03-1.03%201.03-1.03-.46-1.03-1.03m3.44%2012.15c-2.88-.17-4.88-.79-5.41-.98l-.01.01-.33.11-.02.01c-.04.01-.08.02-.12.04h-.01l-.04.01c-.04.01-.09.02-.13.04h-.01l-.03.01c-.11.03-.23.06-.34.08h-.02l-.14.03-.04.01h-.01c-.04.01-.08.01-.12.02l-.04-.01h-.01c-.04%200-.07.01-.11.01h-.06c-.03%200-.07.01-.1.01h-.06c-.03%200-.07%200-.1.01h-.12l-.09%204.4h3.88l.3-2.38c.46.2.91.41%201.43.48v.88h-.01v1.45h3.88l.06-1.06c.04-.35.1-.76.15-1.19%201.11-.11%202.2-.36%203.26-.78.4.96.9%202.44.9%202.44h4.2l.13-5.44a24.1%2024.1%200%200%201-9.25%201.83c-.52%200-1.01-.02-1.46-.04%22%20fill%3D%22currentColor%22%2F%3E%3Cpath%20d%3D%22M30.76%2014.1c-.51-1.23-1.69-2.01-2.88-2.67.11-.24.18-.5.18-.78%200-1.04-.84-1.88-1.88-1.88s-1.88.84-1.88%201.88.84%201.88%201.88%201.88c.47%200%20.89-.19%201.22-.48%201.02%201.06%202.06%202.52-1.17%204l-.23-.63c-.5%200-1.51.5-1.51.5l.34-1c-.84-.5-2.01-.34-2.01-.34l.67-.84c-.7-.7-2.32-.58-2.85-.52.13-.06.33-.23.67-.65-.74-.3-1.32-.36-1.77-.3l-1.48%201.2-.75%205.55-.19%201.38-.03.2-2.71-1.99c-1.17%201.14-2.3%202.01-3.37%202.6%202.32.6%208.4%201.69%2015.01-1.19v-.01c2.66-1.14%205.9-3.12%204.74-5.91M19.3%2019.61c-.36-1.49-.09-3.36.67-4.69.36%201.49.1%203.35-.67%204.69m3.02%200c-.35-.96-.08-2.07.67-2.76.35.95.08%202.07-.67%202.76%22%20fill%3D%22currentColor%22%2F%3E%3C%2Fsvg%3E',
 	rdns: 'dark.florist'
 })
-// The identity the Interceptor announces when it stands in for MetaMask in compatibility mode. It keeps the Interceptor's icon, so users can tell it apart from MetaMask itself.
+// Compatibility mode, which is off until the user turns it on, presents the Interceptor as MetaMask on purpose: some dapps list only the wallets whose rdns they know. This holds for every signer, because the dapp always talks to the Interceptor and not to the wallet that signs. The Interceptor's icon lets users tell the two apart.
 const INTERCEPTOR_AS_METAMASK_PROVIDER_INFO: Readonly<EIP6963ProviderInfo> = Object.freeze({
 	uuid: '7f0c2f0e-6a0b-4c55-9d0c-3f1f4f1f2a11',
 	name: 'MetaMask',
@@ -1231,10 +1231,11 @@ class InterceptorMessageListener {
 	// A MetaMask that has announced itself keeps answering provider requests. Its own announcements are then either replaced or, when another signer is selected, left as the only MetaMask on the page.
 	private readonly announceMissingMetaMaskForCompatibilityMode = () => {
 		if (!this.metamaskCompatibilityMode || this.metaMaskWalletHasAnnounced) return
-		this.announceInterceptorAsMetaMask(this.getInterceptorProvider())
+		this.announceInterceptorAsMetaMask(this.ensureInterceptorProviderInjected())
 	}
 
-	private readonly getInterceptorProvider = () => {
+	// Injects the Interceptor and connects its signer when a page or wallet has replaced window.ethereum, so that announcements never offer another wallet's provider.
+	private readonly ensureInterceptorProviderInjected = () => {
 		if (inpageWindow.ethereum === undefined || !inpageWindow.ethereum.isInterceptor) this.injectEthereumIntoWindow()
 		const provider = inpageWindow.ethereum
 		if (provider === undefined) throw new Error('The Interceptor provider was not initialized')
@@ -1939,7 +1940,7 @@ class InterceptorMessageListener {
 
 	private readonly onPageLoad = () => {
 		const announceInterceptor = () => {
-			window.dispatchEvent(new CustomEvent('eip6963:announceProvider', { detail: Object.freeze({ info: INTERCEPTOR_PROVIDER_INFO, provider: this.getInterceptorProvider() }) }))
+			window.dispatchEvent(new CustomEvent('eip6963:announceProvider', { detail: Object.freeze({ info: INTERCEPTOR_PROVIDER_INFO, provider: this.ensureInterceptorProviderInjected() }) }))
 		}
 		window.addEventListener('eip6963:requestProvider', () => {
 			announceInterceptor()

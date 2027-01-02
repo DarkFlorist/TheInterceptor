@@ -3,6 +3,8 @@ export function isIgnorablePortLifecycleError(error: Error) {
 		|| error.message.includes('The message port closed before a response was received')
 		|| error.message.includes('Could not establish connection. Receiving end does not exist')
 		|| error.message.includes('Attempting to use a disconnected port object')
+		// Firefox's wording for the same condition
+		|| error.message.includes('Attempt to postMessage on disconnected port')
 		|| error.message.includes('Extension context invalidated')
 }
 
