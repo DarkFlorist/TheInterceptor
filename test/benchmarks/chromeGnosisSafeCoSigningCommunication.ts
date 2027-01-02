@@ -1,6 +1,6 @@
 import { getGnosisSafeUiScreenshotSettings } from './gnosisSafeUiScreenshotSettings.js'
 import { createBrowserSimulationRpc, type JsonRpcRequest } from '../fixtures/browserSimulationRpc.js'
-import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { GNOSIS_SAFE_ABI, createGnosisSafeTx, gnosisSafeTxToTypedDataJson } from '../../app/ts/gnosisSafe/gnosisSafeCore.js'
@@ -16,6 +16,7 @@ import { hashTypedData, privateKeyToAccount } from '../../app/ts/utils/ethereumP
 import { encodeStorageReaderCall } from '../../app/ts/simulation/storageReader.js'
 import { closeTarget, connectTarget, createTargetPage, launchChromeSession, readExtensionLargeStateValue, waitForInterceptorExtensionServiceWorker, waitForPerformanceMarks, waitForRegisteredContentScripts, waitForTargetByUrl, waitForTargetGone } from './chromeHarness.js'
 import type { CdpConnection } from './chromeHarness.js'
+import { waitForBrowserCondition } from './browserHarnessUtils.js'
 
 const safeAppsTypedMessage = process.argv.includes('--safe-apps-typed-message')
 const safeAppsMessage = process.argv.includes('--safe-apps-message') || safeAppsTypedMessage
@@ -667,6 +668,8 @@ async function main() {
 			const untrustedImportTargetId = await createTargetPage(chrome.browserConnection, `chrome-extension://${ extensionId }/html3/settingsViewV3.html`)
 			const untrustedImportConnection = await connectTarget(chrome.browserDebugPort, untrustedImportTargetId)
 			try {
+				// A new target can still show its initial about:blank document, which has no extension APIs, when the debugger connects.
+				await waitForBrowserCondition(async () => await untrustedImportConnection.evaluate<boolean>(`typeof browser !== 'undefined' && typeof browser.runtime?.sendMessage === 'function'`), 'settings page extension runtime')
 				const rejected = await untrustedImportConnection.evaluate<{ state: string, message?: string, review?: unknown }>(`browser.runtime.sendMessage({ method: 'popup_importSimulationStack', data: JSON.parse(${ JSON.stringify(sharedStackJson) }) })`)
 				if (rejected.state !== 'error' || rejected.review !== undefined || rejected.message !== 'Import stacks from the extension stack page.') throw new Error('A non-stack document was allowed to import or start a SAFE review')
 			} finally {
@@ -796,12 +799,12 @@ async function main() {
 			if (safeSignerRequests.length !== 1) {
 				throw new Error(`Sealwort forwarded ${ safeSignerRequests.length.toString() } Gnosis Safe signing requests instead of one`)
 			}
+			// Chrome reserves the final filename with an empty file while the download is running, so wait for its completion event instead of the filename.
+			let downloadCompleted = false
+			chrome.browserConnection.on('Browser.downloadProgress', (event) => { if (isRecord(event) && event.state === 'completed') downloadCompleted = true })
 			await pageConnection.evaluate('globalThis.__sealwortFixture.download()')
 			await waitForText(pageConnection, 'Updated Gnosis Safe stack downloaded.')
-			await waitForCondition(async () => {
-				const filenames = await readdir(downloadDirectory)
-				return filenames.some((filename) => filename === 'interceptor-safe-stack.json')
-			}, 10_000, 'downloaded Gnosis Safe stack')
+			await waitForCondition(() => downloadCompleted, 10_000, 'downloaded Gnosis Safe stack')
 			const downloadedStackPath = path.join(downloadDirectory, 'interceptor-safe-stack.json')
 			const downloadedStackJson = await readFile(downloadedStackPath, 'utf8')
 			const downloadedStack = GnosisSafeStackExport.parse(JSON.parse(downloadedStackJson))

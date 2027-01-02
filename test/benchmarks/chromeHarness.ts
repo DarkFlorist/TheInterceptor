@@ -5,6 +5,7 @@ import { prepareDocumentResponse } from './documentRoutes.js'
 import { withBrowserCommandTimeout as bounded } from './browserCommandTimeout.js'
 import { withBrowserFixtureSetup } from './browserFixtureSetup.js'
 import { waitForBrowserCondition } from './browserHarnessUtils.js'
+import { waitForValue } from '../harness/async.js'
 import type { BrowserSession, DocumentRoute } from './browserTypes.js'
 import { spawn } from 'child_process'
 import { access, mkdir, mkdtemp, readFile, rm } from 'fs/promises'
@@ -181,7 +182,9 @@ export class CdpConnection {
 			userGesture: options.userGesture ?? false,
 		})
 		if (result.exceptionDetails !== undefined) {
-			throw new Error(result.exceptionDetails.text ?? result.exceptionDetails.exception?.description ?? 'Runtime.evaluate failed')
+			// Chrome's text is often only "Uncaught", so the description is needed to tell which error was thrown.
+			const { text, exception } = result.exceptionDetails
+			throw new Error([text, exception?.description].filter((part) => part !== undefined).join(' ') || 'Runtime.evaluate failed')
 		}
 		return result.result.value
 	}
@@ -217,13 +220,16 @@ export async function waitForTargetGone(browserDebugPort: number, predicate: (ta
 	await waitForCondition(async () => (await readTargets(browserDebugPort)).some(predicate) === false, timeoutMs, label)
 }
 
-async function waitForDevToolsActivePort(profileDir: string, timeoutMs: number) {
+// Chrome creates the file before it writes the port line into it, so a missing file and an unfinished first line both mean that the port is not known yet.
+export async function waitForDevToolsActivePort(profileDir: string, timeoutMs: number) {
 	const portFile = path.join(profileDir, 'DevToolsActivePort')
-	await waitForCondition(async () => await access(portFile).then(() => true).catch(() => false), timeoutMs, 'DevToolsActivePort file')
-	const contents = await readFile(portFile, 'utf8')
-	const [portLine] = contents.trim().split('\n')
+	const portLine = await waitForValue(async () => {
+		if (!await access(portFile).then(() => true).catch(() => false)) return undefined
+		const contents = await readFile(portFile, 'utf8')
+		return contents.includes('\n') ? contents.split('\n')[0] : undefined
+	}, { timeoutMs, intervalMs: 50, description: 'the port in the DevToolsActivePort file' })
 	const browserDebugPort = Number(portLine)
-	if (!Number.isFinite(browserDebugPort)) throw new Error(`Chrome wrote an invalid remote debugging port: ${ portLine }`)
+	if (!Number.isInteger(browserDebugPort) || browserDebugPort <= 0) throw new Error(`Chrome wrote an invalid remote debugging port: ${ portLine }`)
 	return browserDebugPort
 }
 
