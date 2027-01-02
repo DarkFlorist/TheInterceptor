@@ -207,6 +207,16 @@ export async function updateInterceptorAccessViewWithPendingRequests() {
 	} })
 }
 
+// A page reports its wallet again while it settles, most often right after a reload. Nothing has been asked of the wallet yet at that point, so a state that was replaced during the read is read again instead of failing the page's request.
+async function readConfirmedSignerState(websiteTabConnections: WebsiteTabConnections, tabId: number) {
+	for (;;) {
+		const signerStateToken = await waitForConfirmedSignerStateToken(websiteTabConnections, tabId)
+		if (signerStateToken === undefined) return undefined
+		const tabState = await getTabState(tabId)
+		if (isSignerStateTokenCurrent(websiteTabConnections, signerStateToken)) return { signerStateToken, tabState }
+	}
+}
+
 async function requestSignerAccountsFromSigner(
 	websiteTabConnections: WebsiteTabConnections,
 	socket: WebsiteSocket,
@@ -215,10 +225,9 @@ async function requestSignerAccountsFromSigner(
 	options: SignerAccountRefreshOptions = {},
 ) {
 	return await serializeSignerAccountRequest(websiteTabConnections, socket.tabId, async () => {
-		const signerStateToken = await waitForConfirmedSignerStateToken(websiteTabConnections, socket.tabId)
-		if (signerStateToken === undefined) return { accounts: [], error: signerUnavailableError }
-		const tabState = await getTabState(socket.tabId)
-		if (!isSignerStateTokenCurrent(websiteTabConnections, signerStateToken)) return { accounts: [], error: signerConnectionReplacedError }
+		const signerState = await readConfirmedSignerState(websiteTabConnections, socket.tabId)
+		if (signerState === undefined) return { accounts: [], error: signerUnavailableError }
+		const { signerStateToken, tabState } = signerState
 		if (onlyIfUnavailable && tabState.signerAccounts.length !== 0) return { accounts: tabState.signerAccounts, error: undefined }
 
 		const future = new Future<ErrorWithCodeAndOptionalData | undefined>

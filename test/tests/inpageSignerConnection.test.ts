@@ -191,6 +191,64 @@ describe('inpage signer connection, account discovery and chain switching', () =
 		assert.equal(secondGeneration > firstGeneration, true)
 	})
 
+	test('reports a new wallet connection only after the wallet had disconnected', async () => {
+		const connectedToSignerParams: (readonly unknown[])[] = []
+		const { fakeWindow, emitSignerEvent, signerRequests } = createFakeWindow({
+			handleRequest: (request) => {
+				if (request.method === 'connected_to_signer') connectedToSignerParams.push(request.params ?? [])
+				return false
+			},
+		})
+		const countChainReads = () => signerRequests.filter((method) => method === 'eth_chainId').length
+
+		await withFakeInpageWindow(fakeWindow, 'repeated-connect-event', async () => {
+			await waitFor(() => countChainReads() === 1)
+			emitSignerEvent('connect', { chainId: '0x1' })
+			await waitFor(() => countChainReads() === 2)
+			assert.equal(connectedToSignerParams.length, 1)
+
+			emitSignerEvent('disconnect', { code: 4900, message: 'Disconnected' })
+			emitSignerEvent('connect', { chainId: '0x1' })
+			await waitFor(() => connectedToSignerParams.length === 3)
+		})
+
+		assert.deepEqual(connectedToSignerParams.map(([connected]) => connected), [true, false, true])
+	})
+
+	test('reports a wallet network event only when the background does not know the network yet', async () => {
+		const reportedChains: unknown[] = []
+		const chainSwitchReplies: unknown[] = []
+		const { fakeWindow, emitSignerEvent, sendBackgroundMessage } = createFakeWindow({
+			handleRequest: (request, sendBackgroundReply) => {
+				if (request.method === 'signer_chainChanged') reportedChains.push(request.params?.[0])
+				if (request.method !== 'wallet_switchEthereumChain_reply') return false
+				chainSwitchReplies.push(request.params?.[0])
+				sendBackgroundReply({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: 'wallet_switchEthereumChain_reply', result: '0x' })
+				return true
+			},
+			handleSignerRequest: ({ method }) => {
+				if (method === 'wallet_switchEthereumChain') return Promise.resolve(null)
+				return method === 'eth_chainId' ? Promise.resolve('0x2') : undefined
+			},
+		})
+
+		await withFakeInpageWindow(fakeWindow, 'repeated-chain-event', async () => {
+			await waitFor(() => reportedChains.length === 1)
+			sendBackgroundMessage({ interceptorApproved: true, type: 'result', method: 'request_signer_to_wallet_switchEthereumChain', walletSwitchRequestId: 'test-switch', result: '0x2' })
+			await waitFor(() => chainSwitchReplies.length === 1)
+			emitSignerEvent('chainChanged', '0x2')
+			emitSignerEvent('chainChanged', '0x3')
+			emitSignerEvent('chainChanged', '0x3')
+			emitSignerEvent('chainChanged', '0x2')
+			await waitFor(() => reportedChains.length === 3)
+			// The background asks when it did not apply a switch, so its question is answered even for a network already reported.
+			sendBackgroundMessage({ interceptorApproved: true, type: 'result', method: 'request_signer_chainId', result: [] })
+			await waitFor(() => reportedChains.length === 4)
+		})
+
+		assert.deepEqual(reportedChains.slice(1), ['0x3', '0x2', '0x2'])
+	})
+
 	test('settles a pending chain switch when the signer provider changes', async () => {
 		const chainSwitchReplies: unknown[] = []
 		let chainSwitchRequestCount = 0
@@ -223,7 +281,7 @@ describe('inpage signer connection, account discovery and chain switching', () =
 				result: '0x2',
 			})
 			await waitFor(() => chainSwitchRequestCount === 1)
-			emitSignerEvent('connect', { chainId: '0x1' })
+			emitSignerEvent('disconnect', { code: 4900, message: 'Disconnected' })
 			await waitFor(() => chainSwitchReplies.length === 1)
 		})
 

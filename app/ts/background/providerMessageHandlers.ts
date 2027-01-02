@@ -6,7 +6,7 @@ import { EthereumAccountsReply, EthereumChainReply } from '../types/JsonRpc-type
 import { activateAddressSelection, changeActiveAddressAndChain } from './activeSettings.js'
 import { getSocketFromPort, isTopFramePort, sendInternalWindowMessage, sendPopupMessageToOpenWindows } from './backgroundUtils.js'
 import { updatePendingRequestWaitingForSigner } from './requestStateStorage.js'
-import { setDefaultSignerName, updateTabState } from './tabStorage.js'
+import { getTabState, setDefaultSignerName, updateTabState } from './tabStorage.js'
 import { getRpcNetworkForChain } from './rpcListStorage.js'
 import { getMetamaskCompatibilityMode, requireSettingsWithReadableNetwork } from './settings.js'
 import { applyWalletSwitchReply } from './walletSwitch.js'
@@ -21,7 +21,7 @@ import { modifyObject } from '../utils/typescript.js'
 import { sendSubscriptionReplyOrCallBackToPort } from './messageSending.js'
 import type { SimulationServicesOwner } from '../simulation/serviceLifecycle.js'
 import { isSignerMissing } from '../utils/signerMetadata.js'
-import { beginSignerStateConfirmation, clearSignerDerivedTabState, confirmSignerState, doesSignerStateTokenMatchIdentity, getConfirmedSignerStateToken, isCurrentWebsiteConnection, isSignerStateTokenCurrent, runSignerStateOperation, signerConnectionReplacedError, tabHasApprovedWebsiteConnection, type SignerStateToken } from './signerStateOwnership.js'
+import { beginSignerStateConfirmation, clearSignerDerivedTabState, confirmSignerState, doesSignerStateTokenMatchIdentity, getConfirmedSignerStateToken, isCurrentWebsiteConnection, isSignerStateTokenCurrent, runSignerStateOperation, sendCallbackToConfirmedSignerOwner, signerConnectionReplacedError, tabHasApprovedWebsiteConnection, type SignerStateToken } from './signerStateOwnership.js'
 import { getConfiguredSigningGnosisSafe, getSigningAddressSelectionTransition } from './signingAddressSelection.js'
 import { getWalletSelectedAccount } from '../utils/activeAddressSelection.js'
 import { getActiveAddressEntryForChain } from './metadataUtils.js'
@@ -203,12 +203,46 @@ export async function signerChainChanged(simulationServicesOwner: SimulationServ
 	})
 }
 
+const WALLET_SIGNING_METHODS: ReadonlySet<string> = new Set([
+	'eth_sendTransaction',
+	'eth_sendRawTransaction',
+	'personal_sign',
+	'eth_signTypedData',
+	'eth_signTypedData_v1',
+	'eth_signTypedData_v2',
+	'eth_signTypedData_v3',
+	'eth_signTypedData_v4',
+])
+
+export const isWalletSigningMethod = (method: string) => WALLET_SIGNING_METHODS.has(method)
+
+// Wallets keep a network per website while the Interceptor has one active network. Another website may have moved it since this tab's wallet last reported, so return to the network the wallet will sign on before the request is reviewed.
+export async function activateNetworkOfSigningTab(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, tabId: number) {
+	await runSignerStateOperation(websiteTabConnections, tabId, async () => {
+		const signerStateToken = getConfirmedSignerStateToken(websiteTabConnections, tabId)
+		if (signerStateToken === undefined) return
+		const settings = await requireSettingsWithReadableNetwork()
+		if (settings.simulationMode) return
+		const { signerChain } = await getTabState(tabId)
+		if (signerChain === undefined || signerChain === settings.activeRpcNetwork.chainId) return
+		await changeSignerChain(simulationServicesOwner, websiteTabConnections, signerStateToken, signerChain, 'hasAccess')
+	})
+}
+
 export async function walletSwitchEthereumChainReply(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, port: browser.runtime.Port, request: ProviderMessage, _approval: ApprovalState, _activeAddress: bigint | undefined) {
 	const returnValue = { type: 'result' as const, method: 'wallet_switchEthereumChain_reply' as const, result: '0x' as const }
 	const params = WalletSwitchEthereumChainReply.parse(request).params[0]
-	await applyWalletSwitchReply(websiteTabConnections, port, params, async (token, chainId, rpc) => {
-		await changeSignerChain(simulationServicesOwner, websiteTabConnections, token, chainId, 'hasAccess', rpc)
-	})
+	let networkApplied = false
+	try {
+		await applyWalletSwitchReply(websiteTabConnections, port, params, async (token, chainId, rpc) => {
+			await changeSignerChain(simulationServicesOwner, websiteTabConnections, token, chainId, 'hasAccess', rpc)
+			networkApplied = true
+		})
+	} finally {
+		// The page takes an accepted switch as reported and drops the wallet's own event for it. When the switch was not applied, for example because the reply came after the deadline, read the wallet's network again so the tab does not keep the old one.
+		const socket = getSocketFromPort(port)
+		if (params.accept && !networkApplied && socket !== undefined) sendCallbackToConfirmedSignerOwner(websiteTabConnections, socket.tabId, { method: 'request_signer_chainId', result: [] })
+	}
 	return returnValue
 }
 

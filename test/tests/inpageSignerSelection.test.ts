@@ -568,6 +568,51 @@ describe('inpage signer selection between injected, aggregated and EIP-6963 anno
 		}
 	})
 
+	test('reads Ambire accounts on a page that looks for wallets with EIP-6963, without prompting in the wallet', async () => {
+		const account = '0x1111111111111111111111111111111111111111'
+		const walletRequests: string[] = []
+		const { fakeWindow, sendBackgroundMessage, backgroundEthAccountsReplies } = createFakeWindow({
+			handleRequest: (request, reply) => {
+				if (request.method !== 'eth_accounts') return false
+				reply({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: 'eth_accounts', result: [account] })
+				return true
+			},
+		})
+		// Modelled on Ambire 7.3.2: window.ethereum cannot be replaced, and every read returns a new proxy that gates account checks until eth_requestAccounts was called through it.
+		const wallet = {
+			isAmbire: true,
+			isMetaMask: true,
+			isConnected: () => true,
+			request: async ({ method }: { method: string }): Promise<unknown> => {
+				walletRequests.push(method)
+				return method === 'eth_chainId' ? '0x1' : [account]
+			},
+			on: () => wallet,
+			removeListener: () => wallet,
+		}
+		let gateOpen = false
+		const gate = (request: typeof wallet.request): typeof wallet.request => async (methodAndParams) => {
+			if (!gateOpen && methodAndParams.method === 'eth_accounts') return []
+			const result = await request(methodAndParams)
+			if (methodAndParams.method === 'eth_requestAccounts') gateOpen = true
+			return result
+		}
+		Object.defineProperty(fakeWindow, 'ethereum', {
+			configurable: false,
+			get: () => new Proxy(wallet, { get: (target, property, receiver) => property === 'request' ? gate(target.request) : Reflect.get(target, property, receiver) }),
+			set: () => undefined,
+		})
+
+		await withFakeInpageWindow(fakeWindow, 'ambire-account-gate', async () => {
+			await waitFor(() => walletRequests.includes('eth_chainId'))
+			sendBackgroundMessage({ interceptorApproved: true, type: 'result', method: 'request_signer_to_eth_accounts', result: [] })
+			await waitFor(() => backgroundEthAccountsReplies.length > 0)
+			assert.deepEqual(backgroundEthAccountsReplies[0]?.accounts, [account])
+			assert.deepEqual(await getPageProvider(fakeWindow).request({ method: 'eth_accounts' }), [account])
+		})
+		assert.equal(walletRequests.includes('eth_requestAccounts'), false)
+	})
+
 	test('reports unusable-root NoSigner before EIP-6963 MetaMask recovery', async () => {
 		const connectedSignerNames: unknown[] = []
 		const { fakeWindow, fakeSigner, signerRequests } = createFakeWindow({
