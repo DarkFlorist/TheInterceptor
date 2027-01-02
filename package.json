@@ -23,6 +23,7 @@
 		"benchmark:rpc-rejection:firefox": "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 bun ./test/benchmarks/rpcRejection.ts --browser=firefox",
 		"test:chrome-rpc-recovery": "bun ./test/benchmarks/chromeRpcRecovery.ts",
 		"test:chrome-communication": "bun ./test/benchmarks/chromeCommunication.ts",
+		"test:chrome-prerender": "bun ./test/benchmarks/chromePrerender.ts",
 		"test:chrome-signing-communication": "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 bun ./test/benchmarks/walletSigning.ts --browser=chrome",
 		"test:chrome-gnosis-safe-cosigning-communication": "bun ./test/benchmarks/chromeGnosisSafeCoSigningCommunication.ts",
 		"test:firefox-provider-injection": "bun ./test/benchmarks/providerInjection.ts --browser=firefox",
