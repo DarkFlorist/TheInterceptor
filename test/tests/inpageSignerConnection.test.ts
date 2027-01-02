@@ -191,6 +191,30 @@ describe('inpage signer connection, account discovery and chain switching', () =
 		assert.equal(secondGeneration > firstGeneration, true)
 	})
 
+	test('reports a new wallet connection only after the wallet had disconnected', async () => {
+		const connectedToSignerParams: (readonly unknown[])[] = []
+		const { fakeWindow, emitSignerEvent, signerRequests } = createFakeWindow({
+			handleRequest: (request) => {
+				if (request.method === 'connected_to_signer') connectedToSignerParams.push(request.params ?? [])
+				return false
+			},
+		})
+		const countChainReads = () => signerRequests.filter((method) => method === 'eth_chainId').length
+
+		await withFakeInpageWindow(fakeWindow, 'repeated-connect-event', async () => {
+			await waitFor(() => countChainReads() === 1)
+			emitSignerEvent('connect', { chainId: '0x1' })
+			await waitFor(() => countChainReads() === 2)
+			assert.equal(connectedToSignerParams.length, 1)
+
+			emitSignerEvent('disconnect', { code: 4900, message: 'Disconnected' })
+			emitSignerEvent('connect', { chainId: '0x1' })
+			await waitFor(() => connectedToSignerParams.length === 3)
+		})
+
+		assert.deepEqual(connectedToSignerParams.map(([connected]) => connected), [true, false, true])
+	})
+
 	test('settles a pending chain switch when the signer provider changes', async () => {
 		const chainSwitchReplies: unknown[] = []
 		let chainSwitchRequestCount = 0
@@ -223,7 +247,7 @@ describe('inpage signer connection, account discovery and chain switching', () =
 				result: '0x2',
 			})
 			await waitFor(() => chainSwitchRequestCount === 1)
-			emitSignerEvent('connect', { chainId: '0x1' })
+			emitSignerEvent('disconnect', { code: 4900, message: 'Disconnected' })
 			await waitFor(() => chainSwitchReplies.length === 1)
 		})
 

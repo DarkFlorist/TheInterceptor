@@ -6,7 +6,7 @@ import { EthereumAccountsReply, EthereumChainReply } from '../types/JsonRpc-type
 import { activateAddressSelection, changeActiveAddressAndChain } from './activeSettings.js'
 import { getSocketFromPort, isTopFramePort, sendInternalWindowMessage, sendPopupMessageToOpenWindows } from './backgroundUtils.js'
 import { updatePendingRequestWaitingForSigner } from './requestStateStorage.js'
-import { setDefaultSignerName, updateTabState } from './tabStorage.js'
+import { getTabState, setDefaultSignerName, updateTabState } from './tabStorage.js'
 import { getRpcNetworkForChain } from './rpcListStorage.js'
 import { getMetamaskCompatibilityMode, requireSettingsWithReadableNetwork } from './settings.js'
 import { applyWalletSwitchReply } from './walletSwitch.js'
@@ -200,6 +200,32 @@ export async function signerChainChanged(simulationServicesOwner: SimulationServ
 		// The origin or an approved connection in this tab authorized the callback above.
 		await changeSignerChain(simulationServicesOwner, websiteTabConnections, signerStateToken, signerChain, 'hasAccess')
 		return returnValue
+	})
+}
+
+const WALLET_SIGNING_METHODS: ReadonlySet<string> = new Set([
+	'eth_sendTransaction',
+	'eth_sendRawTransaction',
+	'personal_sign',
+	'eth_signTypedData',
+	'eth_signTypedData_v1',
+	'eth_signTypedData_v2',
+	'eth_signTypedData_v3',
+	'eth_signTypedData_v4',
+])
+
+export const isWalletSigningMethod = (method: string) => WALLET_SIGNING_METHODS.has(method)
+
+// Wallets keep a network per website while the Interceptor has one active network. Another website may have moved it since this tab's wallet last reported, so return to the network the wallet will sign on before the request is reviewed.
+export async function activateNetworkOfSigningTab(simulationServicesOwner: SimulationServicesOwner, websiteTabConnections: WebsiteTabConnections, tabId: number) {
+	await runSignerStateOperation(websiteTabConnections, tabId, async () => {
+		const signerStateToken = getConfirmedSignerStateToken(websiteTabConnections, tabId)
+		if (signerStateToken === undefined) return
+		const settings = await requireSettingsWithReadableNetwork()
+		if (settings.simulationMode) return
+		const { signerChain } = await getTabState(tabId)
+		if (signerChain === undefined || signerChain === settings.activeRpcNetwork.chainId) return
+		await changeSignerChain(simulationServicesOwner, websiteTabConnections, signerStateToken, signerChain, 'hasAccess')
 	})
 }
 

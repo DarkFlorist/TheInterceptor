@@ -738,6 +738,8 @@ class InterceptorMessageListener {
 	private fallbackSignerWindowEthereumRequest: EthereumRequest | undefined = undefined
 	private extensionMessagePort: MessagePort | undefined = undefined
 	private readonly subscribedSignerProviders = new WeakSet<object>()
+	// Wallets that are connected as far as their own events tell, so a repeated 'connect' event is not taken for a new connection.
+	private readonly connectedSignerProviders = new WeakSet<object>()
 	private readonly rejectedSignerProviders = new WeakSet<object>()
 	private announcedMetaMaskUuid: string | undefined = undefined
 	private announcedMetaMaskProvider: WindowEthereum | undefined = undefined
@@ -998,10 +1000,18 @@ class InterceptorMessageListener {
 				this.sendInternalMessageToBackgroundPage({ method: 'eth_accounts_reply', params: [{ type: 'success', accounts: this.signerAccounts, requestAccounts: false, signerProviderGeneration: this.signerProviderGeneration }] })
 			})
 			register('connect', (_connectInfo: ProviderConnectInfo) => {
+				const wasConnected = this.connectedSignerProviders.has(provider)
+				this.connectedSignerProviders.add(provider)
 				if (this.signerWindowEthereumProvider !== provider) return
+				// Ambire repeats this event whenever its tab is selected. Reporting the same wallet as a new connection would discard its known accounts and network, so only its network is read again.
+				if (wasConnected) {
+					void this.requestChainIdFromSigner().catch((error: unknown) => this.reportSignerDiscoveryError('refresh signer chain', error))
+					return
+				}
 				this.connectToSigner(signerName)
 			})
 			register('disconnect', (_error: ProviderRpcError) => {
+				this.connectedSignerProviders.delete(provider)
 				if (this.signerWindowEthereumProvider !== provider) return
 				const signerProviderGeneration = this.advanceSignerProviderGeneration()
 				this.sendInternalMessageToBackgroundPage({ method: 'connected_to_signer', params: [false, signerName, signerProviderGeneration] })
@@ -1047,6 +1057,7 @@ class InterceptorMessageListener {
 			const signerRemoveListener = provider.removeListener.bind(provider)
 			const connected = provider.isConnected === undefined || provider.isConnected()
 			if (!this.trySubscribeToSignerEvents(provider, signerName, signerOn, signerRemoveListener)) return undefined
+			if (connected) this.connectedSignerProviders.add(provider)
 			return { provider, connected, request }
 		} catch (error: unknown) {
 			this.reportSignerDiscoveryError('prepare signer provider', error)

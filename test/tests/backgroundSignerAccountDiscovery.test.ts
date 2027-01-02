@@ -499,6 +499,46 @@ describe('background signer account discovery and page ownership', () => {
 		}
 	})
 
+	test('returns to the network of the requesting website\'s wallet before a signing request is reviewed', async () => {
+		installBackgroundBrowserMockForTest()
+		const { changeSimulationMode, handleInterceptedRequest, requireSettingsWithReadableNetwork, updateTabState, updateWebsiteAccess, websiteSocketToString } = await loadModules()
+		const { setRpcListAndNotifyPages } = await import('../../app/ts/background/rpcList.js')
+		const { changeActiveAddressAndChain } = await import('../../app/ts/background/activeSettings.js')
+		const website = { websiteOrigin: 'https://example.test', icon: undefined, title: undefined }
+		const account = 0x6161616161616161616161616161616161616161n
+		const walletChainId = 2n
+		const socket = { tabId: 1, connectionName: 62n }
+		const { simulationServicesOwner } = createEthereumWithGetBlockCounter({ count: 0 })
+		const otherWebsitesNetwork = (await requireSettingsWithReadableNetwork()).activeRpcNetwork
+		await setRpcListAndNotifyPages([otherWebsitesNetwork, { ...otherWebsitesNetwork, chainId: walletChainId, name: 'Wallet network', httpsRpc: 'https://wallet-network.example.test', primary: true }])
+		await updateTabState(socket.tabId, (previous) => ({ ...previous, signerName: 'Ambire', signerConnected: true, signerAccounts: [account], activeSigningAddress: account, signerChain: walletChainId }))
+		const { port } = createPort(socket.tabId, undefined, 0, socket.connectionName)
+		const websiteTabConnections: WebsiteTabConnections = new Map([[socket.tabId, {
+			...confirmedSignerOwnership(socket),
+			connections: { [websiteSocketToString(socket)]: { port, socket, websiteOrigin: website.websiteOrigin, approved: true, wantsToConnect: true } },
+		}]])
+		for (const { method, simulationMode, access, expectedChainId } of [
+			{ method: 'personal_sign', simulationMode: false, access: true, expectedChainId: walletChainId },
+			{ method: 'eth_sendTransaction', simulationMode: false, access: true, expectedChainId: walletChainId },
+			{ method: 'personal_sign', simulationMode: true, access: true, expectedChainId: otherWebsitesNetwork.chainId },
+			{ method: 'personal_sign', simulationMode: false, access: false, expectedChainId: otherWebsitesNetwork.chainId },
+			{ method: 'eth_chainId', simulationMode: false, access: true, expectedChainId: otherWebsitesNetwork.chainId },
+		]) {
+			await updateWebsiteAccess(() => [{ website, access, addressAccess: [{ address: account, access }] }])
+			await changeSimulationMode({ simulationMode, activeSimulationAddress: account, activeSigningAddress: account })
+			await changeActiveAddressAndChain(simulationServicesOwner, websiteTabConnections, { simulationMode, rpcNetwork: otherWebsitesNetwork })
+			// The unreadable parameters end a signing request right after it was routed, without opening a confirmation.
+			await handleInterceptedRequest(port, website.websiteOrigin, website, simulationServicesOwner, socket, {
+				interceptorRequest: true,
+				usingInterceptorWithoutSigner: false,
+				uniqueRequestIdentifier: { requestId: 320, requestSocket: socket },
+				method,
+				params: [],
+			}, websiteTabConnections, noopPublishRpcConnectionStatus)
+			assert.equal((await requireSettingsWithReadableNetwork()).activeRpcNetwork.chainId, expectedChainId, `${ method }, simulationMode=${ simulationMode }, access=${ access }`)
+		}
+	})
+
 	test('rejects stale account and chain callbacks from an older signer epoch on the current port', async () => {
 		installBackgroundBrowserMockForTest()
 		const {
