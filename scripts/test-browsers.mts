@@ -12,6 +12,7 @@ export const sharedBrowserScenarios = [
 export const browserSpecificChecks = [
 	{ engine: 'chrome', script: 'test:chrome-gnosis-safe-cosigning-communication', reason: 'Exercises Chrome CDP clipboard grants, MV3 worker storage and signer-window handoff; the Firefox harness does not expose this CDP flow.' },
 	{ engine: 'chrome', script: 'test:chrome-communication', reason: 'Exercises MV3 native MAIN/ISOLATED script registration, IPv6 registration and service-worker startup; Firefox MV2 uses different APIs and a persistent background page.' },
+	{ engine: 'chrome', script: 'test:chrome-prerender', reason: 'Exercises speculation-rules prerendering, which Firefox does not implement.' },
 ] as const
 
 export const browserTestTargets = [

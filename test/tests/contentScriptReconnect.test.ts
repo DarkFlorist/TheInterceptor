@@ -20,6 +20,7 @@ type ContentScriptMockState = {
 	readonly runtime: { lastError: { message?: string } | undefined }
 	readonly getConnectionCount: () => number
 	readonly failNextPost: () => void
+	readonly showPrerenderedPage: () => void
 }
 
 type ContentScriptSource = 'manifest-v2-document-start' | 'standalone-listener'
@@ -28,7 +29,7 @@ let contentScriptMockImportId = 0
 const stubPageWorldProviderSource = 'const metamaskCompatibilityModeAtPageLoad = false // [[metamaskCompatibilityModeAtPageLoad]]'
 const contentScriptListenerGlobalKey = Symbol.for('TheInterceptor.listenContentScript')
 
-async function withContentScriptMock(source: ContentScriptSource, run: (state: ContentScriptMockState) => Promise<void>, legacyListenerDescriptor: PropertyDescriptor | undefined = undefined, metamaskCompatibilityMode = false) {
+async function withContentScriptMock(source: ContentScriptSource, run: (state: ContentScriptMockState) => Promise<void>, legacyListenerDescriptor: PropertyDescriptor | undefined = undefined, metamaskCompatibilityMode = false, startsPrerendered = false) {
 	const browserDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'browser')
 	const addEventListenerDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'addEventListener')
 	const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window')
@@ -45,6 +46,8 @@ async function withContentScriptMock(source: ContentScriptSource, run: (state: C
 	const runtime: { lastError: { message?: string } | undefined } = { lastError: undefined }
 	let connectionCount = 0
 	let shouldFailNextPost = false
+	let prerendering = startsPrerendered
+	const prerenderingChangeListeners: (() => void)[] = []
 
 	const browserMock = {
 		runtime: {
@@ -88,6 +91,8 @@ async function withContentScriptMock(source: ContentScriptSource, run: (state: C
 	Object.defineProperty(globalThis, 'document', { configurable: true, writable: true, value: {
 		head: scriptContainer,
 		documentElement: scriptContainer,
+		get prerendering() { return prerendering },
+		addEventListener: (type: string, listener: () => void) => { if (type === 'prerenderingchange') prerenderingChangeListeners.push(listener) },
 		createElement: () => {
 			const attributes = new Set<string>()
 			return {
@@ -113,7 +118,10 @@ async function withContentScriptMock(source: ContentScriptSource, run: (state: C
 			Function(generatedDocumentStart.source)()
 		}
 		else await import(`../../app/inpage/ts/listenContentScriptBootstrap.js?background-port-recovery-${ contentScriptMockImportId }`)
-		await run({ backgroundMessageListeners, runtimeMessageListeners, disconnectListeners, eventListeners, injectedScripts, postedMessages, connectionNames, runtime, getConnectionCount: () => connectionCount, failNextPost: () => { shouldFailNextPost = true } })
+		await run({ backgroundMessageListeners, runtimeMessageListeners, disconnectListeners, eventListeners, injectedScripts, postedMessages, connectionNames, runtime, getConnectionCount: () => connectionCount, failNextPost: () => { shouldFailNextPost = true }, showPrerenderedPage: () => {
+			prerendering = false
+			for (const listener of prerenderingChangeListeners) listener()
+		} })
 	} finally {
 		if (browserDescriptor === undefined) Reflect.deleteProperty(globalThis, 'browser')
 		else Object.defineProperty(globalThis, 'browser', browserDescriptor)
@@ -607,6 +615,22 @@ if (process.env.INTERCEPTOR_CONTENT_SCRIPT_RECONNECT_TEST_CHILD === 'true') {
 		})
 	}
 
+
+	for (const source of ['standalone-listener', 'manifest-v2-document-start'] as const) {
+		test(`${ source } connects a prerendered page only once it is shown and then sends its queued requests`, async () => {
+			await withContentScriptMock(source, async ({ eventListeners, postedMessages, getConnectionCount, showPrerenderedPage }) => {
+				await dispatchBridgeRequest(eventListeners, 'eth_requestAccounts')
+				// Longer than the reconnect delay, so a queued request cannot connect the hidden page either.
+				await new Promise((resolve) => setTimeout(resolve, 300))
+				assert.equal(getConnectionCount(), 0)
+				assert.deepEqual(postedMessages, [])
+
+				showPrerenderedPage()
+				assert.equal(getConnectionCount(), 1)
+				assert.deepEqual(postedMessages.map((message) => getPostedBridgeRequestMethod(message)), ['eth_requestAccounts'])
+			}, undefined, false, true)
+		})
+	}
 
 	for (const source of ['standalone-listener', 'manifest-v2-document-start'] as const) {
 		test(`${ source } accepts a bridge port only from its own window`, async () => {

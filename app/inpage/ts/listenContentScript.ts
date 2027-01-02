@@ -174,10 +174,12 @@ function listenContentScript(connectionName: string | undefined, diagnosticsSour
 		queueUnsettledReplayableRequests()
 		pageHidden = true
 	}
+	// Chrome can prerender a page in a hidden document before the user opens it, and may never show it. The background must not treat such a page as the website in the tab, so the script connects only once the page is shown. Until then its requests stay queued. Other browsers do not have this property.
+	const isPrerendering = () => 'prerendering' in document && document.prerendering === true
 	let connect: () => browser.runtime.Port
 	let reconnectTimer: ReturnType<typeof setTimeout> | undefined
 	const scheduleReconnect = () => {
-		if (reconnectTimer !== undefined) return
+		if (reconnectTimer !== undefined || isPrerendering()) return
 		reconnectTimer = setTimeout(() => {
 			reconnectTimer = undefined
 			if (extensionPort !== undefined) return
@@ -369,7 +371,8 @@ function listenContentScript(connectionName: string | undefined, diagnosticsSour
 		flushPendingBridgeMessages(connectedExtensionPort)
 		return connectedExtensionPort
 	}
-	connect()
+	if (isPrerendering()) document.addEventListener('prerenderingchange', () => connect(), { once: true })
+	else connect()
 	browser.runtime.onMessage.addListener(async (message: unknown) => {
 		if (
 			typeof message !== 'object'

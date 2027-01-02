@@ -131,7 +131,7 @@ For comparisons, build each revision and run the same command with the same brow
 
 Run `bun run test:browsers` after installing browser executables with `bun run install-chrome` and `bun run install-firefox`. The same provider injection/CSP, wallet approval/signing/rejection and RPC permission/reload scenarios run on Chrome MV3 and Firefox MV2. Wallet tests use a local signer double and never broadcast transactions.
 
-Add product scenarios to the shared registry in `scripts/test-browsers.mts`. Use `bun run test:browsers --scenario=provider-injection` to select a scenario on both browsers. The explicit Chrome-only communication check exercises MV3 MAIN/ISOLATED registration and service-worker startup, APIs that Firefox MV2 does not use.
+Add product scenarios to the shared registry in `scripts/test-browsers.mts`. Use `bun run test:browsers --scenario=provider-injection` to select a scenario on both browsers. The explicit Chrome-only communication check exercises MV3 MAIN/ISOLATED registration and service-worker startup, APIs that Firefox MV2 does not use. The Chrome-only prerender check (`bun run test:chrome-prerender`) lets Chrome prerender a local page and verifies that the page gets no answer from the Interceptor until it is opened.
 
 The runner builds each browser sequentially, attempts both even after a failure, reports failure if either engine fails and restores the original generated manifest. The paired suite runs through `.github/workflows/browser-tests.yml`. No additional browser-framework dependencies are required. Existing browser-specific aliases select the shared scenario for diagnosis.
 
