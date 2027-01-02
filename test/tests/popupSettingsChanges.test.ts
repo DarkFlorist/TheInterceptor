@@ -660,6 +660,7 @@ describe('popup settings changes', () => {
 			const request = (timeoutMs: number) => changeActiveRpc(services.simulationServicesOwner, connections, rpc, { source: 'dapp', simulationMode: false, signerTabId: 1 }, timeoutMs)
 			const token = getConfirmedSignerStateToken(connections, 1)
 			if (token === undefined) throw new Error('Missing signer token')
+			const countNetworkReads = () => messages.filter(message => message.method === 'request_signer_chainId').length
 			const application = createDeferredValue<void>()
 			let delivery: Promise<void> | undefined
 			if (outcome === 'reply') {
@@ -683,6 +684,7 @@ describe('popup settings changes', () => {
 					}, 'hasAccess', undefined), /Storage write failed/)
 				} finally { Object.defineProperty(browser.storage.local, 'set', { configurable: true, value: originalSet }) }
 				assert.match((await pending).error?.message ?? '', /updating the selected network failed/)
+				assert.equal(countNetworkReads(), 1, 'a switch that could not be applied reads the wallet network again')
 			} else if (outcome === 'reply') {
 				// Delivery has begun, but applying the accepted wallet state can involve slower RPC work.
 				await new Promise(resolve => setTimeout(resolve, 60))
@@ -716,8 +718,10 @@ describe('popup settings changes', () => {
 				await deliver(expiredId)
 				assert.equal(completed, false)
 				assert.deepEqual((await requireSettingsWithReadableNetwork()).activeRpcNetwork, beforeLateReply)
+				assert.equal(countNetworkReads(), 1, 'a late reply reads the wallet network again')
 				await deliver(dappId)
 				await dappSwitch
+				assert.equal(countNetworkReads(), 1, 'an applied switch needs no second read')
 				assert.equal((await requireSettingsWithReadableNetwork()).activeRpcNetwork.httpsRpc, dappRpc.httpsRpc)
 				assert.equal(messages.find(message => message.method === 'wallet_switchEthereumChain' && message.requestId === 55)?.result, null)
 				await deliver(expiredId)

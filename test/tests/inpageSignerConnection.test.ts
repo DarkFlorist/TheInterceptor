@@ -226,7 +226,10 @@ describe('inpage signer connection, account discovery and chain switching', () =
 				sendBackgroundReply({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: 'wallet_switchEthereumChain_reply', result: '0x' })
 				return true
 			},
-			handleSignerRequest: ({ method }) => method === 'wallet_switchEthereumChain' ? Promise.resolve(null) : undefined,
+			handleSignerRequest: ({ method }) => {
+				if (method === 'wallet_switchEthereumChain') return Promise.resolve(null)
+				return method === 'eth_chainId' ? Promise.resolve('0x2') : undefined
+			},
 		})
 
 		await withFakeInpageWindow(fakeWindow, 'repeated-chain-event', async () => {
@@ -237,10 +240,13 @@ describe('inpage signer connection, account discovery and chain switching', () =
 			emitSignerEvent('chainChanged', '0x3')
 			emitSignerEvent('chainChanged', '0x3')
 			emitSignerEvent('chainChanged', '0x2')
-			await waitFor(() => reportedChains.at(-1) === '0x2')
+			await waitFor(() => reportedChains.length === 3)
+			// The background asks when it did not apply a switch, so its question is answered even for a network already reported.
+			sendBackgroundMessage({ interceptorApproved: true, type: 'result', method: 'request_signer_chainId', result: [] })
+			await waitFor(() => reportedChains.length === 4)
 		})
 
-		assert.deepEqual(reportedChains.slice(1), ['0x3', '0x2'])
+		assert.deepEqual(reportedChains.slice(1), ['0x3', '0x2', '0x2'])
 	})
 
 	test('settles a pending chain switch when the signer provider changes', async () => {
