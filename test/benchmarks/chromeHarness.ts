@@ -4,9 +4,10 @@ import { browserEvaluationExpression, parseBrowserEvaluationValue } from './brow
 import { prepareDocumentResponse } from './documentRoutes.js'
 import { withBrowserCommandTimeout as bounded } from './browserCommandTimeout.js'
 import { withBrowserFixtureSetup } from './browserFixtureSetup.js'
+import { markBrowserEvaluationFailure } from './browserEvaluationFailure.js'
 import { waitForBrowserCondition } from './browserHarnessUtils.js'
 import { waitForValue } from '../harness/async.js'
-import type { BrowserSession, DocumentRoute } from './browserTypes.js'
+import type { BrowserLaunchOptions, BrowserSession, DocumentRoute } from './browserTypes.js'
 import { spawn } from 'child_process'
 import { access, mkdir, mkdtemp, readFile, rm } from 'fs/promises'
 import * as fsConstants from 'fs'
@@ -45,10 +46,11 @@ export type ChromeSession = {
 export type LaunchChromeOptions = {
 	profileDir?: string
 	cleanupProfile?: boolean
-}
+} & BrowserLaunchOptions
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const EXTENSION_DIR = path.join(REPO_ROOT, 'app')
+const ISOLATED_WORLD_NAME = 'interceptor-test-harness'
 
 function sleep(ms: number) {
 	return new Promise<void>((resolve) => {
@@ -117,7 +119,9 @@ export class CdpConnection {
 				resolve()
 			}
 			socket.onerror = () => {
-				reject(new Error(`Failed to open CDP websocket ${ this.url }`))
+				const error = new Error(`Failed to open CDP websocket ${ this.url }`)
+				// Chrome refuses a page's endpoint once the page is gone. A page can close between being listed and being used.
+				reject(this.url.includes('/devtools/page/') ? markBrowserEvaluationFailure(error, 'target-closed') : error)
 			}
 		})
 	}
@@ -171,7 +175,7 @@ export class CdpConnection {
 		if (listeners.size === 0) this.eventListeners.delete(eventName)
 	}
 
-	public async evaluate<T = unknown>(expression: string, options: { awaitPromise?: boolean, userGesture?: boolean } = {}) {
+	public async evaluate<T = unknown>(expression: string, options: { awaitPromise?: boolean, userGesture?: boolean, contextId?: number } = {}) {
 		const result = await this.send<{
 			result: { value?: T, type?: string, description?: string, unserializableValue?: string }
 			exceptionDetails?: { text?: string, exception?: { description?: string } }
@@ -180,6 +184,7 @@ export class CdpConnection {
 			awaitPromise: options.awaitPromise ?? true,
 			returnByValue: true,
 			userGesture: options.userGesture ?? false,
+			...options.contextId === undefined ? {} : { contextId: options.contextId },
 		})
 		if (result.exceptionDetails !== undefined) {
 			// Chrome's text is often only "Uncaught", so the description is needed to tell which error was thrown.
@@ -260,7 +265,14 @@ async function findChromeBinary() {
 	throw new Error('Could not find a Chrome/Chromium binary. Run `bun run install-chrome` on Debian/Ubuntu or set CHROME_BIN, then rerun the benchmark.')
 }
 
-function buildChromeArgs(profileDir: string, extensionDir: string) {
+// Chrome loads the listed extensions one after another, so their order here is their installation order.
+export function getChromeExtensionLoadOrder(extensionDir: string, companionExtensions: BrowserLaunchOptions['companionExtensions'] = []) {
+	const directories = (install: 'before-interceptor' | 'after-interceptor') => companionExtensions.filter((companion) => companion.install === install).map(({ directory }) => directory)
+	return [...directories('before-interceptor'), extensionDir, ...directories('after-interceptor')]
+}
+
+function buildChromeArgs(profileDir: string, extensionDir: string, options: BrowserLaunchOptions) {
+	const extensionDirectories = getChromeExtensionLoadOrder(extensionDir, options.companionExtensions).join(',')
 	return [
 		`--user-data-dir=${ profileDir }`,
 		'--remote-debugging-port=0',
@@ -285,14 +297,16 @@ function buildChromeArgs(profileDir: string, extensionDir: string) {
 		'--no-sandbox',
 		'--password-store=basic',
 		'--use-mock-keychain',
-		`--disable-extensions-except=${ extensionDir }`,
-		`--load-extension=${ extensionDir }`,
+		// A mapping to ~NOTFOUND also covers IP address literals, and proxies are off so nothing can resolve names on the browser's behalf.
+		...options.networkAccess === 'loopback-only' ? ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE *.localhost, EXCLUDE 127.0.0.1'] : [],
+		`--disable-extensions-except=${ extensionDirectories }`,
+		`--load-extension=${ extensionDirectories }`,
 		'about:blank',
 	]
 }
 
-function spawnChrome(binary: string, profileDir: string, extensionDir: string) {
-	const args = buildChromeArgs(profileDir, extensionDir)
+function spawnChrome(binary: string, profileDir: string, extensionDir: string, options: BrowserLaunchOptions) {
+	const args = buildChromeArgs(profileDir, extensionDir, options)
 	const useXvfb = process.env.DISPLAY === undefined || process.env.DISPLAY.length === 0
 	const command = useXvfb ? 'xvfb-run' : binary
 	const commandArgs = useXvfb
@@ -470,13 +484,13 @@ export async function waitForBrowserTargets(browserDebugPort: number) {
 }
 
 export async function launchChromeSession(extensionDir = EXTENSION_DIR, options: LaunchChromeOptions = {}): Promise<ChromeSession> {
-	await ensureExtensionDirReady(extensionDir)
+	for (const directory of getChromeExtensionLoadOrder(extensionDir, options.companionExtensions)) await ensureExtensionDirReady(directory)
 	const chromeBinary = await findChromeBinary()
 	const explicitProfileDir = options.profileDir ?? globalThis.process.env.INTERCEPTOR_CHROME_PROFILE_DIR ?? globalThis.process.env.CHROME_USER_DATA_DIR
 	const profileDir = explicitProfileDir ?? await mkdtemp(path.join(os.tmpdir(), 'interceptor-chrome-profile-'))
 	const cleanupProfile = options.cleanupProfile ?? explicitProfileDir === undefined
 	if (explicitProfileDir !== undefined) await mkdir(profileDir, { recursive: true })
-	const process = spawnChrome(chromeBinary, profileDir, extensionDir)
+	const process = spawnChrome(chromeBinary, profileDir, extensionDir, options)
 	let stdout = ''
 	let stderr = ''
 	const capture = (chunk: Buffer, buffer: string) => {
@@ -538,8 +552,8 @@ export async function connectStillOpenChromePages<Target extends { readonly id: 
 	return pages.flatMap((page) => page === undefined ? [] : [page])
 }
 
-export async function launchChromeBrowserSession(extensionDirectory?: string): Promise<BrowserSession> {
-	const chrome = await launchChromeSession(extensionDirectory)
+export async function launchChromeBrowserSession(extensionDirectory?: string, options: BrowserLaunchOptions = {}): Promise<BrowserSession> {
+	const chrome = await launchChromeSession(extensionDirectory, options)
 	try {
 		const worker = await waitForInterceptorExtensionServiceWorker(chrome.browserDebugPort, 30_000)
 		const extensionUrl = new URL(worker.url)
@@ -583,9 +597,27 @@ export async function launchChromeBrowserSession(extensionDirectory?: string): P
 			let connection = connections.get(id)
 			if (connection === undefined) { connection = await connectTarget(chrome.browserDebugPort, id); connections.set(id, connection) }
 			const active = connection
+			const activate = async () => { await bounded(active.send('Page.bringToFront'), 'Chrome page activation') }
 			return {
 				id, url,
 				evaluate: async <T = unknown>(expression: string, timeoutMs?: number) => { checkRoutes(); return parseBrowserEvaluationValue<T>(await bounded(active.evaluate<unknown>(browserEvaluationExpression(expression)), 'Chrome evaluation', timeoutMs)) },
+				evaluateIsolated: async <T = unknown>(expression: string, timeoutMs?: number) => {
+					checkRoutes()
+					// Popups and pages the harness did not open have no page domain yet; enabling it again is harmless.
+					await bounded(active.send('Page.enable'), 'Chrome page domain', timeoutMs)
+					const { frameTree } = await bounded(active.send<{ frameTree: { frame: { id: string } } }>('Page.getFrameTree'), 'Chrome frame lookup', timeoutMs)
+					// Chrome keeps one world per name and document, so asking again returns the existing one.
+					const { executionContextId } = await bounded(active.send<{ executionContextId: number }>('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: ISOLATED_WORLD_NAME }), 'Chrome isolated world', timeoutMs)
+					return parseBrowserEvaluationValue<T>(await bounded(active.evaluate<unknown>(browserEvaluationExpression(expression), { contextId: executionContextId }), 'Chrome isolated evaluation', timeoutMs))
+				},
+				activate,
+				clickAt: async (x, y) => {
+					await activate()
+					for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await bounded(active.send('Input.dispatchMouseEvent', { type, x, y, ...type === 'mouseMoved' ? {} : { button: 'left', clickCount: 1 } }), 'Chrome pointer input')
+				},
+				typeText: async (text) => {
+					for (const character of text) for (const event of [{ type: 'keyDown', text: character, key: character }, { type: 'keyUp', key: character }]) await bounded(active.send('Input.dispatchKeyEvent', event), 'Chrome text input')
+				},
 				navigate: async (nextUrl, wait = 'complete') => {
 					checkRoutes()
 					await prepareFixtures(active)

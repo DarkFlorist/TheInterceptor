@@ -9,7 +9,7 @@ function createSession(browser: BrowserEngine, hasDiscoveredDocument = false, do
 	const calls: string[] = []
 	const page = (id: string, url: string): ViewportDriverPage => ({
 		id, url, navigate: async () => undefined, evaluate: async () => undefined,
-		reload: async () => undefined, setViewport: async () => { calls.push('viewport') }, captureScreenshot: async () => '', close: async () => undefined,
+		reload: async () => undefined, setViewport: async () => { calls.push('viewport') }, evaluateIsolated: async () => undefined, activate: async () => undefined, clickAt: async () => undefined, typeText: async () => undefined, captureScreenshot: async () => '', close: async () => undefined,
 	})
 	const control = page('control', `${ browser === 'chrome' ? 'chrome' : 'moz' }-extension://test/html/settingsView.html`)
 	const discoveredPage = page('website', documentUrl)
@@ -104,7 +104,7 @@ for (const browser of ['chrome', 'firefox'] as const) {
 	test(`${ browser } an implicit new extension-page resize freezes fixtures for other unused websites`, async () => {
 		let websiteExists = false
 		const url = `${ browser === 'chrome' ? 'chrome' : 'moz' }-extension://test/popup.html`
-		const page = (id: string, pageUrl: string): ViewportDriverPage => ({ id, url: pageUrl, navigate: async () => undefined, evaluate: async () => undefined, reload: async () => undefined, setViewport: async () => undefined, captureScreenshot: async () => '', close: async () => undefined })
+		const page = (id: string, pageUrl: string): ViewportDriverPage => ({ id, url: pageUrl, navigate: async () => undefined, evaluate: async () => undefined, reload: async () => undefined, setViewport: async () => undefined, evaluateIsolated: async () => undefined, activate: async () => undefined, clickAt: async () => undefined, typeText: async () => undefined, captureScreenshot: async () => '', close: async () => undefined })
 		const initial = page('initial', url)
 		const popup = page('popup', url)
 		const website = page('website', 'https://unused.test/')

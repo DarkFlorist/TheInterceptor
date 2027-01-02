@@ -5,7 +5,7 @@ import { evaluateBrowserTask } from './browserEvaluationTask.js'
 
 export { waitForBrowserCondition } from './browserHarnessUtils.js'
 export type { BrowserEngine, BrowserPage, BrowserSession, DocumentRoute } from './browserTypes.js'
-import type { BrowserEngine, BrowserPage, BrowserSession } from './browserTypes.js'
+import type { BrowserEngine, BrowserLaunchOptions, BrowserPage, BrowserSession } from './browserTypes.js'
 
 export function selectedBrowser() {
 	const value = process.argv.find((arg) => arg.startsWith('--browser='))?.slice('--browser='.length)
@@ -13,8 +13,8 @@ export function selectedBrowser() {
 	return value
 }
 
-export async function launchBrowserSession(browser: BrowserEngine, extensionDirectory?: string): Promise<BrowserSession> {
-	return browser === 'firefox' ? await launchFirefoxSession(extensionDirectory) : await launchChromeBrowserSession(extensionDirectory)
+export async function launchBrowserSession(browser: BrowserEngine, extensionDirectory?: string, options: BrowserLaunchOptions = {}): Promise<BrowserSession> {
+	return browser === 'firefox' ? await launchFirefoxSession(extensionDirectory, options) : await launchChromeBrowserSession(extensionDirectory, options)
 }
 
 export async function waitForExtensionPage(session: BrowserSession, name: string) {

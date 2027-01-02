@@ -53,7 +53,7 @@ test('approval propagates a closed-context error while the popup is still open',
 		id: 'approval', url: 'about:blank',
 		evaluate: async () => { throw failure },
 		navigate: async () => undefined, reload: async () => undefined,
-		captureScreenshot: async () => '', close: async () => undefined,
+		evaluateIsolated: async () => undefined, activate: async () => undefined, clickAt: async () => undefined, typeText: async () => undefined, captureScreenshot: async () => '', close: async () => undefined,
 	}
 	await assert.rejects(approveBrowserRequest({ pages: async () => [page] }, page, 'button'), failure)
 })

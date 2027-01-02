@@ -5,7 +5,7 @@ import { browserEvaluationExpression, parseBrowserEvaluationValue } from './brow
 import { prepareDocumentResponse } from './documentRoutes.js'
 import { withBrowserCommandTimeout } from './browserCommandTimeout.js'
 import { withBrowserFixtureSetup } from './browserFixtureSetup.js'
-import type { BrowserPage, BrowserSession, DocumentRoute } from './browserTypes.js'
+import type { BrowserLaunchOptions, BrowserPage, BrowserSession, DocumentRoute } from './browserTypes.js'
 import { spawn } from 'node:child_process'
 import { access, readFile } from 'node:fs/promises'
 import * as fsConstants from 'node:fs'
@@ -102,12 +102,24 @@ async function waitForWebDriver(port: number, processOutput: () => string) {
 	throw new Error(`Timed out waiting for geckodriver on port ${ port }.${ processOutput() }`)
 }
 
-async function createWebDriverSession(port: number) {
+// Firefox has no resolver override like Chrome's. A proxy address nothing listens on makes every request fail, except to the listed loopback hosts.
+const LOOPBACK_ONLY_PREFERENCES = {
+	'network.proxy.type': 1,
+	'network.proxy.socks': '127.0.0.1',
+	'network.proxy.socks_port': 9,
+	'network.proxy.socks_remote_dns': true,
+	'network.proxy.failover_direct': false,
+	'network.proxy.allow_bypass': false,
+	'network.proxy.no_proxies_on': 'localhost, .localhost, 127.0.0.1',
+}
+
+async function createWebDriverSession(port: number, networkAccess: BrowserLaunchOptions['networkAccess']) {
 	const firefoxOptions: Record<string, unknown> = {
 		args: ['-headless'],
 		prefs: {
 			'browser.shell.checkDefaultBrowser': false,
 			'browser.startup.page': 0,
+			...networkAccess === 'loopback-only' ? LOOPBACK_ONLY_PREFERENCES : {},
 		},
 	}
 	if (process.env.FIREFOX_BIN !== undefined && process.env.FIREFOX_BIN.length > 0) firefoxOptions.binary = process.env.FIREFOX_BIN
@@ -289,8 +301,9 @@ async function ensureExtensionReady(extensionDirectory: string) {
 	}
 }
 
-export async function launchFirefoxSession(extensionDirectory = DEFAULT_EXTENSION_DIRECTORY): Promise<FirefoxSession> {
-	await ensureExtensionReady(extensionDirectory)
+export async function launchFirefoxSession(extensionDirectory = DEFAULT_EXTENSION_DIRECTORY, options: BrowserLaunchOptions = {}): Promise<FirefoxSession> {
+	const companionExtensions = options.companionExtensions ?? []
+	for (const directory of [extensionDirectory, ...companionExtensions.map((companion) => companion.directory)]) await ensureExtensionReady(directory)
 	const geckodriverBinary = await findGeckodriverBinary()
 	const port = await findAvailablePort()
 	const driverProcess = spawn(geckodriverBinary, ['--host', '127.0.0.1', '--port', String(port), '--websocket-port', '0'], {
@@ -315,11 +328,13 @@ export async function launchFirefoxSession(extensionDirectory = DEFAULT_EXTENSIO
 	let bidi: Awaited<ReturnType<typeof connectBidi>> | undefined
 	try {
 		await waitForWebDriver(port, processOutput)
-		webDriverSession = await createWebDriverSession(port)
+		webDriverSession = await createWebDriverSession(port, options.networkAccess)
 		bidi = await connectBidi(webDriverSession.webSocketUrl)
-		const installation = await bidi.send('webExtension.install', {
-			extensionData: { type: 'path', path: path.resolve(extensionDirectory) },
-		})
+		const extensionInstaller = bidi
+		const installExtension = async (directory: string) => await extensionInstaller.send('webExtension.install', { extensionData: { type: 'path', path: path.resolve(directory) } })
+		for (const companion of companionExtensions) if (companion.install === 'before-interceptor') await installExtension(companion.directory)
+		const installation = await installExtension(extensionDirectory)
+		for (const companion of companionExtensions) if (companion.install === 'after-interceptor') await installExtension(companion.directory)
 		const extensionId = readStringProperty(installation, 'extension')
 		if (extensionId === undefined) throw new Error('Firefox did not return the installed extension ID.')
 		const extensionUuid = await readExtensionUuid(webDriverSession.profileDirectory, extensionId)
@@ -335,6 +350,18 @@ export async function launchFirefoxSession(extensionDirectory = DEFAULT_EXTENSIO
 				checkRoutes()
 				return remoteValue<T>(await activeBidi.send('script.evaluate', { expression: browserEvaluationExpression(expression), target: { context }, awaitPromise: true }, timeoutMs))
 			},
+			evaluateIsolated: async <T = unknown>(expression: string, timeoutMs?: number) => {
+				checkRoutes()
+				return remoteValue<T>(await activeBidi.send('script.evaluate', { expression: browserEvaluationExpression(expression), target: { context, sandbox: 'interceptor-test-harness' }, awaitPromise: true }, timeoutMs))
+			},
+			activate: async () => { await activeBidi.send('browsingContext.activate', { context }) },
+			clickAt: async (x, y) => {
+				await activeBidi.send('browsingContext.activate', { context })
+				await activeBidi.send('input.performActions', { context, actions: [{ type: 'pointer', id: 'mouse', actions: [{ type: 'pointerMove', x: Math.round(x), y: Math.round(y) }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }] }] })
+			},
+			typeText: async (text) => {
+				await activeBidi.send('input.performActions', { context, actions: [{ type: 'key', id: 'keyboard', actions: [...text].flatMap((value) => [{ type: 'keyDown', value }, { type: 'keyUp', value }]) }] })
+			},
 			reload: async () => { checkRoutes(); await activeBidi.send('browsingContext.reload', { context, wait: 'complete' }); checkRoutes() },
 			setViewport: async (width, height) => { await setFirefoxViewport(activeBidi, context, width, height, async () => remoteValue(await activeBidi.send('script.evaluate', { expression: browserEvaluationExpression('({ innerWidth, innerHeight })'), target: { context }, awaitPromise: true }))) },
 			captureScreenshot: async () => {
@@ -345,8 +372,15 @@ export async function launchFirefoxSession(extensionDirectory = DEFAULT_EXTENSIO
 			},
 			close: async () => { await activeBidi.send('browsingContext.close', { context }) },
 		})
+		// Firefox can replace a new tab's browsing context while the command still waits for it, and then fails the command. Nothing has loaded in that tab yet, so another empty tab is equivalent.
+		const createTab = async (attemptsLeft = 3): Promise<unknown> => {
+			try { return await activeBidi.send('browsingContext.create', { type: 'tab' }) } catch (error: unknown) {
+				if (attemptsLeft <= 1 || !(error instanceof Error) || !error.message.includes('DiscardedBrowsingContextError')) throw error
+				return await createTab(attemptsLeft - 1)
+			}
+		}
 		const openPage: ViewportDriverSession['openPage'] = async (url, wait, prepare) => {
-			const creation = await activeBidi.send('browsingContext.create', { type: 'tab' })
+			const creation = await createTab()
 			const context = readStringProperty(creation, 'context')
 			if (context === undefined) throw new Error('Firefox did not return a browsing context ID.')
 			const page = wrapPage(context, 'about:blank')

@@ -45,26 +45,33 @@ export async function runBrowserTests(runScript: (script: string, args?: readonl
 	return failures
 }
 
-async function main() {
-	const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+export const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+export const runPackageScript = async (script: string, args: readonly string[] = []) => await Bun.spawn({ cmd: [process.execPath, 'run', script, ...args], cwd: projectRoot, stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' }).exited
+
+export async function readGeneratedManifestVersion() {
+	const value: unknown = await Bun.file(path.join(projectRoot, 'app/manifest.json')).json()
+	return typeof value === 'object' && value !== null && 'manifest_version' in value ? value.manifest_version : undefined
+}
+
+// Both builds produce the same bundles and differ in their generated manifest; restore the caller's manifest, including on test failure.
+export async function withRestoredManifest(action: () => Promise<void>) {
 	const manifestPath = path.join(projectRoot, 'app/manifest.json')
 	const manifest = Bun.file(manifestPath)
 	const previousManifest = await manifest.exists() ? await manifest.text() : await Bun.file(path.join(projectRoot, 'app/manifestV3.json')).text()
-	try {
+	try { await action() } finally { await Bun.write(manifestPath, previousManifest) }
+}
+
+async function main() {
+	await withRestoredManifest(async () => {
 		const requested = process.argv.filter((arg) => arg.startsWith('--scenario=')).flatMap((arg) => arg.slice('--scenario='.length).split(','))
 		const failures = await runBrowserTests(async (script, args = []) => {
 			console.log(`Browser tests: ${ script } ${ args.join(' ') }`)
-			return await Bun.spawn({ cmd: [process.execPath, 'run', script, ...args], cwd: projectRoot, stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' }).exited
-		}, async () => {
-			const value: unknown = await Bun.file(manifestPath).json()
-			return typeof value === 'object' && value !== null && 'manifest_version' in value ? value.manifest_version : undefined
-		}, requested.length === 0 ? undefined : requested)
+			return await runPackageScript(script, args)
+		}, readGeneratedManifestVersion, requested.length === 0 ? undefined : requested)
 		if (failures.length > 0) throw new Error(`Browser checks failed: ${ failures.map(({ browser, step, exitCode, error }) => `${ browser }: ${ step }${ exitCode === undefined ? '' : ` (exit ${ exitCode })` }${ error === undefined ? '' : `: ${ error }` }`).join('; ') }`)
 		console.log('Chrome MV3 and Firefox MV2 browser tests passed. Every shared scenario passed on both browsers; platform-specific checks are declared with reasons.')
-	} finally {
-		// Both builds produce the same bundles and differ in their generated manifest; restore the caller's manifest, including on test failure.
-		await Bun.write(manifestPath, previousManifest)
-	}
+	})
 }
 
 if (import.meta.main) await main()

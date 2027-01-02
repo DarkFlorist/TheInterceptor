@@ -10,7 +10,7 @@ for (const browser of ['chrome', 'firefox'] as const) {
 		const pages: ViewportDriverPage[] = []
 		const createPage = async (url: string) => {
 			const id = String(pages.length)
-			const page: ViewportDriverPage = { id, url, navigate: async () => undefined, reload: async () => undefined, evaluate: async () => undefined, captureScreenshot: async () => 'png', close: async () => undefined, setViewport: async (width, height) => { sizes.set(id, [width, height]); resizeCounts.set(id, (resizeCounts.get(id) ?? 0) + 1) } }
+			const page: ViewportDriverPage = { id, url, navigate: async () => undefined, reload: async () => undefined, evaluate: async () => undefined, evaluateIsolated: async () => undefined, activate: async () => undefined, clickAt: async () => undefined, typeText: async () => undefined, captureScreenshot: async () => 'png', close: async () => undefined, setViewport: async (width, height) => { sizes.set(id, [width, height]); resizeCounts.set(id, (resizeCounts.get(id) ?? 0) + 1) } }
 			pages.push(page)
 			return page
 		}
