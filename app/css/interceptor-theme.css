@@ -1088,6 +1088,13 @@ html, body {
 	white-space: nowrap;
 }
 
+.embedded-website-notice {
+	margin: 0 10px 12px;
+	color: var(--text-color);
+	text-align: center;
+	overflow-wrap: anywhere;
+}
+
 .stack-row-link-header {
 	position: relative;
 	cursor: pointer;

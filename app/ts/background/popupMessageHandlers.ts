@@ -1295,6 +1295,7 @@ export async function importSimulationStack(ethereum: EthereumClientService, tok
 
 	const websiteAccess = await getWebsiteAccess()
 	const updateWebsiteDetails = (website: Website) => {
+		if (website.embeddedIn !== undefined) return website
 		const websiteData = websiteAccess.find((access) => access.website.websiteOrigin === website.websiteOrigin)?.website
 		return websiteData ?? website
 	}

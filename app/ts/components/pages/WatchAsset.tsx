@@ -5,7 +5,7 @@ import { MessageToPopup } from '../../types/interceptor-messages.js'
 import type { PendingWatchAssetRequest } from '../../types/user-interface-types.js'
 import { sendPopupMessageToBackgroundPage, sendPopupReadyAndListening } from '../../background/backgroundUtils.js'
 import { noReplyExpectingBrowserRuntimeOnMessageListener } from '../../utils/browser.js'
-import { sanitizeStoredWebsiteIcon } from '../../utils/websiteIcons.js'
+import { EmbeddedWebsiteNotice, getWebsiteAddressText, getWebsiteIcon } from '../subcomponents/embeddedWebsite.js'
 import { SignerLogoText, getPrettySignerName } from '../subcomponents/signers.js'
 import { SmallAddress } from '../subcomponents/address.js'
 import { AsyncActionButton } from '../subcomponents/AsyncAction.js'
@@ -55,8 +55,9 @@ export function WatchAssetDetails({ pendingRequest }: { pendingRequest: PendingW
 	const formatTokenIds = (tokenIds: readonly bigint[] | undefined) => tokenIds === undefined || tokenIds.length === 0 ? 'None' : tokenIds.map((tokenId) => tokenId.toString()).join(', ')
 	return <>
 		<p style = 'color: var(--text-color); text-align: center; margin-bottom: 12px'>
-			<b>{ website.websiteOrigin }</b> wants to add an asset.
+			<b>{ getWebsiteAddressText(website) }</b> wants to add an asset.
 		</p>
+		<EmbeddedWebsiteNotice website = { website }/>
 		<section style = 'background-color: var(--alpha-005); border-radius: 4px; padding: 10px; margin-bottom: 12px'>
 			<h2 style = 'color: var(--text-color); font-weight: 600; margin-bottom: 7px'>Asset proposal</h2>
 			<div style = 'display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 12px; row-gap: 5px; font-size: 0.85rem'>
@@ -149,7 +150,7 @@ export function WatchAsset() {
 
 	if (request.value === undefined) return <main></main>
 	const { website, forwardToSigner } = request.value
-	const websiteIcon = sanitizeStoredWebsiteIcon(website.icon)
+	const websiteIcon = getWebsiteIcon(website)
 	return <main>
 		<div class = 'block' style = 'margin-bottom: 0px; margin: 10px'>
 			<header class = 'card-header window-header'>

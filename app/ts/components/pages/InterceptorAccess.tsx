@@ -19,20 +19,20 @@ import type { ModifyAddressWindowState } from '../../types/visualizer-types.js'
 import { ChevronIcon } from '../subcomponents/icons.js'
 import { noReplyExpectingBrowserRuntimeOnMessageListener } from '../../utils/browser.js'
 import { sendPopupReadyAndListening } from '../../background/backgroundUtils.js'
-import { sanitizeStoredWebsiteIcon } from '../../utils/websiteIcons.js'
+import { EmbeddedWebsiteNotice, getWebsiteAddressText, getWebsiteIcon } from '../subcomponents/embeddedWebsite.js'
 import { AsyncActionButton } from '../subcomponents/AsyncAction.js'
 import { useAsyncState } from '../../utils/preact-utilities.js'
 import { respondToAccessRequest } from './interceptorAccessResponse.js'
 import { getSelectableActiveAddresses, includePersistedAddressBookEntry, isActiveAddressSelectionAllowed } from '../../utils/activeAddressSelection.js'
 
-function Title({ icon, title} : {icon: string | undefined, title: string}) {
-	const websiteIcon = sanitizeStoredWebsiteIcon(icon)
+function Title({ website }: { website: Website }) {
+	const websiteIcon = getWebsiteIcon(website)
 	return <span style = 'font-weight: 900; line-height: 48px'>
 		{ websiteIcon === undefined
 			? <></>
 			: <img src = { websiteIcon } width = '48' height = '48' style = 'width: 48px; height: 48px; vertical-align: bottom; margin-right: 10px;'/>
 		}
-		{ title }
+		{ website.title ?? getWebsiteAddressText(website) }
 	</span>
 }
 
@@ -90,17 +90,19 @@ function AccessRequest({ renameAddressCallBack, accessRequest, changeActiveAddre
 		{ accessRequest.requestAccessToAddress === undefined ?
 		<div style = 'margin: 10px'>
 			<p class = 'title is-4' style = 'text-align: center; margin-top: 40px; margin-bottom: 40px;'>
-				<Title icon = { accessRequest.website.icon } title = { accessRequest.website.title === undefined ? accessRequest.website.websiteOrigin : accessRequest.website.title }/>
+				<Title website = { accessRequest.website }/>
 				<br/>
 				would like to connect to The Interceptor
 			</p>
+			<EmbeddedWebsiteNotice website = { accessRequest.website }/>
 		</div> :
 			<>
 				<div class = 'notification' style = 'background-color: var(--importance-box-color); color: var(--text-color)'>
 					<p class = 'title is-3' style = 'text-align: center; margin-bottom: 10px;'>
-						<Title icon = { accessRequest.website.icon } title = { accessRequest.website.title === undefined ? accessRequest.website.websiteOrigin : accessRequest.website.title }/>
+						<Title website = { accessRequest.website }/>
 						&nbsp;would like to connect to your account:
 					</p>
+					<EmbeddedWebsiteNotice website = { accessRequest.website }/>
 					<div class = 'notification' style = 'padding: 10px; background-color: var(--alpha-015); justify-content: center; '>
 						{ accessRequest.simulationMode ?
 							<ActiveAddressComponent

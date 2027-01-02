@@ -1,12 +1,31 @@
 import * as funtypes from 'funtypes'
 import { EthereumAddress } from './wire-types.js'
 
-export type Website = funtypes.Static<typeof Website>
-export const Website = funtypes.ReadonlyObject({
+// What the extension remembers about a website, independent of how the website was opened.
+export type StoredWebsite = funtypes.Static<typeof StoredWebsite>
+export const StoredWebsite = funtypes.ReadonlyObject({
 	websiteOrigin: funtypes.String,
 	icon: funtypes.Union(funtypes.String, funtypes.Undefined),
 	title: funtypes.Union(funtypes.String, funtypes.Undefined),
 })
+
+export type EmbeddingPage = funtypes.Static<typeof EmbeddingPage>
+export const EmbeddingPage = funtypes.ReadonlyObject({
+	// Address of the page the tab shows. Undefined when the browser does not reveal it or it has none.
+	topPageAddress: funtypes.Union(funtypes.String, funtypes.Undefined),
+})
+
+// The website of one request. `embeddedIn` is set only when the website ran inside an iframe of another site; it describes the request, not the website, so it is never kept in website access settings.
+export type Website = funtypes.Static<typeof Website>
+export const Website = funtypes.Intersect(
+	StoredWebsite,
+	funtypes.ReadonlyPartial({ embeddedIn: EmbeddingPage }),
+)
+
+// Removes what describes only the request. Everything else is kept, so a field added to `StoredWebsite` is stored without a change here.
+export function toStoredWebsite({ embeddedIn: _embeddedIn, ...storedWebsite }: Website): StoredWebsite {
+	return storedWebsite
+}
 
 export type WebsiteAddressAccess = funtypes.Static<typeof WebsiteAddressAccess>
 export const WebsiteAddressAccess = funtypes.ReadonlyObject({
@@ -17,7 +36,7 @@ export const WebsiteAddressAccess = funtypes.ReadonlyObject({
 export type WebsiteAccess = funtypes.Static<typeof WebsiteAccess>
 export const WebsiteAccess = funtypes.Intersect(
 	funtypes.ReadonlyObject({
-		website: Website,
+		website: StoredWebsite,
 		addressAccess: funtypes.Union(funtypes.ReadonlyArray(WebsiteAddressAccess), funtypes.Undefined),
 	}),
 	funtypes.ReadonlyPartial({
