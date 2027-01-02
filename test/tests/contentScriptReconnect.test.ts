@@ -2,6 +2,7 @@ import { INTERCEPTOR_BRIDGE_ACKNOWLEDGEMENT_MESSAGE } from '../../app/shared/ts/
 import * as assert from 'assert'
 import { test } from 'bun:test'
 import * as ts from 'typescript'
+import { isRecord } from '../harness/assertions.js'
 import { waitFor } from '../harness/async.js'
 import { acknowledgeAndTrackBridgeRequest } from '../../app/ts/background/bridgeRequestDelivery.js'
 import { getManifestV2DocumentStartScriptPath } from '../../app/ts/utils/contentScriptInjectionArtifacts.js'
@@ -30,6 +31,7 @@ const contentScriptListenerGlobalKey = Symbol.for('TheInterceptor.listenContentS
 async function withContentScriptMock(source: ContentScriptSource, run: (state: ContentScriptMockState) => Promise<void>, legacyListenerDescriptor: PropertyDescriptor | undefined = undefined, metamaskCompatibilityMode = false) {
 	const browserDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'browser')
 	const addEventListenerDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'addEventListener')
+	const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window')
 	const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document')
 	const interceptorInjectedDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'interceptorInjected')
 	const contentScriptListenerDescriptor = Object.getOwnPropertyDescriptor(globalThis, contentScriptListenerGlobalKey)
@@ -72,6 +74,7 @@ async function withContentScriptMock(source: ContentScriptSource, run: (state: C
 	}
 	Object.defineProperty(globalThis, 'browser', { configurable: true, writable: true, value: browserMock })
 	Object.defineProperty(globalThis, 'addEventListener', { configurable: true, writable: true, value: addEventListener })
+	Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: globalThis })
 	if (legacyListenerDescriptor !== undefined) Object.defineProperty(globalThis, 'listenContentScript', legacyListenerDescriptor)
 	const scriptContainer = {
 		children: [{}, {}],
@@ -116,6 +119,8 @@ async function withContentScriptMock(source: ContentScriptSource, run: (state: C
 		else Object.defineProperty(globalThis, 'browser', browserDescriptor)
 		if (addEventListenerDescriptor === undefined) Reflect.deleteProperty(globalThis, 'addEventListener')
 		else Object.defineProperty(globalThis, 'addEventListener', addEventListenerDescriptor)
+		if (windowDescriptor === undefined) Reflect.deleteProperty(globalThis, 'window')
+		else Object.defineProperty(globalThis, 'window', windowDescriptor)
 		if (documentDescriptor === undefined) Reflect.deleteProperty(globalThis, 'document')
 		else Object.defineProperty(globalThis, 'document', documentDescriptor)
 		if (interceptorInjectedDescriptor === undefined) Reflect.deleteProperty(globalThis, 'interceptorInjected')
@@ -132,6 +137,15 @@ function dispatchWindowMessage(eventListeners: Map<string, EventListenerOrEventL
 	}
 }
 
+// Bun's MessageEvent constructor does not accept a window as its source, so the source is defined on the event.
+function createBridgePortEvent(port: MessagePort, source: unknown = globalThis) {
+	return Object.defineProperty(new MessageEvent('message', { data: { type: 'interceptor_bridge_port' }, ports: [port] }), 'source', { value: source })
+}
+
+function getPostedBridgeRequestMethod(value: unknown) {
+	return isRecord(value) && isRecord(value.data) ? value.data.method : undefined
+}
+
 function getPostedBridgeRequestId(value: unknown) {
 	if (typeof value !== 'object' || value === null || !('data' in value)) return undefined
 	const data = value.data
@@ -143,7 +157,7 @@ async function dispatchBridgeRequest(eventListeners: Map<string, EventListenerOr
 	const channel = new MessageChannel()
 	const receivedMessages: unknown[] = []
 	channel.port1.onmessage = (event: MessageEvent<unknown>) => receivedMessages.push(event.data)
-	dispatchWindowMessage(eventListeners, new MessageEvent('message', { data: { type: 'interceptor_bridge_port' }, ports: [channel.port2] }))
+	dispatchWindowMessage(eventListeners, createBridgePortEvent(channel.port2))
 	channel.port1.postMessage({
 		type: 'interceptor_bridge_request',
 		method,
@@ -321,7 +335,7 @@ async function verifyRpcMethodDoesNotImplicitlyEnableReplay(source: ContentScrip
 async function verifyRetainedRequestsReplayBeforeNewerPendingRequests(source: ContentScriptSource) {
 	await withContentScriptMock(source, async ({ backgroundMessageListeners, disconnectListeners, eventListeners, postedMessages }) => {
 		const channel = new MessageChannel()
-		dispatchWindowMessage(eventListeners, new MessageEvent('message', { data: { type: 'interceptor_bridge_port' }, ports: [channel.port2] }))
+		dispatchWindowMessage(eventListeners, createBridgePortEvent(channel.port2))
 		channel.port1.postMessage({
 			type: 'interceptor_bridge_request',
 			method: 'example_replayableMethod',
@@ -386,7 +400,7 @@ async function verifySettlementRemovesInFlightReplay(source: ContentScriptSource
 async function verifyAcknowledgementAdvancesQueuedRequests(source: ContentScriptSource) {
 	await withContentScriptMock(source, async ({ backgroundMessageListeners, disconnectListeners, eventListeners, postedMessages, getConnectionCount }) => {
 		const channel = new MessageChannel()
-		dispatchWindowMessage(eventListeners, new MessageEvent('message', { data: { type: 'interceptor_bridge_port' }, ports: [channel.port2] }))
+		dispatchWindowMessage(eventListeners, createBridgePortEvent(channel.port2))
 		for (const requestId of [1, 2]) {
 			channel.port1.postMessage({
 				type: 'interceptor_bridge_request',
@@ -593,6 +607,23 @@ if (process.env.INTERCEPTOR_CONTENT_SCRIPT_RECONNECT_TEST_CHILD === 'true') {
 		})
 	}
 
+
+	for (const source of ['standalone-listener', 'manifest-v2-document-start'] as const) {
+		test(`${ source } accepts a bridge port only from its own window`, async () => {
+			await withContentScriptMock(source, async ({ eventListeners, postedMessages }) => {
+				const channel = new MessageChannel()
+				try {
+					dispatchWindowMessage(eventListeners, createBridgePortEvent(channel.port2, {}))
+					channel.port1.postMessage({ type: 'interceptor_bridge_request', method: 'eth_chainId', usingInterceptorWithoutSigner: false, requestId: 1 })
+					await dispatchBridgeRequest(eventListeners, 'eth_accounts')
+					assert.deepEqual(postedMessages.map((message) => getPostedBridgeRequestMethod(message)), ['eth_accounts'])
+				} finally {
+					channel.port1.close()
+					channel.port2.close()
+				}
+			})
+		})
+	}
 } else {
 	test('content script reconnect scenarios pass in an isolated browser-global harness', async () => {
 		const child = Bun.spawn([process.execPath, 'test', import.meta.path], {
