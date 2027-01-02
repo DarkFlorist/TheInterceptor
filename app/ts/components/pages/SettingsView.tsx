@@ -213,7 +213,7 @@ function SettingsContent() {
 							onInput = { requestToUseTabsInsteadOfPopup }
 						/>
 						<CheckBoxSetting
-							text = { 'Metamask compatibility mode (mimics Metamask\'s behaviour on websites). After enabling or disabling this, please refresh the active tab to switch the behaviour on the site' }
+							text = { 'Metamask compatibility mode (mimics Metamask\'s behaviour on websites and also lists The Interceptor as MetaMask, with The Interceptor\'s icon). After enabling or disabling this, please refresh the active tab to switch the behaviour on the site' }
 							checked = { metamaskCompatibilityMode.value }
 							onInput = { requestToMetamaskCompatibilityMode }
 						/>

@@ -1,7 +1,7 @@
 import { getCurrentTabId, saveCurrentTabId } from './tabStorage.js'
 import { silenceChromeUnCaughtPromise } from '../utils/requests.js'
 
-const isExtensionPageUrl = (urlString: string) => {
+export const isExtensionPageUrl = (urlString: string) => {
 	if (urlString.startsWith('/html/') || urlString.startsWith('/html3/')) return true
 	try {
 		const url = new URL(urlString)

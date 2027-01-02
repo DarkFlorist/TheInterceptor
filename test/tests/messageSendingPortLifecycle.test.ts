@@ -115,6 +115,17 @@ describe('background messageSending port lifecycle', () => {
 		assert.equal(replyToInterceptedRequest(new Map([[socket.tabId, { connections: {} }]]), message), false)
 	})
 
+	for (const { browserName, disconnectedPortMessage } of [
+		{ browserName: 'Chrome', disconnectedPortMessage: 'Attempting to use a disconnected port object' },
+		{ browserName: 'Firefox', disconnectedPortMessage: 'Attempt to postMessage on disconnected port' },
+	]) {
+		test(`reports an undelivered callback instead of throwing when ${ browserName } has disconnected the page's port`, () => {
+			installBrowserMock()
+			const disconnectedPort = createPort(() => { throw new Error(disconnectedPortMessage) })
+			assert.equal(sendSubscriptionReplyOrCallBackToPort(disconnectedPort, { type: 'result', method: 'accountsChanged', result: [] }), false)
+		})
+	}
+
 	test('reports when a signer account request misses a disconnected content-script port', () => {
 		installBrowserMock()
 		const socket = { tabId: 1, connectionName: 0x123n }

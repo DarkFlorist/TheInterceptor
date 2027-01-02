@@ -8,6 +8,7 @@ type RuntimeMessage = {
 
 type BrowserMockOptions = {
 	readonly currentTabQueryError?: Error
+	readonly tabs?: readonly { readonly id: number, readonly url?: string, readonly active: boolean }[]
 	readonly reloadError?: Error
 	readonly reloadErrorsByTab?: ReadonlyMap<number, Error>
 }
@@ -34,6 +35,7 @@ function installBrowserMock(options: BrowserMockOptions) {
 					return undefined
 				},
 				getManifest: () => ({ manifest_version: 3 }),
+				getURL: (path: string) => `chrome-extension://test-extension${ path }`,
 				onMessage: { addListener: () => undefined, removeListener: () => undefined },
 				onConnect: { addListener: () => undefined, removeListener: () => undefined },
 			},
@@ -47,9 +49,9 @@ function installBrowserMock(options: BrowserMockOptions) {
 				},
 			},
 			tabs: {
-				async query() {
+				async query({ active }: { readonly active?: boolean }) {
 					if (options.currentTabQueryError !== undefined) throw options.currentTabQueryError
-					return []
+					return (options.tabs ?? []).filter((tab) => active === undefined || tab.active === active)
 				},
 				async get() { return undefined },
 				async update() { return undefined },
@@ -104,6 +106,18 @@ describe('reloadConnectedTabs', () => {
 		const { reloadConnectedTabs } = await loadModules()
 		await assert.rejects(reloadConnectedTabs(websiteTabConnections), (error) => error === failure)
 		assert.deepEqual(reloadedTabs, [])
+	})
+
+	test('keeps the Interceptor page open when Chrome prerendered a website in its tab', async () => {
+		const { reloadedTabs } = installBrowserMock({ tabs: [
+			{ id: 10, url: 'chrome-extension://test-extension/html3/settingsViewV3.html', active: true },
+			{ id: 11, active: false },
+		] })
+		const { reloadConnectedTabs } = await loadModules()
+
+		await reloadConnectedTabs(multiTabWebsiteTabConnections)
+
+		assert.deepEqual(reloadedTabs, [11])
 	})
 
 	test('ignores tabs that disappeared before reload', async () => {
