@@ -757,10 +757,8 @@ describe('inpage signer bridge with a Coinbase providerMap', () => {
 			await waitFor(() => backgroundMessages.some((message) => message.method === 'eth_accounts_reply' && readProperty(message.params?.[0], 'requestAccounts') === false))
 			emitMappedSignerEvent('chainChanged', '0x2a')
 			await waitFor(() => backgroundMessages.some((message) => message.method === 'signer_chainChanged' && message.params?.[0] === '0x2a'))
-			const chainChangeCount = backgroundMessages.filter((message) => message.method === 'signer_chainChanged').length
-			emitMappedSignerEvent('chainChanged', '42')
-			await waitFor(() => backgroundMessages.filter((message) => message.method === 'signer_chainChanged' && message.params?.[0] === '0x2a').length >= 2)
-			assert.equal(backgroundMessages.filter((message) => message.method === 'signer_chainChanged').length > chainChangeCount, true)
+			emitMappedSignerEvent('chainChanged', '43')
+			await waitFor(() => backgroundMessages.some((message) => message.method === 'signer_chainChanged' && message.params?.[0] === '0x2b'))
 			emitMappedSignerEvent('chainChanged', '1garbage')
 			await waitFor(() => backgroundMessages.some((message) => message.method === 'signer_chainChanged' && message.params?.[0] === '1garbage'))
 		})

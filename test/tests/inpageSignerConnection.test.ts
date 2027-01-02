@@ -215,6 +215,34 @@ describe('inpage signer connection, account discovery and chain switching', () =
 		assert.deepEqual(connectedToSignerParams.map(([connected]) => connected), [true, false, true])
 	})
 
+	test('reports a wallet network event only when the background does not know the network yet', async () => {
+		const reportedChains: unknown[] = []
+		const chainSwitchReplies: unknown[] = []
+		const { fakeWindow, emitSignerEvent, sendBackgroundMessage } = createFakeWindow({
+			handleRequest: (request, sendBackgroundReply) => {
+				if (request.method === 'signer_chainChanged') reportedChains.push(request.params?.[0])
+				if (request.method !== 'wallet_switchEthereumChain_reply') return false
+				chainSwitchReplies.push(request.params?.[0])
+				sendBackgroundReply({ interceptorApproved: true, requestId: request.requestId, type: 'result', method: 'wallet_switchEthereumChain_reply', result: '0x' })
+				return true
+			},
+			handleSignerRequest: ({ method }) => method === 'wallet_switchEthereumChain' ? Promise.resolve(null) : undefined,
+		})
+
+		await withFakeInpageWindow(fakeWindow, 'repeated-chain-event', async () => {
+			await waitFor(() => reportedChains.length === 1)
+			sendBackgroundMessage({ interceptorApproved: true, type: 'result', method: 'request_signer_to_wallet_switchEthereumChain', walletSwitchRequestId: 'test-switch', result: '0x2' })
+			await waitFor(() => chainSwitchReplies.length === 1)
+			emitSignerEvent('chainChanged', '0x2')
+			emitSignerEvent('chainChanged', '0x3')
+			emitSignerEvent('chainChanged', '0x3')
+			emitSignerEvent('chainChanged', '0x2')
+			await waitFor(() => reportedChains.at(-1) === '0x2')
+		})
+
+		assert.deepEqual(reportedChains.slice(1), ['0x3', '0x2'])
+	})
+
 	test('settles a pending chain switch when the signer provider changes', async () => {
 		const chainSwitchReplies: unknown[] = []
 		let chainSwitchRequestCount = 0

@@ -740,6 +740,8 @@ class InterceptorMessageListener {
 	private readonly subscribedSignerProviders = new WeakSet<object>()
 	// Wallets that are connected as far as their own events tell, so a repeated 'connect' event is not taken for a new connection.
 	private readonly connectedSignerProviders = new WeakSet<object>()
+	// The network this page last told the background its wallet is on.
+	private reportedSignerChain: { readonly chainId: string, readonly signerProviderGeneration: number } | undefined = undefined
 	private readonly rejectedSignerProviders = new WeakSet<object>()
 	private announcedMetaMaskUuid: string | undefined = undefined
 	private announcedMetaMaskProvider: WindowEthereum | undefined = undefined
@@ -1018,8 +1020,9 @@ class InterceptorMessageListener {
 			})
 			register('chainChanged', (chainId: string) => {
 				if (this.signerWindowEthereumProvider !== provider) return
-				const params = [normalizeSignerChainId(chainId), this.signerProviderGeneration]
-				this.sendInternalMessageToBackgroundPage({ method: 'signer_chainChanged', params })
+				// MetaMask in Firefox can confirm a change this page already reported a moment later. The Interceptor has one network for all websites, so repeating it could undo a change another website made meanwhile.
+				if (this.isReportedSignerChain(chainId)) return
+				void this.reportSignerChain(chainId, this.signerProviderGeneration).catch((error: unknown) => this.reportSignerDiscoveryError('report signer chain', error))
 			})
 			this.subscribedSignerProviders.add(provider)
 		} catch (error: unknown) {
@@ -1422,6 +1425,16 @@ class InterceptorMessageListener {
 		}
 	}
 
+	private readonly isReportedSignerChain = (chainId: string) => {
+		return this.reportedSignerChain?.signerProviderGeneration === this.signerProviderGeneration
+			&& this.reportedSignerChain.chainId === normalizeSignerChainId(chainId)
+	}
+
+	private readonly reportSignerChain = async (chainId: string, signerProviderGeneration: number) => {
+		this.reportedSignerChain = { chainId: normalizeSignerChainId(chainId), signerProviderGeneration }
+		return await this.sendInternalMessageToBackgroundPage({ method: 'signer_chainChanged', params: [this.reportedSignerChain.chainId, signerProviderGeneration] })
+	}
+
 	private readonly requestChainIdFromSigner = async () => {
 		if (this.signerWindowEthereumRequest === undefined) return
 		const outcome = await this.requestFromCurrentSigner({ method: 'eth_chainId', params: [] })
@@ -1432,7 +1445,7 @@ class InterceptorMessageListener {
 				this.reportInterceptorError(serializeForwardedDiagnostics('inpage', 'request signer chain id', new Error('Signer eth_chainId returned a non-string reply.'), { requestMethod: 'eth_chainId' }))
 				return
 			}
-			return await this.sendInternalMessageToBackgroundPage({ method: 'signer_chainChanged', params: [reply, outcome.signerProviderGeneration] })
+			return await this.reportSignerChain(reply, outcome.signerProviderGeneration)
 		}
 		console.error('failed to get chain Id from signer')
 		console.error(outcome.error)
@@ -1496,6 +1509,7 @@ class InterceptorMessageListener {
 
 		const outcome = await this.requestFromCurrentSigner({ method: 'wallet_switchEthereumChain', params: [{ chainId }] })
 		if (outcome.type === 'success') {
+			if (outcome.reply === null) this.reportedSignerChain = { chainId: normalizeSignerChainId(chainId), signerProviderGeneration: outcome.signerProviderGeneration }
 			const params = outcome.reply === null
 				? { accept: true as const, chainId, walletSwitchRequestId, signerProviderGeneration: outcome.signerProviderGeneration }
 				: {
