@@ -379,6 +379,7 @@ const getEip6963MetaMaskAnnouncement = (event: Event) => {
 		info: Object.freeze({ uuid: info.uuid, name: info.name, icon: info.icon, rdns: info.rdns }),
 	}
 }
+type MetaMaskAnnouncement = NonNullable<ReturnType<typeof getEip6963MetaMaskAnnouncement>>
 const isRequestAccountsResolution = (originalRequestMethod: string | undefined, replyMethod: string) => originalRequestMethod === 'eth_requestAccounts' && (replyMethod === 'eth_accounts' || replyMethod === 'eth_requestAccounts')
 const isRequestPermissionsResolution = (originalRequestMethod: string | undefined, replyMethod: string) => originalRequestMethod === 'wallet_requestPermissions' && replyMethod === 'wallet_requestPermissions'
 const shouldResolveAfterRequestScopedProviderEvents = (originalRequestMethod: string | undefined, replyMethod: string) => isRequestAccountsResolution(originalRequestMethod, replyMethod) || isRequestPermissionsResolution(originalRequestMethod, replyMethod)
@@ -1189,7 +1190,7 @@ class InterceptorMessageListener {
 	}
 
 	private readonly readMetaMaskAnnouncement = (event: Event) => {
-		let announcement: ReturnType<typeof getEip6963MetaMaskAnnouncement>
+		let announcement: MetaMaskAnnouncement | undefined
 		try {
 			announcement = getEip6963MetaMaskAnnouncement(event)
 		} catch (error: unknown) {
@@ -1199,25 +1200,32 @@ class InterceptorMessageListener {
 		return announcement
 	}
 
-	// Outside the Interceptor's own discovery the selected signer stays selected. The exception is compatibility mode without a signer: the page may already know the Interceptor as MetaMask, so a MetaMask that arrives then becomes the signer behind that identity.
-	private readonly canAnnouncementSelectSigner = () => this.acceptingAnnouncedMetaMaskProviders || (this.metamaskCompatibilityMode && this.signerName === 'NoSigner')
+	// Selecting a signer from an announcement happens in exactly two cases, and each has its own entry point below: the Interceptor's own discovery, and a late MetaMask in compatibility mode. In every other case the selected signer stays selected.
+	private readonly selectDiscoveredMetaMask = (announcement: MetaMaskAnnouncement) => {
+		if (!this.acceptingAnnouncedMetaMaskProviders) return
+		this.selectAnnouncedMetaMask(announcement)
+	}
 
-	// Decides only which wallet signs. What the page is told is decided by replaceSelectedMetaMaskAnnouncement.
-	private readonly useMetaMaskAnnouncement = (announcement: NonNullable<ReturnType<typeof getEip6963MetaMaskAnnouncement>>) => {
+	// The page may already know the Interceptor as MetaMask, and that cannot be withdrawn. A MetaMask that arrives while there is no signer therefore becomes the signer behind that identity, instead of a second MetaMask. Starting discovery here could miss it, because a wallet may announce itself before it listens for requests.
+	private readonly adoptLateMetaMaskInCompatibilityMode = (announcement: MetaMaskAnnouncement) => {
+		if (this.acceptingAnnouncedMetaMaskProviders || !this.metamaskCompatibilityMode || this.signerName !== 'NoSigner') return
+		this.selectAnnouncedMetaMask(announcement)
+	}
+
+	// Call only through the two entry points above. It never displaces a signer other than the ones canAnnouncedMetaMaskReplaceSigner allows.
+	private readonly selectAnnouncedMetaMask = (announcement: MetaMaskAnnouncement) => {
 		const { provider, info } = announcement
-		if (provider === this.announcedMetaMaskProvider && info.uuid === this.announcedMetaMaskUuid) return true
-		if (!this.canAnnouncementSelectSigner()) return false
-		if (provider === this.signerWindowEthereumProvider) return this.signerName === 'MetaMask'
-		if (this.announcedMetaMaskUuid !== undefined) return false
-		if (!canAnnouncedMetaMaskReplaceSigner(this.signerName)) return false
+		if (provider === this.announcedMetaMaskProvider && info.uuid === this.announcedMetaMaskUuid) return
+		if (provider === this.signerWindowEthereumProvider) return
+		if (this.announcedMetaMaskUuid !== undefined) return
+		if (!canAnnouncedMetaMaskReplaceSigner(this.signerName)) return
 		const preparedSigner = this.prepareSignerProvider(provider, 'MetaMask')
-		if (preparedSigner === undefined) return false
+		if (preparedSigner === undefined) return
 		this.announcedMetaMaskUuid = info.uuid
 		this.announcedMetaMaskProvider = preparedSigner.provider
 		this.setSignerProvider(preparedSigner.provider, preparedSigner.request)
 		this.connected = preparedSigner.connected
 		this.connectToSigner('MetaMask')
-		return true
 	}
 
 	private readonly handleMetaMaskAnnouncement = (event: Event) => {
@@ -1226,7 +1234,8 @@ class InterceptorMessageListener {
 		if (announcement === undefined) return
 		this.pageMetaMaskIdentity.recordWalletAnnouncement(announcement.info.uuid)
 		// The signer is settled first, because only the selected signer's announcement may be replaced.
-		this.useMetaMaskAnnouncement(announcement)
+		this.selectDiscoveredMetaMask(announcement)
+		this.adoptLateMetaMaskInCompatibilityMode(announcement)
 		this.replaceSelectedMetaMaskAnnouncement(event, announcement.provider)
 	}
 
